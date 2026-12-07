@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import QuestionActivity from "./QuestionActivity";
 import {
   Brain,
@@ -14,6 +14,7 @@ import type { RunEvent, RunRecord } from "../shared/types";
 import { AssistantMessage, json, speedText, ToolActivity, tokensPerSecond } from "./ui";
 import { tokenCount } from "./ModelPicker";
 import { useT } from "./i18n";
+import { RunImage } from "./RunImage";
 
 function reasoningText(message: any): string {
   const parts = [message?.reasoning_content, message?.reasoning];
@@ -24,6 +25,51 @@ function reasoningText(message: any): string {
         : json(message.reasoning_details),
     );
   return parts.filter((part) => typeof part === "string" && part).join("\n\n");
+}
+/** Calls with ids strictly between two ids; `calls` is in id order. */
+function callsBetween(calls: RunEvent[], from: number, to: number) {
+  let lo = 0, hi = calls.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (calls[mid].id <= from) lo = mid + 1;
+    else hi = mid;
+  }
+  const found: RunEvent[] = [];
+  for (let i = lo; i < calls.length && calls[i].id < to; i++) found.push(calls[i]);
+  return found;
+}
+function indexEvents(events: RunEvent[]) {
+  const requests: RunEvent[] = [];
+  const calls: RunEvent[] = [];
+  const questions: RunEvent[] = [];
+  const replies: RunEvent[] = [];
+  const results = new Map<unknown, RunEvent>();
+  const responses = new Map<string, RunEvent>();
+  const rejections = new Map<string, RunEvent>();
+  const deltas = new Map<string, RunEvent[]>();
+  for (const e of events) {
+    switch (e.type) {
+      case "model_request": requests.push(e); break;
+      case "tool_call": calls.push(e); break;
+      case "tool_result": results.set(e.data.callId, e); break;
+      case "model_response": responses.set(`${e.data.step}:${e.data.attempt || 1}`, e); break;
+      case "model_error": {
+        const key = `${e.data.step}:${e.data.attempt}`;
+        if (!rejections.has(key)) rejections.set(key, e);
+        break;
+      }
+      case "model_delta": {
+        const key = `${e.data.step}:${e.data.attempt || 1}`;
+        const list = deltas.get(key);
+        if (list) list.push(e);
+        else deltas.set(key, [e]);
+        break;
+      }
+      case "user_question": questions.push(e); break;
+      case "user_reply": replies.push(e); break;
+    }
+  }
+  return { requests, calls, results, responses, rejections, deltas, questions, replies };
 }
 export default function ExecutionLog({
   run,
@@ -52,17 +98,10 @@ export default function ExecutionLog({
   useEffect(() => {
     if (questionId !== undefined) setExpanded(true);
   }, [questionId]);
-  const requests = run.events.filter((e) => e.type === "model_request");
-  const calls = run.events.filter((e) => e.type === "tool_call");
-  const results = new Map(
-    run.events
-      .filter((e) => e.type === "tool_result")
-      .map((e) => [e.data.callId, e]),
-  );
-  const responses = new Map(
-    run.events
-      .filter((e) => e.type === "model_response")
-      .map((e) => [`${e.data.step}:${e.data.attempt || 1}`, e]),
+  // One pass over the events, redone only when they change; each step then looks up its parts.
+  const { requests, calls, results, responses, rejections, deltas, questions, replies } = useMemo(
+    () => indexEvents(run.events),
+    [run.events],
   );
   const running = ["running", "awaiting_approval"].includes(run.status);
   if (!running && !requests.length && !calls.length) return null;
@@ -98,28 +137,16 @@ export default function ExecutionLog({
             const response = responses.get(
               `${request.data.step}:${request.data.attempt || 1}`,
             );
-            const rejected = run.events.find(
-              (e) =>
-                e.type === "model_error" &&
-                e.data.step === request.data.step &&
-                e.data.attempt === request.data.attempt,
-            );
+            const rejected = rejections.get(`${request.data.step}:${request.data.attempt}`);
             const next = requests[index + 1]?.id || Infinity;
-            const stepCalls = calls.filter(
-              (call) => call.id > request.id && call.id < next,
-            );
-            const deltas = run.events.filter(
-              (e) =>
-                e.type === "model_delta" &&
-                e.data.step === request.data.step &&
-                (e.data.attempt || 1) === (request.data.attempt || 1),
-            );
+            const stepCalls = callsBetween(calls, request.id, next);
+            const streamed = response ? [] : deltas.get(`${request.data.step}:${request.data.attempt || 1}`) || [];
             const reason = response
               ? reasoningText(response.data.message)
-              : deltas.map((e) => e.data.reasoning || "").join("");
+              : streamed.map((e) => e.data.reasoning || "").join("");
             const content =
               response?.data.message?.content ||
-              deltas.map((e) => e.data.content || "").join("");
+              (response ? "" : streamed.map((e) => e.data.content || "").join(""));
             return (
               <div className="execution-step" key={request.id}>
                 <div className="step-heading">
@@ -180,19 +207,13 @@ export default function ExecutionLog({
                         const nextCall =
                           calls.find((item) => item.id > call.id)?.id ??
                           Infinity;
-                        const question = run.events.find(
-                          (event) =>
-                            event.type === "user_question" &&
-                            event.id > call.id &&
-                            event.id < nextCall,
+                        const question = questions.find(
+                          (event) => event.id > call.id && event.id < nextCall,
                         );
                         const answer =
                           question &&
-                          run.events.find(
-                            (event) =>
-                              event.type === "user_reply" &&
-                              event.id > question.id &&
-                              event.id < nextCall,
+                          replies.find(
+                            (event) => event.id > question.id && event.id < nextCall,
                           );
                         return (
                           <QuestionActivity
@@ -233,11 +254,13 @@ export default function ExecutionLog({
 
 export function TraceView({
   events,
+  runId,
   onExport,
   onExportMarkdown,
   exportPending,
 }: {
   events: RunEvent[];
+  runId?: string;
   onExport?: () => void;
   onExportMarkdown?: () => void;
   exportPending?: boolean;
@@ -312,7 +335,7 @@ export function TraceView({
         </button>
       </div>
       {visible.map((e) => (
-        <TraceRecord event={e} expanded={open} key={`${e.id}-${open}`} />
+        <TraceRecord event={e} expanded={open} runId={runId} key={`${e.id}-${open}`} />
       ))}
     </div>
   );
@@ -327,34 +350,49 @@ const traceKind = (type: string) =>
         : type.startsWith("user")
           ? "user"
           : "status";
-function TraceRecord({
-  event,
-  expanded,
-}: {
-  event: RunEvent;
-  expanded: boolean;
-}) {
-  const data =
-    event.type === "screenshot"
-      ? {
-          ...event.data,
-          dataUrl: "[See screenshot below or download complete trace]",
-        }
-      : event.data;
+function TraceBody({ event, runId }: { event: RunEvent; runId?: string }) {
+  const picture = event.data?.image || typeof event.data?.dataUrl === "string";
+  const data = picture
+    ? {
+        ...event.data,
+        dataUrl: "[See screenshot below or download complete trace]",
+      }
+    : event.data;
   return (
-    <details className={`trace-event kind-${traceKind(event.type)}`} open={expanded}>
-      <summary>
-        <span>{event.type.replaceAll("_", " ")}</span>
-        <time>{new Date(event.time).toLocaleTimeString()}</time>
-      </summary>
-      {event.type === "screenshot" && (
-        <img
+    <>
+      {picture && (
+        <RunImage
           className="trace-screenshot"
-          src={event.data.dataUrl}
+          source={{ ...event.data, runId, eventId: event.id }}
           alt={event.data.title || "Browser observation"}
         />
       )}
       <pre>{json(data)}</pre>
+    </>
+  );
+}
+function TraceRecord({
+  event,
+  expanded,
+  runId,
+}: {
+  event: RunEvent;
+  expanded: boolean;
+  runId?: string;
+}) {
+  // A closed record renders no body: a long trace would otherwise format every event's data.
+  const [open, setOpen] = useState(expanded);
+  return (
+    <details
+      className={`trace-event kind-${traceKind(event.type)}`}
+      open={open}
+      onToggle={(e) => setOpen(e.currentTarget.open)}
+    >
+      <summary>
+        <span>{event.type.replaceAll("_", " ")}</span>
+        <time>{new Date(event.time).toLocaleTimeString()}</time>
+      </summary>
+      {open && <TraceBody event={event} runId={runId} />}
     </details>
   );
 }

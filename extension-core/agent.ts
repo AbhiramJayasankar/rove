@@ -9,7 +9,7 @@ import type {
 import { complete, generationOptions, ModelEndpointError } from "./model";
 import { compactContext, estimateTokens, MIN_TOKEN_RATIO } from "./context";
 import { effectiveSettings } from "./catalogue";
-import { attachmentParts, conversationHistory } from "./conversation";
+import { attachmentParts, conversationHistory, messageDelta } from "./conversation";
 import { BUILTIN_TOOLS, executeTool, getTools, isToolRisky } from "./tools";
 import { hostOf, ruleFor } from "../shared/siteRules";
 import { MAX_STEP_LIMIT } from "../shared/defaults";
@@ -27,7 +27,18 @@ type Pending = {
   resolve: (value: any) => void;
 };
 type Active = {
+  /** The run's fields. Its events are journaled and streamed, never kept here: a task can run for
+   *  hours and thousands of steps. */
   run: RunRecord;
+  /** Id of the newest event. */
+  lastEventId: number;
+  /** Collects the events `begin` creates, so its caller can return them. */
+  opening?: RunEvent[];
+  /** Calibration and step count carried over from the chat's earlier turns. */
+  carriedRatio?: number;
+  carriedSteps: number;
+  /** The newest model or tool step event, for activity reports. */
+  lastStep?: RunEvent;
   controller: AbortController;
   pending?: Pending;
   selectedTab?: number;
@@ -217,8 +228,8 @@ function redactValue(value: any, key: string): any {
   // Binary screenshots/attachments may contain these characters by coincidence. Replacing
   // base64 substrings would corrupt them; readable event fields are redacted.
   if (typeof value === "string")
-    return key && !value.startsWith("data:image/")
-      ? value.split(key).join("[REDACTED]")
+    return key && !value.startsWith("data:image/") && value.includes(key)
+      ? value.replaceAll(key, "[REDACTED]")
       : value;
   if (Array.isArray(value)) return value.map((v) => redactValue(v, key));
   if (value && typeof value === "object")
@@ -283,6 +294,7 @@ export function clampRatio(ratio: number): number {
 }
 
 export const MAX_CONCURRENT_RUNS = 3;
+const STEP_EVENTS = new Set(["model_request", "model_response", "tool_call", "tool_result"]);
 
 export class AgentEngine {
   private runs = new Map<string, Active>();
@@ -310,8 +322,7 @@ export class AgentEngine {
   }
   /** What a running task is waiting on, from its latest step event (kept in memory, so no journal read). */
   activity(id: string): RunActivity | undefined {
-    const events = this.runs.get(id)?.run.events;
-    const step = events?.findLast((event) => ["model_request", "model_response", "tool_call", "tool_result"].includes(event.type));
+    const step = this.runs.get(id)?.lastStep;
     if (!step) return undefined;
     if (step.type === "model_request") return { doing: "model_request", since: step.time };
     if (step.type === "tool_call") return { doing: "tool_call", tool: String(step.data.name ?? ""), since: step.time };
@@ -355,8 +366,10 @@ export class AgentEngine {
     if (tabId !== undefined && (!Number.isInteger(tabId) || tabId < 1))
       throw new Error("Invalid selected tab.");
     const now = new Date().toISOString();
+    // Copy the chat's fields only; its history stays in the journal.
+    const { events: previousEvents = [], ...fields } = previous ?? ({} as RunRecord);
     const run: RunRecord = previous
-      ? structuredClone(previous)
+      ? { ...structuredClone(fields), events: [] }
       : {
           id: runId ?? crypto.randomUUID(),
           prompt: prompt.trim(),
@@ -369,6 +382,14 @@ export class AgentEngine {
     settings.approvalMode = this.defaultApprovalMode ?? settings.approvalMode;
     const active: Active = {
       run,
+      lastEventId: previousEvents.at(-1)?.id ?? 0,
+      opening: [],
+      carriedRatio: learnedTokenRatio(previousEvents),
+      carriedSteps: previousEvents.reduce(
+        (max, event) =>
+          event.type === "model_request" ? Math.max(max, Number(event.data.step) || 0) : max,
+        0,
+      ),
       controller: new AbortController(),
       selectedTab: tabId,
       ownedTabs: new Set(tabId === undefined ? [] : [tabId]),
@@ -386,10 +407,15 @@ export class AgentEngine {
     active.attachments = attachments.map((attachment) =>
       this.event(active, "attachment", attachment),
     );
+    // The caller gets the run with the events this turn opened with.
+    run.events = active.opening!;
+    active.opening = undefined;
     // Defer work so HTTP clients can subscribe to the returned run immediately.
     queueMicrotask(() => {
       void this.process(active);
     });
+    // The returned record stays live for status and times; its events are only the ones this
+    // turn opened with. Later events reach callers through `emit` and `save`.
     return run;
   }
 
@@ -477,12 +503,13 @@ export class AgentEngine {
     data: Record<string, any>,
   ): RunEvent {
     const event: RunEvent = {
-      id: active.run.events.length + 1,
+      id: ++active.lastEventId,
       time: new Date().toISOString(),
       type,
       data: redactValue(data, active.apiKey),
     };
-    active.run.events.push(event);
+    active.opening?.push(event);
+    if (STEP_EVENTS.has(type)) active.lastStep = event;
     active.run.updatedAt = event.time;
     // Persist only what changed. Cloning the whole run (screenshots included) for every
     // streamed delta made long research runs quadratically slower.
@@ -649,18 +676,13 @@ export class AgentEngine {
           ? Infinity
           : Math.max(1, Math.min(MAX_STEP_LIMIT, Math.trunc(settings.maxSteps)));
       let workingInputBudget = modelInfo?.workingInputBudget || Infinity;
-      let tokenRatio = learnedTokenRatio(active.run.events) ?? 1;
+      let tokenRatio = active.carriedRatio ?? 1;
       let recovered = false;
       let learnedImageLimit: number | undefined;
       let emptyAnswers = 0;
-      const firstStep =
-        active.run.events.reduce(
-          (max, event) =>
-            event.type === "model_request"
-              ? Math.max(max, Number(event.data.step) || 0)
-              : max,
-          0,
-        ) + 1;
+      const firstStep = active.carriedSteps + 1;
+      // What the previous request of this turn sent, so the next one records only what changed.
+      let recorded: { id: number; messages: any[] } | undefined;
       for (let step = firstStep; step < firstStep + maxSteps; step++) {
         signal.throwIfAborted();
         let response!: Awaited<ReturnType<typeof complete>>;
@@ -683,8 +705,12 @@ export class AgentEngine {
               ? "model metadata"
               : "automatic fallback",
           });
-          this.event(active, "model_request", {
-            messages: traceValue(messages),
+          const delta = recorded && messageDelta(recorded.messages, messages, traceValue);
+          const request = this.event(active, "model_request", {
+            // The first request of a turn records the whole conversation; later ones record the
+            // messages added since the previous request and which earlier ones were kept.
+            ...(delta ? { messageDelta: { base: recorded!.id, ...delta } } : { messages: traceValue(messages) }),
+            messageCount: messages.length,
             tools,
             model: settings.model,
             endpoint: settings.baseUrl,
@@ -695,6 +721,7 @@ export class AgentEngine {
             step,
             attempt,
           });
+          recorded = { id: request.id, messages: [...messages] };
           const started = Date.now();
           let contentBuffer = "",
             reasoningBuffer = "",

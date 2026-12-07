@@ -123,9 +123,8 @@ export class RuntimeEventSource {
       port.onMessage.addListener(
         (message: { type?: string; data?: unknown }) => {
           if (this.closed || !message.type) return;
-          const event = new MessageEvent(message.type, {
-            data: JSON.stringify(message.data),
-          });
+          // The port already delivers a structured copy; hand it over as is (no JSON round trip).
+          const event = new MessageEvent(message.type, { data: message.data });
           this.listeners
             .get(message.type)
             ?.forEach((listener) => listener(event));

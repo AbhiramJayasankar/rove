@@ -69,3 +69,25 @@ Implementation: recognition, recording and a Web Audio analyser waveform run dir
 ## Multiple provider verification
 
 Provider-store unit tests cover migration of existing endpoint/key, independent credentials and remembered models across reloads, failed-write rollback, and removing one credential while retaining another. Browser tests combine two catalogues with identical model IDs, select models through the UI, check actual endpoint/bearer routing on consecutive messages, and verify keys are absent from state and run exports. They also exercise partial catalogue failures, adding the OpenRouter preset through Settings, saving its own key, persistence and narrow layouts. Fixture servers replace external providers; no paid credentials are required.
+
+## Long tasks: memory, transfer and storage (2.11.0)
+
+`tests/perf/long-run.perf.ts` drives the built extension in Playwright's Chromium through a scripted model (streamed reasoning, a content-heavy page, clicks and reads with automatic screenshots) with Rove's page open on the task, and records the heap of the worker and the page after garbage collection, what crosses the page/worker ports, storage, and how long reading the finished chat takes. `tests/perf/upgrade.perf.ts` records a chat with an older committed build and opens it with this one in the same profile. Neither is part of `npm run test:e2e`.
+
+```
+STEPS=150 LABEL=after npx playwright test -c playwright.perf.config.ts long-run
+OLD_REF=c87fe05 npx playwright test -c playwright.perf.config.ts upgrade
+```
+
+| 150 steps                          | 2.10.1   | 2.11.0  |
+| ---------------------------------- | -------- | ------- |
+| Page heap, end of task             | 175 MB   | 8.7 MB  |
+| Worker heap, peak                  | 78 MB    | 6.8 MB  |
+| Received by the page during the task | 479 MB | 1 MB    |
+| Reading the finished chat          | 177 MB, 2.2 s | 4.4 MB, 0.16 s |
+| Storage                            | 88 MB    | 60 MB   |
+| Time per step                      | 541 ms   | 520 ms  |
+
+At 500 steps 2.11.0 peaks at 19.7 MB (page) and 8.4 MB (worker); reading the chat takes 0.46 s. What is left of a step's time is Chrome's work: about 250 ms for the screenshot after an action (a background tab gets a throwaway capture and 300 ms to paint first) and 120 ms for the action. Rove's own work between steps is about 1 ms. Screenshots are nearly all of the storage (about 370 KB each, JPEG at quality 75).
+
+In Playwright's Chromium, an unpacked extension loaded again with a newer build in the same profile keeps running its old worker script until it is reloaded; the upgrade check drops the worker registration to stand in for the Reload button.

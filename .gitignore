@@ -4,6 +4,7 @@ dist/
 .relay-test/
 test-results/
 playwright-report/
+perf-results/
 .env
 *.log
 

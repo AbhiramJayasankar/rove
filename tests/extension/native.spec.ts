@@ -535,7 +535,8 @@ test("a completed chat continues from its journal after a worker restart", async
   expect(
     complete.events.filter((event: any) => event.type === "tool_call"),
   ).toHaveLength(oldCalls);
-  const request = complete.events
+  // Stored requests after a turn's first carry only what changed; the export expands them.
+  const request = (await api("/api/runs/" + run.id + "/export")).events
     .filter((event: any) => event.type === "model_request")
     .at(-1);
   expect(

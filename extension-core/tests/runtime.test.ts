@@ -34,6 +34,12 @@ vi.mock("../../extension-src/store", () => ({
     hasRun(id: string) { return this.runs.has(id); }
     summaries() { return [...this.runs.values()].map(run => ({ ...run, events: [] })); }
     getRun = async (id: string) => structuredClone(this.runs.get(id));
+    meta(id: string) { const run = this.runs.get(id); return run && { ...run, events: [] }; }
+    lastEvents = async (id: string, types: string[], limit = 1) =>
+      structuredClone((this.runs.get(id)?.events ?? []).filter(event => types.includes(event.type)).slice(-limit));
+    image = async () => undefined;
+    withImages = async (run: RunRecord) => run;
+    migrateImages = async () => {};
     saveRun(run: RunRecord) {
       this.runs.set(run.id, structuredClone({ ...run, events: [...(this.runs.get(run.id)?.events ?? []), ...run.events] }));
     }

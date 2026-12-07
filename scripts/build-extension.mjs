@@ -13,10 +13,29 @@ const watch = process.argv.includes('--watch');
 // This is generated output, bounded to the verified extension directory above.
 await fs.mkdir(destination, { recursive: true });
 await viteBuild({root, base:'./', define:{__APP_VERSION__:JSON.stringify(version)}, build:{outDir:destination, emptyOutDir:true, ...(watch ? {watch:{}} : {})}});
+// Zod's namespace export pulls in its error messages for 40+ languages (about 250 KB). Rove shows
+// its own messages and never picks a Zod language, so only English is bundled.
+const zodEnglishOnly = {
+  name: 'zod-english-only',
+  setup(build) {
+    build.onResolve({ filter: /locales\/index\.js$/ }, (args) =>
+      /[/\\]zod[/\\]/.test(args.importer)
+        ? { path: path.resolve(path.dirname(args.importer), '../locales/en.js'), namespace: 'zod-locales' }
+        : undefined);
+    build.onLoad({ filter: /.*/, namespace: 'zod-locales' }, (args) => ({
+      contents: `export { default as en } from ${JSON.stringify(args.path.split(path.sep).join('/'))};`,
+      loader: 'js', resolveDir: root,
+    }));
+  },
+};
 const workerOptions = {
   absWorkingDir: root, entryPoints: ['extension-src/runtime.ts'], outfile: 'extension/runtime.js',
   bundle: true, format: 'esm', platform: 'browser', target: 'chrome125',
   sourcemap: true, legalComments: 'eof',
+  // Chrome stops an idle worker after 30 s and starts it again on the next event: a smaller file
+  // parses faster on every one of those starts. No keepNames: it wraps functions in a helper, and
+  // snapshotInPage is sent to pages as source text, where that helper does not exist.
+  minify: !watch, plugins: [zodEnglishOnly],
 };
 if (watch) { const worker = await context(workerOptions); await worker.watch(); }
 else await bundle(workerOptions);

@@ -86,7 +86,11 @@ export type SettingsSection = "model" | "instructions" | "browsing" | "tools" | 
 export type SettingsPage = "settings" | SettingsSection;
 export type Page = "workbench" | "schedules" | SettingsPage;
 export type Shot = {
-  dataUrl: string;
+  /** Set for a screenshot taken by hand; a stored one is loaded by run and event. */
+  dataUrl?: string;
+  runId?: string;
+  eventId?: number;
+  image?: unknown;
   url?: string;
   title?: string;
   tabId?: number;

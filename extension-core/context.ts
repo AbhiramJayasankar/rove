@@ -2,17 +2,62 @@ import type { Settings } from "../shared/types";
 
 // A provider-neutral estimate, not the model's tokenizer. Image cost is separate
 // from its base64 transport size. Actual prompt usage is logged by the provider.
+const IMAGE_TOKENS = 4096;
+const replacer = (counter: { images: number }) => (_key: string, item: any) => {
+  if (item?.type === "image_url") {
+    counter.images++;
+    return { type: "image_url", image_url: "[image]" };
+  }
+  return item;
+};
+/** UTF-8 length without allocating the encoded bytes. */
+function utf8Length(text: string): number {
+  let bytes = text.length;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x80) continue;
+    if (code < 0x800) bytes += 1;
+    else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) { bytes += 2; i++; continue; }
+      bytes += 2;
+    } else bytes += 2;
+  }
+  return bytes;
+}
+type Size = { bytes: number; images: number };
+function sizeOf(value: unknown): Size {
+  const counter = { images: 0 };
+  const text = JSON.stringify(value, replacer(counter));
+  return { bytes: text === undefined ? 0 : utf8Length(text), images: counter.images };
+}
+// Messages are never changed after they are added to a conversation (context compaction replaces
+// them instead), so each one is measured once.
+const sizes = new WeakMap<object, Size>();
+function cachedSize(value: unknown): Size {
+  if (!value || typeof value !== "object") return sizeOf(value);
+  let size = sizes.get(value);
+  if (!size) sizes.set(value, (size = sizeOf(value)));
+  return size;
+}
+/** The size of JSON.stringify(items) built from the cached sizes of its elements. */
+function arraySize(items: readonly unknown[]): Size {
+  let bytes = 2 + Math.max(0, items.length - 1), images = 0;
+  for (const item of items) {
+    const size = item === undefined ? { bytes: 4, images: 0 } : cachedSize(item);
+    bytes += size.bytes;
+    images += size.images;
+  }
+  return { bytes, images };
+}
+const tokensOf = (size: Size) => Math.ceil(size.bytes / 3) + size.images * IMAGE_TOKENS;
 export function estimateTokens(value: unknown): number {
-  let imageTokens = 0;
-  const text =
-    JSON.stringify(value, (_key, item) => {
-      if (item?.type === "image_url") {
-        imageTokens += 4096;
-        return { type: "image_url", image_url: "[image]" };
-      }
-      return item;
-    }) || "";
-  return Math.ceil(new TextEncoder().encode(text).byteLength / 3) + imageTokens;
+  return tokensOf(sizeOf(value));
+}
+/** Same result as estimateTokens([messages, tools]), measuring only messages it has not seen. */
+export function estimateConversation(messages: readonly unknown[], tools: unknown): number {
+  const list = arraySize(messages), defs = cachedSize(tools);
+  return tokensOf({ bytes: 2 + list.bytes + 1 + defs.bytes, images: list.images + defs.images });
 }
 
 /** Rove's estimate is a byte heuristic; providers' real counts can be well below it (tool results
@@ -37,15 +82,19 @@ export function compactContext(
     if (!Array.isArray(message.content)) continue;
     // Count newest parts first, including images attached to the original task.
     // Replace only the pixels: prompts, file text and captions must survive.
+    // Messages are replaced, never edited, so recorded requests keep what they sent.
+    let content: any[] | undefined;
     for (let part = message.content.length - 1; part >= 0; part--) {
       if (message.content[part].type !== "image_url") continue;
       if (++images <= settings.maxImages) continue;
       removedImages++;
-      message.content[part] = {
+      content ??= [...message.content];
+      content[part] = {
         type: "text",
         text: "[Older screenshot omitted; associated tool results remain above.]",
       };
     }
+    if (content) messages[index] = { ...message, content };
   }
   // Use the model's maximum output when it fits. For smaller context windows,
   // reserve room for the task and newest complete tool group before admission.
@@ -65,7 +114,7 @@ export function compactContext(
         ]
       : messages;
   const minimumInput = Math.ceil(
-    estimateTokens([essential, tools]) * ratioOf(policy),
+    estimateConversation(essential, tools) * ratioOf(policy),
   );
   const reservedOutputTokens = Math.min(
     settings.maxOutputTokens,
@@ -81,7 +130,7 @@ export function compactContext(
   );
   const estimate = () =>
     Math.ceil(
-      estimateTokens([messages, tools]) * ratioOf(policy),
+      estimateConversation(messages, tools) * ratioOf(policy),
     );
   let droppedMessages = 0;
   const marker = "[Rove context checkpoint]";
@@ -139,7 +188,7 @@ export function compactContext(
     const maxMemory = Math.min(12000, Math.floor(budget / 8) * 3);
     const body = checkpoint.slice(checkpoint.indexOf("\n") + 1);
     checkpoint = marker + "\n" + body.slice(-maxMemory);
-    if (start === 3) messages[2].content = checkpoint;
+    if (start === 3) messages[2] = { ...messages[2], content: checkpoint };
     else messages.splice(2, 0, { role: "user", content: checkpoint });
     droppedMessages += count;
   }

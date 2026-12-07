@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { readdirSync, readFileSync } from "node:fs";
-import { resolveLanguage, translate } from "../../src/i18n";
+import { loadLanguage, resolveLanguage, translate } from "../../src/i18n";
 import zhCN from "../../src/locales/zh-CN";
 import zhTW from "../../src/locales/zh-TW";
 
@@ -40,7 +40,8 @@ describe("languages", () => {
     expect(resolveLanguage("auto", "zh-Hant-HK")).toBe("zh-TW");
     expect(resolveLanguage("zh-TW", "en-US")).toBe("zh-TW");
   });
-  it("fills placeholders and falls back to English for unknown text", () => {
+  it("fills placeholders and falls back to English for unknown text", async () => {
+    await loadLanguage("zh-CN");
     expect(translate("zh-CN", "{n} actions", { n: 3 })).toBe("3 个操作");
     expect(translate("zh-CN", "Some text nobody translated")).toBe("Some text nobody translated");
     expect(translate("en", "Open {host}", { host: "example.com" })).toBe("Open example.com");

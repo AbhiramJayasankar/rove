@@ -10,6 +10,12 @@ import type {
 } from "../../shared/types";
 
 afterEach(() => vi.unstubAllGlobals());
+// The engine streams events and keeps none; this is the journal a runtime would keep.
+const journal = new Map<string, RunEvent[]>();
+afterEach(() => journal.clear());
+const eventsOf = (run: RunRecord) => journal.get(run.id) ?? [];
+/** A run as the runtime would read it back: fields from the live record, events from the journal. */
+const recordOf = (run: RunRecord): RunRecord => ({ ...run, events: [...eventsOf(run)] });
 const call = (id: string, name: string, args: any) => ({
   id,
   type: "function",
@@ -59,7 +65,11 @@ function setup(
     transport,
     getSettings: () => settings,
     getApiKey: () => apiKey,
-    emit: (_, event) => events.push(event),
+    emit: (runId, event) => {
+      events.push(event);
+      if (!journal.has(runId)) journal.set(runId, []);
+      journal.get(runId)!.push(event);
+    },
     save: (run) => saves.push(run),
     resolveModel: async () => ({
       id: "test",
@@ -86,8 +96,8 @@ describe("agent execution loop", () => {
     const run = ctx.engine.start("Research this.");
     await until(() => !ctx.engine.activeRunId);
     expect(run.status).toBe("completed");
-    expect(run.events.some((event) => event.type === "empty_answer")).toBe(true);
-    expect(run.events.findLast((event) => event.type === "assistant")?.data.content).toBe("Here is the answer.");
+    expect(eventsOf(run).some((event) => event.type === "empty_answer")).toBe(true);
+    expect(eventsOf(run).findLast((event) => event.type === "assistant")?.data.content).toBe("Here is the answer.");
   });
   it("fails visibly when the model never produces an answer", async () => {
     vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => response("")));
@@ -95,7 +105,7 @@ describe("agent execution loop", () => {
     const run = ctx.engine.start("Research this.");
     await until(() => !ctx.engine.activeRunId);
     expect(run.status).toBe("failed");
-    expect(run.events.find((event) => event.type === "error")?.data.message).toContain("without giving an answer");
+    expect(eventsOf(run).find((event) => event.type === "error")?.data.message).toContain("without giving an answer");
   });
   it("adds the user's standing instructions to every request", async () => {
     const fetchMock = vi.fn().mockResolvedValue(response("Done."));
@@ -116,7 +126,7 @@ describe("agent execution loop", () => {
       const run = ctx.engine.start("Open my bank.");
       await until(() => !ctx.engine.activeRunId);
       expect(ctx.execute).not.toHaveBeenCalledWith("browser_navigate", expect.anything(), expect.anything());
-      const result = run.events.find((event) => event.type === "tool_result");
+      const result = eventsOf(run).find((event) => event.type === "tool_result");
       expect(result?.data.result).toMatchObject({ blocked: true, site: "login.bank.com" });
       expect(run.status).toBe("completed");
     });
@@ -127,7 +137,7 @@ describe("agent execution loop", () => {
       await until(() => run.status === "awaiting_approval");
       ctx.engine.setApprovalMode("never", run.id);
       expect(run.status).toBe("awaiting_approval");
-      const required = run.events.findLast((event) => event.type === "approval_required")!;
+      const required = eventsOf(run).findLast((event) => event.type === "approval_required")!;
       expect(required.data).toMatchObject({ site: "news.example.org", reason: "site rule" });
       ctx.engine.approve(run.id, required.data.id, true);
       await until(() => !ctx.engine.activeRunId);
@@ -143,9 +153,9 @@ describe("agent execution loop", () => {
       const sent = fetchMock.mock.calls[1][1].body as string;
       expect(sent).not.toContain("Balance 1,234.56");
       expect(sent).not.toContain("data:image");
-      const result = run.events.find((event) => event.type === "tool_result");
+      const result = eventsOf(run).find((event) => event.type === "tool_result");
       expect(result?.data.result).toMatchObject({ blocked: true, site: "login.bank.com" });
-      expect(JSON.stringify(run.events)).not.toContain("Balance 1,234.56");
+      expect(JSON.stringify(eventsOf(run))).not.toContain("Balance 1,234.56");
     });
     it("withholds the automatic screenshot when an action ends on a blocked site", async () => {
       const fetchMock = vi.fn()
@@ -165,9 +175,9 @@ describe("agent execution loop", () => {
       expect(fetchMock.mock.calls[1][1].body).toContain("data:image/jpeg;base64,QUJD");
       const afterClick = fetchMock.mock.calls[2][1].body as string;
       expect(afterClick.split("data:image/jpeg;base64,QUJD").length - 1).toBe(1);
-      const screenshots = run.events.filter((event) => event.type === "screenshot");
+      const screenshots = eventsOf(run).filter((event) => event.type === "screenshot");
       expect(screenshots.map((event) => event.data.url)).toEqual(["https://shop.example/"]);
-      const observation = run.events.findLast((event) => event.type === "browser_observation");
+      const observation = eventsOf(run).findLast((event) => event.type === "browser_observation");
       expect(observation?.data.result).toMatchObject({ blocked: true, site: "login.bank.com" });
     });
     it("lets an allowed site skip approval in ask-first mode but still asks elsewhere", async () => {
@@ -176,7 +186,7 @@ describe("agent execution loop", () => {
       const run = ctx.engine.start("Browse.");
       await until(() => run.status === "awaiting_approval");
       expect(ctx.execute).toHaveBeenCalledWith("browser_navigate", expect.objectContaining({ url: "https://docs.ok.com/" }), expect.anything());
-      expect(run.events.findLast((event) => event.type === "approval_required")?.data.args.url).toBe("https://other.com/");
+      expect(eventsOf(run).findLast((event) => event.type === "approval_required")?.data.args.url).toBe("https://other.com/");
       ctx.engine.stop(run.id);
     });
   });
@@ -813,7 +823,7 @@ describe("concurrent chats", () => {
     const other = ctx.engine.start("other", 8);
     await until(() => !ctx.engine.isActive(other.id));
     expect(other.status).toBe("completed");
-    expect(other.events.find(event => event.type === "tool_result")?.data.error).toContain("owned by another task");
+    expect(eventsOf(other).find(event => event.type === "tool_result")?.data.error).toContain("owned by another task");
     expect(dispatch).not.toHaveBeenCalled();
     const retry = fetchMock.mock.calls.map(([, init]) => JSON.parse(init.body))
       .find(body => body.messages.some((message: any) => message.role === "tool"));
@@ -830,11 +840,11 @@ describe("concurrent chats", () => {
     const run = ctx.engine.start("first", 7);
     await until(() => !!resolve);
     ctx.engine.stop(run.id);
-    const count = run.events.length;
+    const count = eventsOf(run).length;
     resolve(null);
     await new Promise(done => setTimeout(done, 0));
-    expect(run.events).toHaveLength(count);
-    expect(run.events.at(-1)?.data.status).toBe("stopped");
+    expect(eventsOf(run)).toHaveLength(count);
+    expect(eventsOf(run).at(-1)?.data.status).toBe("stopped");
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -869,9 +879,9 @@ describe("concurrent chats", () => {
     const ctx = setup();
     const first = ctx.engine.start("first");
     const second = ctx.engine.start("second");
-    expect(() => ctx.engine.continue(first, "again")).toThrow("current response");
+    expect(() => ctx.engine.continue(recordOf(first), "again")).toThrow("current response");
     // Even a stale terminal record must not bypass the identity check in begin().
-    expect(() => ctx.engine.restart({ ...first, status: "completed" }, "edit")).toThrow("current response");
+    expect(() => ctx.engine.restart({ ...recordOf(first), status: "completed" }, "edit")).toThrow("current response");
     const third = ctx.engine.start("third");
     expect(() => ctx.engine.start("fourth")).toThrow("Up to 3 tasks can run at once.");
     for (const run of [first, second, third]) ctx.engine.stop(run.id);
@@ -889,20 +899,20 @@ describe("concurrent chats", () => {
     const first = ctx.engine.start("first", 7);
     const second = ctx.engine.start("second", 8);
     await until(() => [first, second].every(run => run.status === "awaiting_approval"));
-    expect(first.events.find(event => event.type === "approval_required")?.data.args).toEqual({ tabId: 7, x: 10, y: 10 });
-    expect(second.events.find(event => event.type === "approval_required")?.data.args).toEqual({ tabId: 8, x: 10, y: 10 });
+    expect(eventsOf(first).find(event => event.type === "approval_required")?.data.args).toEqual({ tabId: 7, x: 10, y: 10 });
+    expect(eventsOf(second).find(event => event.type === "approval_required")?.data.args).toEqual({ tabId: 8, x: 10, y: 10 });
     ctx.engine.setApprovalMode("never");
     expect(first.status).toBe("awaiting_approval");
     expect(second.status).toBe("awaiting_approval");
     const third = ctx.engine.start("third", 9);
     await until(() => !ctx.engine.isActive(third.id));
-    expect(third.events.some(event => event.type === "approval_required")).toBe(false);
+    expect(eventsOf(third).some(event => event.type === "approval_required")).toBe(false);
     ctx.engine.setApprovalMode("never", first.id);
     await until(() => !ctx.engine.isActive(first.id));
     expect(second.status).toBe("awaiting_approval");
-    expect(second.events.some(event => event.type === "approval_decision")).toBe(false);
-    const pending = second.events.findLast(event => event.type === "approval_required")!;
-    expect(() => ctx.engine.approve(second.id, first.events.find(event => event.type === "approval_required")!.data.id, true)).toThrow();
+    expect(eventsOf(second).some(event => event.type === "approval_decision")).toBe(false);
+    const pending = eventsOf(second).findLast(event => event.type === "approval_required")!;
+    expect(() => ctx.engine.approve(second.id, eventsOf(first).find(event => event.type === "approval_required")!.data.id, true)).toThrow();
     ctx.engine.approve(second.id, pending.data.id, false);
     await until(() => !ctx.engine.activeRunIds.length);
   });
@@ -912,10 +922,10 @@ describe("concurrent chats", () => {
     const ctx = setup({ approvalMode: "always" });
     const first = ctx.engine.start("first", 7);
     await until(() => first.status === "awaiting_approval");
-    const stale = first.events.findLast(event => event.type === "approval_required")!.data.id;
+    const stale = eventsOf(first).findLast(event => event.type === "approval_required")!.data.id;
     ctx.engine.stop(first.id);
     expect(() => ctx.engine.approve(first.id, stale, true)).toThrow("not active");
-    const next = ctx.engine.continue(first, "continue", 7);
+    const next = ctx.engine.continue(recordOf(first), "continue", 7);
     await until(() => next.status === "awaiting_approval");
     expect(() => ctx.engine.approve(next.id, stale, true)).toThrow();
     expect(next.status).toBe("awaiting_approval");
@@ -942,14 +952,14 @@ describe("concurrent chats", () => {
     expect(metadata.map(settings => [settings.model, settings.memory, settings.reasoningEffort])).toEqual([
       ["test", "original note", "low"], ["second-model", "new note", "high"],
     ]);
-    expect(first.events.find(event => event.type === "run_configuration")!.data.settings.memory).toBe("original note");
-    expect(second.events.find(event => event.type === "run_configuration")!.data.settings.memory).toBe("new note");
+    expect(eventsOf(first).find(event => event.type === "run_configuration")!.data.settings.memory).toBe("original note");
+    expect(eventsOf(second).find(event => event.type === "run_configuration")!.data.settings.memory).toBe("new note");
     const requests = fetchMock.mock.calls.map(([, init]) => JSON.parse(init.body));
     expect(requests.map(request => request.model)).toEqual(["test", "second-model"]);
     expect(requests[0].messages[0].content).toContain("original note");
     expect(requests[1].messages[0].content).toContain("new note");
     expect(fetchMock.mock.calls.map(([, init]) => init.headers.Authorization)).toEqual(["Bearer first-secret", "Bearer second-secret"]);
-    for (const run of [first, second]) expect(JSON.stringify(run.events)).not.toMatch(/first-secret|second-secret|later-secret/);
+    for (const run of [first, second]) expect(JSON.stringify(eventsOf(run))).not.toMatch(/first-secret|second-secret|later-secret/);
   });
 
   it("sends OpenCode one session ID per chat, follow-ups included", async () => {
@@ -958,7 +968,7 @@ describe("concurrent chats", () => {
     const ctx = setup({ baseUrl: "https://opencode.ai/inference/go/openai/v1" });
     const first = ctx.engine.start("first");
     await until(() => !ctx.engine.activeRunIds.length);
-    const followUp = ctx.engine.continue(first, "again");
+    const followUp = ctx.engine.continue(recordOf(first), "again");
     await until(() => !ctx.engine.activeRunIds.length);
     const other = ctx.engine.start("other");
     await until(() => !ctx.engine.activeRunIds.length);
@@ -1035,16 +1045,16 @@ describe("context calibration against provider counts", () => {
     const ctx = setup({}, "", { transport: { execute: vi.fn().mockResolvedValue({ tabId: 7, text: "x".repeat(30000), elements: [], totalElements: 0 }), status: () => ({ connected: true, tabs: [{ id: 7, url: "https://a.test", title: "A" }] }) } });
     const run = ctx.engine.start("Read it.", 7);
     await until(() => !ctx.engine.activeRunId);
-    const usage = () => run.events.filter((e) => e.type === "context_usage").map((e) => e.data);
+    const usage = () => eventsOf(run).filter((e) => e.type === "context_usage").map((e) => e.data);
     const [first, second] = usage();
     expect(first.tokenRatio).toBe(1);
     // The provider counted 2000 for what Rove estimated higher, so the next estimate scales down.
     expect(first.estimatedTokens).toBeGreaterThan(2000);
     expect(second.tokenRatio).toBeCloseTo(2000 / first.estimatedTokens, 5);
     expect(second.tokenRatio).toBeLessThan(1);
-    const next = ctx.engine.continue(run, "And again?", 7);
+    const next = ctx.engine.continue(recordOf(run), "And again?", 7);
     await until(() => !ctx.engine.activeRunId);
-    const followUp = next.events.filter((e) => e.type === "context_usage").at(-1)!.data;
+    const followUp = eventsOf(next).filter((e) => e.type === "context_usage").at(-1)!.data;
     expect(followUp.tokenRatio).toBeCloseTo(Math.max(0.3, (second.tokenRatio * 1500) / second.estimatedTokens), 5);
   });
   it("counts the system message and every offered tool for a new chat", async () => {

@@ -120,11 +120,12 @@ describe("browser runtime primitives", () => {
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
     const records: any[] = [];
+    const emitted: any[] = [];
     const engine = new AgentEngine({
       transport,
       getSettings: () => settings,
       getApiKey: () => "",
-      emit: () => {},
+      emit: (_, event) => emitted.push(event),
       save: (run) => records.push(run),
       checkpoint: async () => {
         throw new Error("IndexedDB unavailable");
@@ -135,7 +136,7 @@ describe("browser runtime primitives", () => {
     expect(fetchMock).not.toHaveBeenCalled();
     expect(run.status).toBe("failed");
     expect(
-      run.events.find((event) => event.type === "error")?.data.message,
+      emitted.find((event) => event.type === "error")?.data.message,
     ).toContain("IndexedDB unavailable");
     expect(records.at(-1).status).toBe("failed");
   });
@@ -169,11 +170,13 @@ describe("browser runtime primitives", () => {
     );
     const execute = vi.fn();
     let toolRecorded = false;
+    const emitted: any[] = [];
     const engine = new AgentEngine({
       transport: { ...transport, execute },
       getSettings: () => settings,
       getApiKey: () => "",
       emit: (_, event) => {
+        emitted.push(event);
         if (event.type === "tool_call") toolRecorded = true;
       },
       save: () => {},
@@ -186,7 +189,7 @@ describe("browser runtime primitives", () => {
     expect(execute).not.toHaveBeenCalled();
     expect(run.status).toBe("failed");
     expect(
-      run.events.find((event) => event.type === "error")?.data.message,
+      emitted.find((event) => event.type === "error")?.data.message,
     ).toContain("Journal write failed");
   });
 });

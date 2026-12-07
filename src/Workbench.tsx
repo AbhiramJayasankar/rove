@@ -2,6 +2,7 @@ import {
   useEffect,
   useRef,
   useState,
+  useMemo,
   type Dispatch,
   type SetStateAction,
 } from "react";
@@ -40,6 +41,7 @@ import {
   resolvedReasoningEffort,
 } from "../shared/capabilities";
 import { TraceView } from "./ExecutionLog";
+import { RunImage } from "./RunImage";
 import { downloadJson, downloadText } from "./transport";
 import { runToMarkdown } from "../shared/markdown";
 import type { AppState, RunRecord, Settings } from "../shared/types";
@@ -162,15 +164,39 @@ export default function Workbench({
   const follows = useRef(true);
   const followsBrowser = useRef(true);
   const browserRef = useRef<HTMLElement>(null);
-  const shots = run?.events.filter((e) => e.type === "screenshot") || [];
-  const runShot = shots.at(-1)?.data as Shot | undefined;
-  const previousShot = state.runs
-    .flatMap((r) =>
-      r.events.filter(
-        (e) => e.type === "screenshot" && (!tabId || e.data.tabId === tabId),
-      ),
-    )
-    .sort((a, b) => b.time.localeCompare(a.time))[0]?.data as Shot | undefined;
+  // Newest screenshot of each tab, from every chat this page has loaded. Chats that are not shown
+  // drop their events, so remember where their screenshots are (a few numbers each, no pictures).
+  const tabShots = useRef(new Map<number | "any", Shot & { time: string }>());
+  const scanned = useRef(new Map<string, number>());
+  const lastShot = useMemo(() => {
+    for (const record of state.runs) {
+      const events = record.events;
+      const seen = scanned.current.get(record.id) ?? 0;
+      if (!events.length || events.at(-1)!.id <= seen) continue;
+      scanned.current.set(record.id, events.at(-1)!.id);
+      // Only events this scan has not seen, newest first.
+      for (let i = events.length - 1; i >= 0 && events[i].id > seen; i--) {
+        const e = events[i];
+        if (e.type !== "screenshot") continue;
+        const found = { ...(e.data as Shot), runId: record.id, eventId: e.id, time: e.time };
+        for (const key of [e.data.tabId ?? "any", "any"] as const) {
+          const known = tabShots.current.get(key);
+          if (!known || known.time < e.time) tabShots.current.set(key, found);
+        }
+      }
+    }
+    let shot: (Shot & { time: string }) | undefined;
+    let count = 0;
+    for (const e of run?.events ?? []) {
+      if (e.type !== "screenshot") continue;
+      count++;
+      shot = { ...(e.data as Shot), runId: run!.id, eventId: e.id, time: e.time };
+    }
+    return { shot, count };
+  }, [state.runs, run]);
+  const runShot = lastShot.shot;
+  const shots = { length: lastShot.count };
+  const previousShot = tabShots.current.get(tabId ?? "any");
   const shot =
     manualShot ||
     (runShot && (!tabId || !runShot.tabId || runShot.tabId === tabId)
@@ -182,12 +208,11 @@ export default function Workbench({
   const tabBusy = !!workingRun && state.activeRunIds.includes(workingRun);
   // Why a chat stopped, when it was not the person's own Stop.
   const stopMessage = run?.status === "stopped"
-    ? [...run.events].reverse().find((e) => e.type === "status" && e.data.status === "stopped")?.data.message
+    ? run.events.findLast((e) => e.type === "status" && e.data.status === "stopped")?.data.message
     : undefined;
   const stopReason = typeof stopMessage === "string" && stopMessage !== "Stopped by the user." ? stopMessage : "";
-  const pause = [...(run?.events || [])]
-    .reverse()
-    .find((e) =>
+  const pause = (run?.events || [])
+    .findLast((e) =>
       [
         "approval_required",
         "approval_decision",
@@ -538,10 +563,11 @@ export default function Workbench({
               {activityView === "trace" ? (
                 <TraceView
                   events={run.events}
+                  runId={run.id}
                   exportPending={!!pending}
                   onExportMarkdown={() => {
                     void action("export-markdown", async () => {
-                      const record = await api<RunRecord>(`/api/runs/${run.id}/export`);
+                      const record = await api<RunRecord>(`/api/runs/${run.id}?compact=1`);
                       downloadText(
                         runToMarkdown(record, (name, args) => toolTitle(name, args, t), { app: "Rove", version: __APP_VERSION__ }),
                         `rove-chat-${run.id.slice(0, 8)}.md`,
@@ -869,8 +895,8 @@ export default function Workbench({
         )}
         <div className={`browser-viewport ${shot ? "has-shot" : ""}`}>
           {shot ? (
-            <img
-              src={shot.dataUrl}
+            <RunImage
+              source={shot}
               alt={t("Chrome view: {title}", { title: shot.title || t("current page") })}
             />
           ) : (

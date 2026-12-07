@@ -1,6 +1,7 @@
 import { Validator } from "@cfworker/json-schema";
 import { AgentEngine, MAX_CONCURRENT_RUNS, contextBaseline } from "../extension-core/agent";
-import { historyBeforeEdit } from "../extension-core/conversation";
+import { conversationHistory, expandedRequests, historyBeforeEdit } from "../extension-core/conversation";
+import { publicEvent } from "../shared/runEvents";
 import { ModelCatalogue, effectiveSettings } from "../extension-core/catalogue";
 import { BUILTIN_TOOLS, getTools } from "../extension-core/tools";
 import { runReport, taskState } from "../extension-core/report";
@@ -346,7 +347,8 @@ const engine = new AgentEngine({
     broadcast("model_info", catalogue.peek(store.settings, apiKey));
   },
   emit: (runId, event) => {
-    broadcast("event", { runId, event });
+    // Pages fetch pictures when they show them; the stream carries only a marker.
+    broadcast("event", { runId, event: publicEvent(event) });
     if (event.type === "status") {
       if (engine.activeRunIds.length) {
         // New Tab mode has no debugger until the model opens a destination.
@@ -389,16 +391,14 @@ const engine = new AgentEngine({
   save: (run: RunRecord) => {
     const first = !store.hasRun(run.id);
     store.saveRun(run);
-    if (first) broadcast("run", run);
+    if (first) broadcast("run", { ...run, events: run.events.map(publicEvent) });
   },
 });
 /** What a scheduled task's notification says: the answer when it finished, the error when it failed. */
 async function runSummary(runId: string, status: string, message?: string) {
   if (status === "failed" && message) return clip(message);
   if (status !== "completed") return undefined;
-  await store.flush();
-  const run = await store.getRun(runId);
-  const answer = [...(run?.events ?? [])].reverse().find((event) => event.type === "assistant")?.data.content;
+  const answer = (await store.lastEvents(runId, ["assistant"]))[0]?.data.content;
   return typeof answer === "string" ? clip(answer) : undefined;
 }
 function clip(text: string, length = 240) {
@@ -510,13 +510,14 @@ function liveState(run: Pick<RunRecord, "id" | "status" | "updatedAt" | "created
 async function taskReport(runId: string, waitSeconds: number) {
   const until = Date.now() + Math.max(0, Math.min(600, waitSeconds)) * 1000;
   for (;;) {
-    const live = store.summaries().find((run) => run.id === runId);
+    const live = store.meta(runId);
     if (!engine.isActive(runId) || live?.status === "awaiting_approval" || Date.now() >= until) break;
     if (live && liveState(live).stale) break;
     await new Promise((resolve) => setTimeout(resolve, 400));
   }
   await store.flush();
-  const run = await store.getRun(runId);
+  // Streamed text is repeated by each response, and pictures are not needed for a report.
+  const run = await store.getRun(runId, { compact: true });
   if (!run) throw new Error("No Rove task with that runId.");
   const state = liveState(run);
   const activity = engine.activity(runId);
@@ -581,8 +582,7 @@ async function mcpCall(tool: string, args: Record<string, any>, client: McpClien
     if (tool === "rove_reply") {
       const run = store.summaries().find((item) => item.id === runId);
       if (!run || !engine.isActive(runId)) throw new Error("That Rove task is not running.");
-      const full = await store.getRun(runId);
-      const waiting = full?.events.findLast((event) => ["approval_required", "user_question"].includes(event.type));
+      const [waiting] = await store.lastEvents(runId, ["approval_required", "user_question"]);
       if (run.status !== "awaiting_approval" || waiting?.type !== "user_question")
         throw new Error("Rove has not asked a question in that task. Approvals are for the user in Rove's side panel.");
       engine.reply(runId, z.string().trim().min(1).max(50000).parse(args.message));
@@ -700,6 +700,8 @@ const ready = (async () => {
     ) as Record<string, string>;
   }
   await store.init();
+  // Pictures saved inside events by older versions move to their own store in the background.
+  setTimeout(() => void store.migrateImages().catch(() => {}), 3000);
   await providers.init(store.settings, apiKey);
   await catalogue.init();
   await recoverSessions();
@@ -1153,6 +1155,12 @@ async function route(path: string, method: string, body: any, settingsLocked = f
       await releaseIdleBrowser();
     }
   }
+  const picture = path.match(/^\/api\/runs\/([^/]+)\/images\/(\d+)$/);
+  if (picture && method === "GET") {
+    const dataUrl = await store.image(picture[1], Number(picture[2]));
+    if (!dataUrl) throw new Error("Picture not found.");
+    return { dataUrl };
+  }
   const match = path.match(
     /^\/api\/runs\/([^/]+)(?:\/(export|stop|approval|reply|messages))?$/,
   );
@@ -1179,6 +1187,12 @@ async function route(path: string, method: string, body: any, settingsLocked = f
         if (!previous) throw new Error("Chat not found.");
         if (input.editMessageId !== undefined)
           previous = historyBeforeEdit(previous, input.editMessageId, input.message);
+        if (input.editMessageId !== 0) {
+          // Load only the pictures the rebuilt conversation uses (at most a few), not every one.
+          const used = new Set<number>();
+          conversationHistory(previous, used);
+          previous = await store.withImages(previous, used);
+        }
         const selected = input.tabId === null
           ? {tabId:undefined}
           : await prepareChat(input.tabId ?? undefined, id);
@@ -1187,7 +1201,7 @@ async function route(path: string, method: string, body: any, settingsLocked = f
         else blankTabs.delete(id);
         if (input.editMessageId !== undefined) {
           await store.replaceRun(previous);
-          broadcast("run", previous);
+          broadcast("run", { ...previous, events: previous.events.map(publicEvent) });
         }
         const run = await changeSettings(async () => {
           if (!store.settings.model.trim()) throw new Error("Choose a model in settings first.");
@@ -1207,10 +1221,22 @@ async function route(path: string, method: string, body: any, settingsLocked = f
         await releaseIdleBrowser();
       }
     }
-    if (method === "GET" && (!action || action === "export")) {
-      const run = await store.getRun(id);
+    if (method === "GET" && !action) {
+      // after=<event id>: only newer events, for keeping a page in step without re-reading all.
+      const after = Number(url.searchParams.get("after"));
+      const run = await store.getRun(id, {
+        after: Number.isInteger(after) && after > 0 ? after : undefined,
+        compact: url.searchParams.get("compact") === "1",
+      });
       if (!run) throw new Error("Task not found.");
       return run;
+    }
+    if (method === "GET" && action === "export") {
+      // The complete trace: every event, with its pictures and every request's full message list.
+      const run = await store.getRun(id);
+      if (!run) throw new Error("Task not found.");
+      const full = await store.withImages(run, run.events.filter((event) => event.data?.image).map((event) => event.id));
+      return { ...full, events: expandedRequests(full.events) };
     }
     if (method === "POST" && action === "stop") engine.stop(id);
     else if (method === "POST" && action === "approval") {

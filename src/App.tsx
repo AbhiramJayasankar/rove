@@ -47,6 +47,44 @@ function withActive(old: AppState, id: string, running: boolean): Pick<AppState,
   return { activeRunIds: ids, activeRunId: ids.at(-1) ?? null };
 }
 
+/** Merge two id-ordered event lists; the common case (only newer events) is a plain append. */
+function mergeEvents(old: RunEvent[], incoming: RunEvent[]): RunEvent[] {
+  if (!incoming.length) return old;
+  if (!old.length) return incoming;
+  if (incoming[0].id > old.at(-1)!.id) return compactStream([...old, ...incoming]);
+  return compactStream(
+    [...new Map([...old, ...incoming].map((event) => [event.id, event])).values()].sort((a, b) => a.id - b.id),
+  );
+}
+/** Streamed text of a step is dropped once its full response is here, as the worker does when
+ *  serving a chat: the response holds the same text, and long chats kept thousands of them. */
+function compactStream(events: RunEvent[]): RunEvent[] {
+  let done: Set<string> | undefined;
+  for (const event of events)
+    if (event.type === "model_response") (done ??= new Set()).add(`${event.data.step}:${event.data.attempt || 1}`);
+  if (!done) return events;
+  const kept = events.filter(
+    (event) => event.type !== "model_delta" || !done!.has(`${event.data.step}:${event.data.attempt || 1}`),
+  );
+  return kept.length === events.length ? events : kept;
+}
+function appendEvent(events: RunEvent[], event: RunEvent): RunEvent[] {
+  if (event.type !== "model_response") return [...events, event];
+  const key = `${event.data.step}:${event.data.attempt || 1}`;
+  const kept = events.filter(
+    (item) => item.type !== "model_delta" || `${item.data.step}:${item.data.attempt || 1}` !== key,
+  );
+  kept.push(event);
+  return kept;
+}
+/** Read a chat: only the events after those this page has, when it has the same version of it. */
+function runPath(id: string, mine?: RunRecord, revision?: number) {
+  const after =
+    mine?.events.length && (revision === undefined || (mine.revision || 0) === (revision || 0))
+      ? mine.events.at(-1)!.id
+      : 0;
+  return `/api/runs/${id}?compact=1${after ? `&after=${after}` : ""}`;
+}
 export default function App() {
   const appearance = useAppearance();
   const theme = appearance.mode;
@@ -91,14 +129,7 @@ export default function App() {
       const old = incoming.revision === existing?.revision ? existing : undefined;
       const older =
         (incoming.events.at(-1)?.id || 0) < (old?.events.at(-1)?.id || 0);
-      const events = [
-        ...new Map(
-          [...(old?.events || []), ...incoming.events].map((event) => [
-            event.id,
-            event,
-          ]),
-        ).values(),
-      ].sort((a, b) => a.id - b.id);
+      const events = mergeEvents(old?.events || [], incoming.events);
       const merged = {
         ...(older ? incoming : old),
         ...(older ? old : incoming),
@@ -139,7 +170,7 @@ export default function App() {
           (mine.revision || 0) !== (stored.revision || 0) ||
           (stored.lastEventId ?? 0) > (mine.events.at(-1)?.id ?? 0)
         )
-          mergeRun(await api<RunRecord>(`/api/runs/${id}`));
+          mergeRun(await api<RunRecord>(runPath(id, mine, stored.revision)));
       }
       setState((old) =>
         old && activeIdsOf(old).join() !== activeIdsOf(fresh).join()
@@ -197,24 +228,14 @@ export default function App() {
         source.onopen = () => setStreamConnected(true);
         source.onerror = () => setStreamConnected(false);
         source.addEventListener("state", (event) => {
-          const incoming: AppState = JSON.parse(event.data);
+          const incoming: AppState = event.data;
           setTimeout(() => void reconcileRef.current(), 0);
           setState((old) => ({
             ...incoming,
             runs: incoming.runs.map((record) => {
               const previous = old?.runs.find((item) => item.id === record.id);
               return previous?.events.length && previous.revision === record.revision
-                ? {
-                    ...record,
-                    events: [
-                      ...new Map(
-                        [...previous.events, ...record.events].map((item) => [
-                          item.id,
-                          item,
-                        ]),
-                      ).values(),
-                    ].sort((a, b) => a.id - b.id),
-                  }
+                ? { ...record, events: mergeEvents(previous.events, record.events) }
                 : record;
             }),
           }));
@@ -222,12 +243,12 @@ export default function App() {
         source.addEventListener("bridge", (event) =>
           setState((old) =>
             old
-              ? { ...old, bridge: JSON.parse((event as MessageEvent).data) }
+              ? { ...old, bridge: (event as MessageEvent).data }
               : old,
           ),
         );
         source.addEventListener("run", (event) => {
-          const record: RunRecord = JSON.parse((event as MessageEvent).data);
+          const record: RunRecord = (event as MessageEvent).data;
           mergeRun(record);
           // A full-page Rove tab follows newly started tasks, as a workbench. The side panel follows
           // its tab's chat instead, so a task started in another tab or window never replaces what
@@ -238,7 +259,7 @@ export default function App() {
           }
         });
         source.addEventListener("settings", (event) => {
-          const settings = JSON.parse((event as MessageEvent).data);
+          const settings = (event as MessageEvent).data;
           if (settings.activeProviderId !== providerRef.current) {
             setApiKey(""); setKeyChanged(false); setDraft(settings.settings);
             providerRef.current = settings.activeProviderId;
@@ -255,26 +276,26 @@ export default function App() {
           }));
         });
         source.addEventListener("mcp", (event) => {
-          const mcp = JSON.parse((event as MessageEvent).data);
+          const mcp = (event as MessageEvent).data;
           setState((old) => (old ? { ...old, mcp } : old));
         });
         source.addEventListener("schedules", (event) => {
-          const schedules = JSON.parse((event as MessageEvent).data);
+          const schedules = (event as MessageEvent).data;
           setState((old) => (old ? { ...old, schedules } : old));
         });
         source.addEventListener("tab_chats", (event) => {
-          const tabChats = JSON.parse((event as MessageEvent).data);
+          const tabChats = (event as MessageEvent).data;
           setState((old) => (old ? { ...old, tabChats } : old));
         });
         source.addEventListener("model_info", (event) =>
           setState((old) =>
             old
-              ? { ...old, modelInfo: JSON.parse((event as MessageEvent).data) }
+              ? { ...old, modelInfo: (event as MessageEvent).data }
               : old,
           ),
         );
         source.addEventListener("run_status", (event) => {
-          const update = JSON.parse((event as MessageEvent).data);
+          const update = (event as MessageEvent).data;
           setState((old) =>
             old
               ? {
@@ -289,33 +310,51 @@ export default function App() {
               : old,
           );
         });
-        source.addEventListener("event", (event) => {
-          const update = JSON.parse((event as MessageEvent).data) as {
-            runId: string;
-            event: RunEvent;
-          };
+        // Streamed text arrives in many small events. Apply them together, at most once a frame,
+        // so a fast model does not re-render the page for every few characters.
+        let queued: { runId: string; event: RunEvent }[] = [];
+        let flushing = 0;
+        const flush = () => {
+          flushing = 0;
+          const updates = queued;
+          queued = [];
+          let gap = false;
           setState((old) => {
             if (!old) return old;
-            const status =
-              update.event.type === "status"
-                ? (update.event.data.status as RunRecord["status"])
-                : undefined;
-            return {
-              ...old,
-              ...(status ? withActive(old, update.runId, ["running", "awaiting_approval"].includes(status)) : {}),
-              runs: old.runs.map((r) =>
-                r.id === update.runId &&
-                !r.events.some((e) => e.id === update.event.id)
-                  ? {
-                      ...r,
-                      ...(status ? { status } : {}),
-                      events: [...r.events, update.event],
-                      updatedAt: update.event.time,
-                    }
-                  : r,
-              ),
-            };
+            let next = old;
+            for (const update of updates) {
+              const index = next.runs.findIndex((r) => r.id === update.runId);
+              if (index < 0) continue;
+              const r = next.runs[index];
+              const status =
+                update.event.type === "status"
+                  ? (update.event.data.status as RunRecord["status"])
+                  : undefined;
+              const last = r.events.at(-1)?.id ?? 0;
+              // Events arrive in order. One already here is skipped; one after a gap (missed while
+              // the port was down, or a chat whose events this page dropped) waits for a re-read.
+              const fits = r.events.length ? update.event.id === last + 1 : update.event.id === 1;
+              if (update.event.id > last && !fits) gap = true;
+              const runs = next.runs.slice();
+              runs[index] = {
+                ...r,
+                ...(status ? { status } : {}),
+                ...(fits ? { events: appendEvent(r.events, update.event) } : {}),
+                updatedAt: update.event.time,
+              };
+              next = {
+                ...next,
+                ...(status ? withActive(next, update.runId, ["running", "awaiting_approval"].includes(status)) : {}),
+                runs,
+              };
+            }
+            return next;
           });
+          if (gap) setTimeout(() => void reconcileRef.current(), 0);
+        };
+        source.addEventListener("event", (event) => {
+          queued.push((event as MessageEvent).data);
+          flushing ||= window.setTimeout(flush, 16);
         });
       })
       .catch((e) => setError(e.message));
@@ -339,10 +378,21 @@ export default function App() {
       cancelled = true;
     };
   }, [state?.settings.baseUrl, state?.settings.model]);
+  // Only the chat on screen and running tasks keep their events in memory. The others go back to
+  // summaries, and are read again (without their pictures) when opened.
+  const keepIds = [selectedId, ...activeIds].join();
+  useEffect(() => {
+    const keep = new Set(keepIds.split(",").filter(Boolean));
+    setState((old) =>
+      old && old.runs.some((r) => r.events.length && !keep.has(r.id))
+        ? { ...old, runs: old.runs.map((r) => (r.events.length && !keep.has(r.id) ? { ...r, events: [] } : r)) }
+        : old,
+    );
+  }, [keepIds]);
   useEffect(() => {
     if (!selectedId) return;
     let cancelled = false;
-    api<RunRecord>(`/api/runs/${selectedId}`)
+    api<RunRecord>(runPath(selectedId, stateRef.current?.runs.find((r) => r.id === selectedId)))
       .then((record) => {
         if (!cancelled) mergeRun(record);
       })

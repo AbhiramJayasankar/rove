@@ -45,7 +45,8 @@ export function useHomeTab(): HomeTab {
 
 /** The tab a chat last worked in, from its recorded tool calls, results and screenshots. */
 export function lastTabOf(events: { data: Record<string, any> }[] | undefined): number | undefined {
-  for (const event of [...(events || [])].reverse()) {
+  for (let i = (events?.length ?? 0) - 1; i >= 0; i--) {
+    const event = events![i];
     const id = event.data?.tabId ?? event.data?.args?.tabId ?? event.data?.result?.tabId;
     if (Number.isInteger(id)) return id;
   }

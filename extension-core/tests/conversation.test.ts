@@ -208,9 +208,10 @@ describe("saved chat continuation", () => {
       transport: { execute, status: () => ({ connected: true, tabs: [] }) },
       getSettings: () => ({ ...DEFAULT_SETTINGS, model: "fixture" }),
       getApiKey: () => "",
-      emit: () => {},
+      emit: (_, item) => emitted.push(item),
       save: () => {},
     });
+    const emitted: any[] = [];
     const run = engine.continue(
       JSON.parse(JSON.stringify(previous)),
       "Follow-up",
@@ -220,7 +221,7 @@ describe("saved chat continuation", () => {
     expect(run.id).toBe(previous.id);
     expect(run.status).toBe("completed");
     expect(previous.events).toHaveLength(2);
-    const request = run.events.findLast(
+    const request = emitted.findLast(
       (event) => event.type === "model_request",
     )!;
     expect(request.data.step).toBe(9);

@@ -1,10 +1,12 @@
 import type { RunRecord } from "../shared/types";
-import { useState, useEffect, useRef, useImperativeHandle, type Ref } from "react";
+import { useState, useEffect, useRef, useMemo, useImperativeHandle, type Ref } from "react";
 import { Pencil, X, Check, FileText } from "lucide-react";
 import ExecutionLog from "./ExecutionLog";
 import { AssistantMessage, CopyButton, formatTime, tokensPerSecond } from "./ui";
 import { useT } from "./i18n";
+import { RunImage } from "./RunImage";
 export type ConversationHandle = { editLatest: () => void };
+type Turn = { id: number; prompt: string; events: RunRecord["events"]; time: string };
 export default function Conversation({
   run,
   onEdit,
@@ -30,14 +32,29 @@ export default function Conversation({
     input.style.height = "0px";
     input.style.height = `${Math.min(180, Math.max(28, input.scrollHeight))}px`;
   }, [editing, draft]);
-  const turns: { id: number; prompt: string; events: RunRecord["events"] }[] = [
-    { id: 0, prompt: run.prompt, events: [] },
-  ];
-  for (const event of run.events) {
-    if (event.type === "user_message")
-      turns.push({ id: event.id, prompt: event.data.message, events: [] });
-    else turns.at(-1)!.events.push(event);
-  }
+  // Split into turns once per change. A turn whose events did not change keeps the same array, so
+  // its activity log keeps its own index instead of rebuilding it for every new event.
+  const previousTurns = useRef<Turn[]>([]);
+  const turns = useMemo(() => {
+    const next: Turn[] = [{ id: 0, prompt: run.prompt, events: [], time: run.createdAt }];
+    for (const event of run.events) {
+      if (event.type === "user_message")
+        next.push({ id: event.id, prompt: event.data.message, events: [], time: event.time });
+      else next.at(-1)!.events.push(event);
+    }
+    const old = new Map(previousTurns.current.map((turn) => [turn.id, turn]));
+    const stable = next.map((turn) => {
+      const before = old.get(turn.id);
+      return before &&
+        before.prompt === turn.prompt &&
+        before.events.length === turn.events.length &&
+        before.events.at(-1) === turn.events.at(-1)
+        ? before
+        : turn;
+    });
+    previousTurns.current = stable;
+    return stable;
+  }, [run.events, run.prompt, run.createdAt]);
   useImperativeHandle(editorRef, () => ({
     editLatest() {
       const latest = turns.at(-1)!;
@@ -57,7 +74,7 @@ export default function Conversation({
             : turn.events.findLast((event) => event.type === "status")?.data
                 .status || "completed",
         };
-        const sentAt = turn.id === 0 ? run.createdAt : run.events.find((event) => event.id === turn.id)?.time ?? run.createdAt;
+        const sentAt = turn.time;
         return (
           <section className="conversation-turn" key={`${run.id}:${turn.id}`}>
             {editing === turn.id ? (
@@ -124,8 +141,8 @@ export default function Conversation({
                           .filter((event) => event.type === "attachment")
                           .map((event) => (
                             <span className="attachment-chip" key={event.id}>
-                              {event.data.kind === "image" && typeof event.data.dataUrl === "string" ? (
-                                <img src={event.data.dataUrl} alt="" />
+                              {event.data.kind === "image" && (typeof event.data.dataUrl === "string" || event.data.image) ? (
+                                <RunImage source={{ ...event.data, runId: run.id, eventId: event.id }} alt="" />
                               ) : (
                                 <FileText size={13} aria-hidden="true" />
                               )}

@@ -10,6 +10,12 @@ const text: MessageAttachment = { name: "notes.txt", kind: "text", mime: "text/p
 const event = (id: number, attachment: MessageAttachment): RunEvent => ({ id, type: "attachment", time: "", data: attachment });
 const record = (events: RunEvent[]): RunRecord => ({ id: "chat", prompt: "Task", status: "completed", createdAt: "", updatedAt: "", events });
 
+// The engine streams events and keeps none; this is the journal a runtime would keep.
+const journal = new Map<string, RunEvent[]>();
+afterEach(() => journal.clear());
+const eventsOf = (run: RunRecord) => journal.get(run.id) ?? [];
+const recordOf = (run: RunRecord): RunRecord => ({ ...run, events: [...eventsOf(run)] });
+
 function setup(extra: Partial<ConstructorParameters<typeof AgentEngine>[0]> = {}) {
   const bodies: any[] = [];
   const emitted: RunEvent[] = [];
@@ -22,7 +28,12 @@ function setup(extra: Partial<ConstructorParameters<typeof AgentEngine>[0]> = {}
     transport: { execute: vi.fn(), status: () => ({ connected: true, tabs: [] }) },
     getSettings: () => ({ ...DEFAULT_SETTINGS, model: "fixture", contextWindow: 1048576 }),
     getApiKey: () => "",
-    emit: (_runId, event) => emitted.push(structuredClone(event)), save: () => {},
+    emit: (runId, event) => {
+      emitted.push(structuredClone(event));
+      if (!journal.has(runId)) journal.set(runId, []);
+      journal.get(runId)!.push(structuredClone(event));
+    },
+    save: () => {},
     ...extra,
   });
   const done = async () => vi.waitFor(() => expect(engine.activeRunId).toBeNull());
@@ -46,7 +57,7 @@ describe("message attachments", () => {
     release();
     await done();
     expect(run.status).toBe("completed");
-    expect(run.events.map(e => e.id)).toEqual(run.events.map((_, index) => index + 1));
+    expect(eventsOf(run).map(e => e.id)).toEqual(eventsOf(run).map((_, index) => index + 1));
     const parts = bodies[0].messages[1].content;
     expect(parts.map((part: any) => part.type)).toEqual(["text", "text", "text", "image_url"]);
     expect(parts[0].text).toContain("Read these\n\nBrowser context: selected tab ID 7");
@@ -55,7 +66,7 @@ describe("message attachments", () => {
     expect(parts[1].text).toContain("````text\n" + text.text + "\n````");
     expect(parts[2].text).toBe(`[Rove attachment ${attachments[1].id}] Image attached by the user: pixel.png`);
     expect(parts[3].image_url.url).toBe(image.dataUrl);
-    expect(JSON.stringify(run.events.find(e => e.type === "model_request")!.data)).not.toContain(image.dataUrl);
+    expect(JSON.stringify(eventsOf(run).find(e => e.type === "model_request")!.data)).not.toContain(image.dataUrl);
   });
 
   it("keeps captions but drops image pixels for a text-only model", async () => {
@@ -64,7 +75,7 @@ describe("message attachments", () => {
     });
     const run = engine.start("Read", undefined, undefined, [image]);
     await done();
-    expect(run.events.find(e => e.type === "attachment")!.data.dataUrl).toBe(image.dataUrl);
+    expect(eventsOf(run).find(e => e.type === "attachment")!.data.dataUrl).toBe(image.dataUrl);
     const parts = bodies[0].messages[1].content;
     expect(parts).toHaveLength(2);
     expect(parts[1].text).toMatch(/^\[Rove attachment \d+\] Image attached by the user: pixel.png$/);
@@ -75,32 +86,32 @@ describe("message attachments", () => {
     const second = { ...image, name: "other.png", dataUrl: "data:image/png;base64,Yg==" };
     let run = engine.start("Read", undefined, undefined, [image, text, second]);
     await done();
-    run = engine.continue(JSON.parse(JSON.stringify(run)), "Next", 7, [text]);
+    run = engine.continue(JSON.parse(JSON.stringify(recordOf(run))), "Next", 7, [text]);
     await done();
     const messages = bodies[1].messages;
     expect(messages[1].content.filter((p: any) => p.type === "image_url").map((p: any) => p.image_url.url)).toEqual([image.dataUrl, second.dataUrl]);
     expect(messages.at(-1).content[1].text).toContain(text.text);
-    const user = run.events.find(e => e.type === "user_message")!;
-    const attached = run.events.filter(e => e.type === "attachment");
+    const user = eventsOf(run).find(e => e.type === "user_message")!;
+    const attached = eventsOf(run).filter(e => e.type === "attachment");
     expect(attached).toHaveLength(4);
     expect(attached[3].id).toBeGreaterThan(user.id);
-    expect(run.events.findLast(e => e.type === "model_request")!.data.step).toBe(2);
+    expect(eventsOf(run).findLast(e => e.type === "model_request")!.data.step).toBe(2);
   });
 
   it("keeps earlier attachments on edit and drops attachments after the cut", async () => {
     const { engine, bodies, done } = setup();
     let run = engine.start("Read", undefined, undefined, [image]);
     await done();
-    run = engine.continue(run, "Old follow-up", undefined, [text]);
+    run = engine.continue(recordOf(run), "Old follow-up", undefined, [text]);
     await done();
-    const user = run.events.find(e => e.type === "user_message")!;
-    const cut = historyBeforeEdit(run, user.id, "Replacement");
+    const user = eventsOf(run).find(e => e.type === "user_message")!;
+    const cut = historyBeforeEdit(recordOf(run), user.id, "Replacement");
     expect(cut.events.filter(e => e.type === "attachment").map(e => e.data)).toEqual([image]);
     engine.continue(cut, "Replacement");
     await done();
     expect(JSON.stringify(bodies[2].messages)).toContain(image.dataUrl);
     expect(JSON.stringify(bodies[2].messages)).not.toContain(text.text);
-    expect(historyBeforeEdit(run, 0, "New task").events).toEqual([]);
+    expect(historyBeforeEdit(recordOf(run), 0, "New task").events).toEqual([]);
   });
 
   it("reconstructs attachments when stopped before the first request or a follow-up request", () => {
@@ -135,8 +146,8 @@ describe("message attachments", () => {
     const { engine, bodies, done } = setup({ getApiKey: () => "YQ" });
     const run = engine.start("Read", undefined, undefined, [{ ...text, text: "secret YQ" }, image]);
     await done();
-    expect(run.events.find(e => e.type === "attachment")!.data.text).toBe("secret [REDACTED]");
-    expect(run.events.filter(e => e.type === "attachment")[1].data.dataUrl).toBe(image.dataUrl);
+    expect(eventsOf(run).find(e => e.type === "attachment")!.data.text).toBe("secret [REDACTED]");
+    expect(eventsOf(run).filter(e => e.type === "attachment")[1].data.dataUrl).toBe(image.dataUrl);
     expect(bodies[0].messages[1].content[1].text).toContain("secret [REDACTED]");
   });
 
@@ -146,6 +157,6 @@ describe("message attachments", () => {
     await done();
     expect(run.status).toBe("failed");
     expect(fetch).not.toHaveBeenCalled();
-    expect(run.events.find(e => e.type === "error")!.data.message).toContain("persistence failed");
+    expect(eventsOf(run).find(e => e.type === "error")!.data.message).toContain("persistence failed");
   });
 });
