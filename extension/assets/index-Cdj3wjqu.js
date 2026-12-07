@@ -51,14 +51,15 @@ Rove follows [semantic versioning](https://semver.org). The version lives in \`p
 ## 2.11.0 - 2026-12-07
 
 ### Fixed
-- **Long tasks no longer crash Rove.** A task that ran for hours could run Chrome's extension process out of memory (it reached 1.4 GB), which closed the side panel and stopped the task with it. The panel re-read a chat's entire history, screenshots included, every few seconds while a task ran, and every model request was saved with the whole conversation so far, so a chat's history grew with the square of its length. BENCH_FIXED
+- **Long tasks no longer crash Rove.** A task that ran for hours could run Chrome's extension process out of memory (it reached 1.4 GB), which closed the side panel and stopped the task with it. The panel re-read a chat's entire history, screenshots included, every few seconds while a task ran, and every model request was saved with the whole conversation so far, so a chat's history grew with the square of its length. In a benchmark of a 150-step task, the panel now uses 9 MB instead of 175 MB, and Rove's background script 7 MB at most instead of 78 MB; the panel receives 1 MB instead of 479 MB while the task runs, and opening the finished chat reads 4 MB in 0.16 s instead of 177 MB in 2.2 s. At 500 steps memory stays as flat (20 MB and 8 MB).
 
 ### Changed
 - **Screenshots and attached images are kept apart from a chat's history**, as compact image files instead of text, and are loaded only when something shows them. Older chats are moved over in the background, a few pictures at a time.
 - **Each model request is saved as what changed since the one before**, not as the whole conversation again. Exporting a run still gives every request in full.
 - **The side panel asks only for what it does not have yet**: new events since the last one it saw, without pictures, and without the streamed text of steps whose full answer it already holds. Chats you are not looking at let go of their history until you open them again. Live updates are applied at most once a frame, and the activity log and trace do their work only for what is open.
 - A follow-up in a long chat loads only the pictures the model will see again.
-- Rove's background script is about a third of its former size (BENCH_SIZE), so it starts faster each time Chrome wakes it. The Chinese translations load only for people who use them.
+- Saved history takes about a third less space, since pictures are no longer stored as text.
+- Rove's background script is about a third of its former size (367 KB instead of 1,045 KB), so it starts faster each time Chrome wakes it. The Chinese translations load only for people who use them.
 
 ## 2.10.1 - 2026-12-07
 
