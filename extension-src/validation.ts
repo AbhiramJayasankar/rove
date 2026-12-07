@@ -1,7 +1,6 @@
-import { z } from "zod";
+import * as z from "zod/mini";
 import { DEFAULT_PROMPT, DEFAULT_SETTINGS, MAX_STEP_LIMIT } from "../shared/defaults";
 import type { Settings } from "../shared/types";
-const record = z.record(z.string(), z.unknown());
 const automaticSettings = {
   contextMode: "auto",
   reasoningFormat: "auto",
@@ -9,71 +8,57 @@ const automaticSettings = {
   vision: true,
   maxImages: DEFAULT_SETTINGS.maxImages,
 } as const;
-export const settingsSchema = z.preprocess(
-  (value) =>
+const intBetween = (min: number, max: number) => z.int().check(z.gte(min), z.lte(max));
+const REASONING_ID = /^[a-z][a-z0-9_-]{0,39}$/;
+// zod/mini, like the request schemas in schemas.ts: same checks as Zod's chained API, a fraction of its size.
+export const settingsSchema = z.pipe(
+  z.transform((value: unknown) =>
     value && typeof value === "object" && !Array.isArray(value)
       ? { ...value, ...automaticSettings }
       : value,
+  ),
   z.object({
-    baseUrl: z
-      .url()
-      .refine(
-        (url) =>
+    baseUrl: z.url().check(
+      z.refine(
+        (url: string) =>
           ["http:", "https:"].includes(new URL(url).protocol) &&
           !new URL(url).username &&
           !new URL(url).password,
         "Use an HTTP(S) endpoint without embedded credentials.",
       ),
-    model: z.string().max(200),
-    systemPrompt: z.string().min(1).max(100000),
-    memory: z.string().max(20000).default(""),
-    siteRules: z
-      .array(
+    ),
+    model: z.string().check(z.maxLength(200)),
+    systemPrompt: z.string().check(z.minLength(1), z.maxLength(100000)),
+    memory: z._default(z.string().check(z.maxLength(20000)), ""),
+    siteRules: z._default(
+      z.array(
         z.object({
-          pattern: z.string().regex(/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/).max(253),
+          pattern: z.string().check(z.regex(/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/), z.maxLength(253)),
           action: z.enum(["allow", "ask", "block"]),
         }),
-      )
-      .max(200)
-      .default([]),
+      ).check(z.maxLength(200)),
+      [],
+    ),
     // 0 means no step limit.
-    maxSteps: z.number().int().min(0).max(MAX_STEP_LIMIT),
-    contextMode: z.literal("auto").default("auto"),
-    contextWindow: z
-      .number()
-      .int()
-      .min(4096)
-      .max(4000000)
-      .default(DEFAULT_SETTINGS.contextWindow),
-    maxOutputTokens: z
-      .number()
-      .int()
-      .min(256)
-      .max(256000)
-      .default(DEFAULT_SETTINGS.maxOutputTokens),
-    maxImages: z
-      .number()
-      .int()
-      .min(0)
-      .max(20)
-      .default(DEFAULT_SETTINGS.maxImages),
-    reasoningEffort: z
-      .string()
-      .regex(/^[a-z][a-z0-9_-]{0,39}$/)
-      .default("default"),
-    reasoningFormat: z.literal("auto").default("auto"),
-    stream: z.literal(true).default(true),
-    modelTimeoutSeconds: z.number().int().min(15).max(1800).default(300),
+    maxSteps: intBetween(0, MAX_STEP_LIMIT),
+    contextMode: z._default(z.literal("auto"), "auto"),
+    contextWindow: z._default(intBetween(4096, 4000000), DEFAULT_SETTINGS.contextWindow),
+    maxOutputTokens: z._default(intBetween(256, 256000), DEFAULT_SETTINGS.maxOutputTokens),
+    maxImages: z._default(intBetween(0, 20), DEFAULT_SETTINGS.maxImages),
+    reasoningEffort: z._default(z.string().check(z.regex(REASONING_ID)), "default"),
+    reasoningFormat: z._default(z.literal("auto"), "auto"),
+    stream: z._default(z.literal(true), true),
+    modelTimeoutSeconds: z._default(intBetween(15, 1800), 300),
     approvalMode: z.enum(["always", "risky", "never"]),
-    vision: z.literal(true).default(true),
-    disabledTools: z.array(z.string()).max(100),
-    backgroundTabs: z.boolean().default(DEFAULT_SETTINGS.backgroundTabs),
-    groupTabs: z.boolean().default(DEFAULT_SETTINGS.groupTabs),
-    keepGoingOnBarClose: z.boolean().default(DEFAULT_SETTINGS.keepGoingOnBarClose),
-    webSearch: z.enum(["off", "exa", "tavily", "parallel"]).default("off"),
-    mcpEnabled: z.boolean().default(DEFAULT_SETTINGS.mcpEnabled),
-    mcpBrowserTools: z.boolean().default(DEFAULT_SETTINGS.mcpBrowserTools),
-    mcpRunTasks: z.boolean().default(DEFAULT_SETTINGS.mcpRunTasks),
+    vision: z._default(z.literal(true), true),
+    disabledTools: z.array(z.string()).check(z.maxLength(100)),
+    backgroundTabs: z._default(z.boolean(), DEFAULT_SETTINGS.backgroundTabs),
+    groupTabs: z._default(z.boolean(), DEFAULT_SETTINGS.groupTabs),
+    keepGoingOnBarClose: z._default(z.boolean(), DEFAULT_SETTINGS.keepGoingOnBarClose),
+    webSearch: z._default(z.enum(["off", "exa", "tavily", "parallel"]), "off"),
+    mcpEnabled: z._default(z.boolean(), DEFAULT_SETTINGS.mcpEnabled),
+    mcpBrowserTools: z._default(z.boolean(), DEFAULT_SETTINGS.mcpBrowserTools),
+    mcpRunTasks: z._default(z.boolean(), DEFAULT_SETTINGS.mcpRunTasks),
   }),
 );
 
@@ -90,4 +75,3 @@ export function normalizeSettings(value: unknown): Settings {
   }) as Settings;
 }
 
-export { record, z };

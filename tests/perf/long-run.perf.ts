@@ -118,7 +118,8 @@ test.beforeAll(async () => {
   // A copy of the built extension plus an empty probe page, so measurements survive the app page.
   const extension = path.resolve("test-results/perf-extension");
   fs.rmSync(extension, { recursive: true, force: true });
-  fs.cpSync(path.resolve("extension"), extension, { recursive: true });
+  // EXT=<folder> measures another build, such as an older release unpacked from git.
+  fs.cpSync(path.resolve(process.env.EXT || "extension"), extension, { recursive: true });
   fs.writeFileSync(path.join(extension, "probe.html"), "<!doctype html><title>probe</title>");
   context = await chromium.launchPersistentContext("", {
     channel: "chromium", headless: true, viewport: { width: 1280, height: 900 },

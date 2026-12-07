@@ -79,15 +79,23 @@ STEPS=150 LABEL=after npx playwright test -c playwright.perf.config.ts long-run
 OLD_REF=c87fe05 npx playwright test -c playwright.perf.config.ts upgrade
 ```
 
-| 150 steps                          | 2.10.1   | 2.11.0  |
-| ---------------------------------- | -------- | ------- |
-| Page heap, end of task             | 175 MB   | 8.7 MB  |
-| Worker heap, peak                  | 78 MB    | 6.8 MB  |
-| Received by the page during the task | 479 MB | 1 MB    |
-| Reading the finished chat          | 177 MB, 2.2 s | 4.4 MB, 0.16 s |
-| Storage                            | 88 MB    | 60 MB   |
-| Time per step                      | 541 ms   | 520 ms (317 ms in 2.11.1) |
+Both builds run back to back, twice each, alternating (`EXT=<folder>` points the benchmark at an older build unpacked with `git archive`); where the two runs differ, both are given.
+
+| 150 steps                            | 2.10.1            | 2.11.2          |
+| ------------------------------------ | ----------------- | --------------- |
+| Page heap, end of task               | 175 MB            | 8.7 MB          |
+| Worker heap, peak                    | 78-79 MB          | 6-7.6 MB        |
+| Received by the page during the task | 747-867 MB        | 0.9-1.7 MB      |
+| Reading the finished chat            | 177 MB, 2.4-3.1 s | 4.4 MB, 0.16-0.2 s |
+| Storage                              | 88 MB             | 60 MB           |
+| Time per step (model time excluded)  | 607 ms            | 335 ms          |
 
 At 500 steps 2.11.0 peaks at 19.7 MB (page) and 8.4 MB (worker); reading the chat takes 0.46 s. What is left of a step's time is Chrome's work. Since 2.11.1 the screenshot after an action takes about 75 ms: a background tab gets a throwaway capture first, and the real one goes as soon as Chrome answers it (or after 300 ms if it does not). A click takes about 255 ms, 200 ms of it a fixed wait so the page can react before the screenshot; it is kept, since any shorter wait could show the model a page that has not finished reacting. Page loads end on Chrome's own load event. Rove's own work between steps is about 1 ms. Screenshots are nearly all of the storage (about 370 KB each, JPEG at quality 75).
+
+### Waking the worker (2.11.2)
+
+Chrome stops the worker after 30 s idle and starts it for the next event. Measured by stopping it through CDP (`ServiceWorker.stopAllWorkers`) and timing one `GET /api/state` over the RPC port from an extension page, median of 12 wakes, each build run twice in alternation: 2.10.1 about 107 ms, 2.11.1 about 82 ms, 2.11.2 about 47 ms. An empty extension worker answers in about 9 ms on the same machine, and a warm one in about 1 ms. A CPU profile of a wake showed Zod's chained API setting itself up as the largest single cost; 2.11.2 builds the same schemas with `zod/mini` (`extension-src/schemas.ts`, `validation.ts`, `providers.ts`). Before the switch, both versions of every schema were run on 6,287 generated inputs (valid values, each field missing, each field replaced by numbers, strings, URLs, arrays and objects at and around every limit), giving the same parsed data, the same error messages and the same throws. Reading the start-up values in one batch instead of one at a time made no measurable difference and was left out.
+
+The side panel's script and styles are unchanged in size; the page is ready in about 130 ms in 2.10.1 and 2.11.2 alike. The fonts are WOFF2 made with `scripts/compress-fonts.py`, with Commissioner's unused slant, flair and volume axes pinned at their defaults; screenshots of the home page, Settings and every weight upright and italic in both fonts were pixel-identical before and after.
 
 In Playwright's Chromium, an unpacked extension loaded again with a newer build in the same profile keeps running its old worker script until it is reloaded; the upgrade check drops the worker registration to stand in for the Reload button.

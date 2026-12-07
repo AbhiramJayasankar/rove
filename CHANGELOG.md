@@ -2,6 +2,12 @@
 
 Rove follows [semantic versioning](https://semver.org). The version lives in `package.json`; the build copies it into the extension manifest and the app.
 
+## 2.11.2 - 2026-12-07
+
+### Changed
+- **Rove wakes up faster.** Chrome stops Rove's background script after 30 seconds without work and starts it again for the next thing you do, such as opening the side panel. Half of that script was the library that checks what Rove's page and connected apps send it, and setting all of it up took longer than everything else Rove does at start-up. Rove now uses the library's lightweight form, which runs the same checks with the same messages (compared on more than 6,000 inputs), so the script is 207 KB instead of 367 KB and Rove answers about 47 ms after waking instead of about 82 ms (about 107 ms in 2.10.1).
+- **Rove's fonts are a fifth of their former size** (165 KB instead of 867 KB): they ship compressed as WOFF2, and the variation axes Rove never uses are left out. Text looks exactly the same, checked pixel by pixel.
+
 ## 2.11.1 - 2026-12-07
 
 ### Changed

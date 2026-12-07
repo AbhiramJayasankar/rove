@@ -21,7 +21,9 @@ import { Scheduler } from "./schedules";
 import { McpBridge, MCP_ALARM, MCP_PORT, type McpClient } from "./mcp";
 import type { Schedule } from "../extension-core/schedule";
 import { ProviderStore } from "./providers";
-import { settingsSchema, normalizeSettings, record, z } from "./validation";
+import { settingsSchema, normalizeSettings } from "./validation";
+import * as schemas from "./schemas";
+import { BACKUP_FORMAT } from "./schemas";
 import {
   perform,
   listTabs,
@@ -58,40 +60,14 @@ chrome.notifications?.onClicked.addListener((notificationId) => {
 const store = new ExtensionStore();
 const providers = new ProviderStore();
 const catalogue = new ModelCatalogue();
-const attachmentFields = {
-  name: z.string().trim().min(1, "Attachment names cannot be empty.").transform(name => name.slice(0, 120)),
-  size: z.number().int().nonnegative(),
-};
-const attachmentsSchema = z.array(z.discriminatedUnion("kind", [
-  z.object({
-    ...attachmentFields,
-    kind: z.literal("image"),
-    mime: z.enum(["image/png", "image/jpeg", "image/webp", "image/gif"]),
-    dataUrl: z.string().max(6_000_000, "Attachment image data must be at most 6,000,000 characters."),
-  }).strict().refine(({ mime, dataUrl }) => {
-    const prefix = `data:${mime};base64,`;
-    if (!dataUrl.startsWith(prefix)) return false;
-    const base64 = dataUrl.slice(prefix.length);
-    return base64.length > 0 && base64.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(base64);
-  }, "Attachment images must be base64 data URLs matching their MIME type."),
-  z.object({
-    ...attachmentFields,
-    kind: z.literal("text"),
-    mime: z.string(),
-    text: z.string().max(200_000, "Attachment text must be at most 200,000 characters."),
-  }).strict(),
-])).max(5, "At most 5 attachments are allowed per message.").optional();
+const attachmentsSchema = schemas.attachments;
 const ports = new Set<chrome.runtime.Port>();
 let apiKey = "";
 const API_KEY_STORAGE_KEY = "modelApiKey";
 // Web search keys, one per search API. Each is sent only to its own provider's fixed endpoint.
 const SEARCH_KEYS_STORAGE_KEY = "searchApiKeys";
 let searchKeys: Partial<Record<SearchProvider, string>> = {};
-const searchKeysSchema = z.object({
-  exa: z.string().trim().max(1000).optional(),
-  tavily: z.string().trim().max(1000).optional(),
-  parallel: z.string().trim().max(1000).optional(),
-}).strict();
+const searchKeysSchema = schemas.searchKeys;
 function searchKeyState() {
   return Object.fromEntries(SEARCH_PROVIDER_IDS.map((id) => [id, !!searchKeys[id]])) as Record<SearchProvider, boolean>;
 }
@@ -419,18 +395,7 @@ const scheduler = new Scheduler({
     }).catch(() => {});
   },
 });
-const repeatSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("once"), at: z.number().int().positive() }).strict(),
-  z.object({ kind: z.literal("days"), time: z.string().regex(/^([01]?\d|2[0-3]):[0-5]\d$/, "Use a time like 09:00."), days: z.array(z.number().int().min(0).max(6)).max(7) }).strict(),
-  z.object({ kind: z.literal("hours"), hours: z.number().int().min(1).max(168), start: z.number().int().positive() }).strict(),
-]);
-const scheduleSchema = z.object({
-  id: z.string().uuid().optional(),
-  name: z.string().max(120).default(""),
-  prompt: z.string().trim().min(1, "Write what Rove should do.").max(50000),
-  repeat: repeatSchema,
-  enabled: z.boolean().default(true),
-}).strict();
+const scheduleSchema = schemas.schedule;
 // ---------- Connected apps (MCP) ----------
 const MCP_TOKEN_KEY = "mcpToken";
 let mcpToken = "";
@@ -564,7 +529,7 @@ async function mcpCall(tool: string, args: Record<string, any>, client: McpClien
   if (RUN_TOOLS.some((item) => item.name === tool)) {
     if (!settings.mcpRunTasks) throw new Error("Rove's settings do not let connected apps start Rove tasks.");
     if (tool === "rove_run_task") {
-      const prompt = z.string().trim().min(1).max(50000).parse(args.prompt);
+      const prompt = schemas.taskText.parse(args.prompt);
       const run = await route("/api/runs", "POST", { prompt, tabId: null });
       return taskReport(run.id, Number.isFinite(args.waitSeconds) ? Number(args.waitSeconds) : 120);
     }
@@ -578,14 +543,14 @@ async function mcpCall(tool: string, args: Record<string, any>, client: McpClien
           return { runId: run.id, prompt: run.prompt.length > 200 ? `${run.prompt.slice(0, 199)}…` : run.prompt, status: state.status, createdAt: run.createdAt, lastActivityAt: state.lastActivityAt };
         });
     }
-    const runId = z.string().min(1).parse(args.runId);
+    const runId = schemas.runId.parse(args.runId);
     if (tool === "rove_reply") {
       const run = store.summaries().find((item) => item.id === runId);
       if (!run || !engine.isActive(runId)) throw new Error("That Rove task is not running.");
       const [waiting] = await store.lastEvents(runId, ["approval_required", "user_question"]);
       if (run.status !== "awaiting_approval" || waiting?.type !== "user_question")
         throw new Error("Rove has not asked a question in that task. Approvals are for the user in Rove's side panel.");
-      engine.reply(runId, z.string().trim().min(1).max(50000).parse(args.message));
+      engine.reply(runId, schemas.taskText.parse(args.message));
       await store.flush();
       // Let the task move off the question before waiting on it.
       await new Promise((resolve) => setTimeout(resolve, 300));
@@ -794,7 +759,6 @@ const BACKUP_KEYS = [
   "relay.modelProfiles.v1", "rove.modelOverrides.v1",
 ];
 const BACKUP_SECRET_KEYS = [API_KEY_STORAGE_KEY, "modelProviderKeys", "voiceApiKey", SEARCH_KEYS_STORAGE_KEY];
-const BACKUP_FORMAT = "rove-settings-backup";
 async function backup(includeKeys: boolean) {
   const keys = includeKeys ? [...BACKUP_KEYS, ...BACKUP_SECRET_KEYS] : BACKUP_KEYS;
   return {
@@ -828,9 +792,7 @@ async function loadSavedState() {
   engine.setApprovalMode(store.settings.approvalMode);
 }
 async function restore(body: unknown) {
-  const input = z
-    .object({ format: z.literal(BACKUP_FORMAT, "This file is not a Rove settings backup."), version: z.literal(1), storage: record })
-    .parse(body);
+  const input = schemas.backup.parse(body);
   const allowed = new Set([...BACKUP_KEYS, ...BACKUP_SECRET_KEYS]);
   const values = Object.fromEntries(Object.entries(input.storage).filter(([key]) => allowed.has(key)));
   // Reject a backup the worker could not start from, before anything is written.
@@ -876,10 +838,7 @@ async function route(path: string, method: string, body: any, settingsLocked = f
   }
   if (method === "GET" && path === "/api/settings") return settingsResult();
   if (method === "PUT" && path === "/api/tab-chat") {
-    const input = z
-      .object({ tabId: z.number().int().nonnegative(), runId: z.string().max(100) })
-      .strict()
-      .parse(body);
+    const input = schemas.tabChat.parse(body);
     if (input.runId && !store.hasRun(input.runId)) throw new Error("Chat not found.");
     await chrome.tabs.get(input.tabId);
     bindTabChat(input.tabId, input.runId);
@@ -893,10 +852,10 @@ async function route(path: string, method: string, body: any, settingsLocked = f
     const nextKey =
       body.apiKey === undefined
         ? apiKey
-        : z.string().max(10000).parse(body.apiKey);
+        : schemas.apiKey.parse(body.apiKey);
     if (settings.webSearch !== "off" && !searchKeys[settings.webSearch])
       throw new Error(`Add an API key for ${SEARCH_PROVIDERS[settings.webSearch].name} to use it for web search, or turn web search off.`);
-    await providers.saveCurrent(settings, nextKey, body.providerName === undefined ? undefined : z.string().trim().min(1).max(80).parse(body.providerName));
+    await providers.saveCurrent(settings, nextKey, body.providerName === undefined ? undefined : schemas.providerName.parse(body.providerName));
     store.settings = settings;
     apiKey = nextKey;
     engine.setApprovalMode(settings.approvalMode);
@@ -907,8 +866,8 @@ async function route(path: string, method: string, body: any, settingsLocked = f
     return result;
   }
   if (method === "PUT" && path === "/api/approval-mode") {
-    const mode = z.enum(["always", "risky", "never"]).parse(body.mode);
-    const runId = z.string().min(1).optional().parse(body.runId);
+    const mode = schemas.approvalMode.parse(body.mode);
+    const runId = schemas.optionalRunId.parse(body.runId);
     if (runId !== undefined) engine.setApprovalMode(mode, runId);
     else {
       await store.saveSettings({ ...store.settings, approvalMode: mode });
@@ -921,23 +880,13 @@ async function route(path: string, method: string, body: any, settingsLocked = f
   if (path === "/api/providers" && ["POST", "PUT", "DELETE"].includes(method)) {
     if (engine.activeRunIds.length || admissions) throw new Error("Stop the active tasks before changing settings.");
       const result = method === "POST" ? await providers.add(body, store.settings)
-        : method === "DELETE" ? await providers.remove(z.string().parse(body.id), store.settings)
-        : await providers.select(z.string().parse(body.id), store.settings, body.model === undefined ? undefined : z.string().max(200).parse(body.model));
+        : method === "DELETE" ? await providers.remove(schemas.anyString.parse(body.id), store.settings)
+        : await providers.select(schemas.anyString.parse(body.id), store.settings, body.model === undefined ? undefined : schemas.modelId.parse(body.model));
       store.settings = result.settings; apiKey = result.key;
       const updated = settingsResult(); broadcast("settings", updated); return updated;
   }
   if (method === "PUT" && path === "/api/run-options") {
-    const options = z
-      .object({
-        providerId: z.string().max(100).optional(),
-        model: z.string().min(1).max(200).optional(),
-        reasoningEffort: z
-          .string()
-          .regex(/^[a-z][a-z0-9_-]{0,39}$/)
-          .optional(),
-      })
-      .strict()
-      .parse(body);
+    const options = schemas.runOptions.parse(body);
     if (options.providerId && options.providerId !== providers.activeId) {
         const selected = await providers.select(options.providerId, store.settings, options.model);
         store.settings = selected.settings; apiKey = selected.key;
@@ -963,13 +912,7 @@ async function route(path: string, method: string, body: any, settingsLocked = f
     return { models, modelInfo, warnings };
   }
   if (method === "POST" && path === "/api/models") {
-    const input = z
-      .object({
-        baseUrl: z.string(),
-        apiKey: z.string().max(10000).optional(),
-        refresh: z.boolean().optional(),
-      })
-      .parse(body);
+    const input = schemas.modelsRequest.parse(body);
     const candidate = settingsSchema.parse({
       ...store.settings,
       baseUrl: input.baseUrl,
@@ -985,34 +928,7 @@ async function route(path: string, method: string, body: any, settingsLocked = f
     }
   }
   if (method === "PUT" && path === "/api/model-override") {
-    const input = z
-      .object({
-        baseUrl: z.string().max(2000),
-        model: z.string().min(1).max(200),
-        override: z
-          .object({
-            images: z.enum(["on", "off"]).optional(),
-            reasoning: z
-              .array(
-                z.object({
-                  value: z.string().regex(/^[a-z][a-z0-9_-]{0,39}$/),
-                  label: z.string().trim().min(1).max(40),
-                  body: z.string().max(4000).superRefine((text, ctx) => {
-                    try {
-                      parseReasoningBody(text);
-                    } catch (error) {
-                      ctx.addIssue({ code: "custom", message: error instanceof Error ? error.message : String(error) });
-                    }
-                  }),
-                }),
-              )
-              .max(8)
-              .refine((levels) => new Set(levels.map((level) => level.value)).size === levels.length, "Reasoning level IDs must be unique.")
-              .optional(),
-          })
-          .nullable(),
-      })
-      .parse(body);
+    const input = schemas.modelOverride.parse(body);
     await catalogue.setOverride(input.baseUrl, input.model, input.override);
     // Refresh what the active model looks like, and every provider list the picker shows.
     const modelInfo = catalogue.peek(store.settings, apiKey);
@@ -1027,7 +943,7 @@ async function route(path: string, method: string, body: any, settingsLocked = f
     const key =
       body.apiKey === undefined
         ? savedKeyFor(candidate.baseUrl)
-        : z.string().max(10000).parse(body.apiKey);
+        : schemas.apiKey.parse(body.apiKey);
     admissions++;
     try {
       await enqueue(async () => {
@@ -1049,10 +965,7 @@ async function route(path: string, method: string, body: any, settingsLocked = f
   }
   if (method === "PUT" && path === "/api/search-key") {
     // Saved on its own, before the settings that choose the provider, like the voice key.
-    const input = z
-      .object({ provider: z.enum(["exa", "tavily", "parallel"]), apiKey: z.string().trim().max(1000) })
-      .strict()
-      .parse(body);
+    const input = schemas.searchKey.parse(body);
     const next = { ...searchKeys };
     if (input.apiKey) next[input.provider] = input.apiKey;
     else delete next[input.provider];
@@ -1063,10 +976,7 @@ async function route(path: string, method: string, body: any, settingsLocked = f
     return result;
   }
   if (method === "POST" && path === "/api/search/test") {
-    const input = z
-      .object({ provider: z.enum(["exa", "tavily", "parallel"]), apiKey: z.string().trim().max(1000).optional() })
-      .strict()
-      .parse(body);
+    const input = schemas.searchTest.parse(body);
     const key = input.apiKey || searchKeys[input.provider] || "";
     const found = await webSearch(input.provider, key, { query: "Chrome extension side panel", maxResults: 2 });
     return { ok: true, message: `${found.provider} answered with ${found.results.length} result${found.results.length === 1 ? "" : "s"}.` };
@@ -1082,7 +992,7 @@ async function route(path: string, method: string, body: any, settingsLocked = f
   }
   if (method === "GET" && path === "/api/mcp") return { token: mcpToken, port: mcpPort, ...mcp.status() };
   if (method === "PUT" && path === "/api/mcp/port") {
-    mcpPort = z.number().int().min(1024).max(65535).parse(body.port);
+    mcpPort = schemas.mcpPort.parse(body.port);
     if (mcpPort === MCP_PORT) await chrome.storage.local.remove(MCP_PORT_KEY);
     else await chrome.storage.local.set({ [MCP_PORT_KEY]: mcpPort });
     await mcp.refresh(true);
@@ -1097,14 +1007,12 @@ async function route(path: string, method: string, body: any, settingsLocked = f
   if (method === "GET" && path === "/api/schedules") return scheduler.schedules;
   if (method === "PUT" && path === "/api/schedules") return scheduler.save(scheduleSchema.parse(body));
   if (method === "DELETE" && path === "/api/schedules") {
-    await scheduler.remove(z.object({ id: z.string() }).parse(body).id);
+    await scheduler.remove(schemas.idBody.parse(body).id);
     return { ok: true };
   }
-  if (method === "POST" && path === "/api/schedules/run") return scheduler.runNow(z.object({ id: z.string() }).parse(body).id);
+  if (method === "POST" && path === "/api/schedules/run") return scheduler.runNow(schemas.idBody.parse(body).id);
   if (method === "POST" && path === "/api/browser") {
-    const input = z
-      .object({ action: z.string(), args: record.default({}) })
-      .parse(body);
+    const input = schemas.browserAction.parse(body);
     const definition = BUILTIN_TOOLS.find((tool) => tool.name === input.action);
     if (!definition || input.action === "ask_user")
       throw new Error("Unknown browser action.");
@@ -1119,14 +1027,7 @@ async function route(path: string, method: string, body: any, settingsLocked = f
     }
   }
   if (method === "POST" && path === "/api/runs") {
-    const input = z
-      .object({
-        prompt: z.string().trim().min(1).max(50000),
-        tabId: z.number().int().positive().nullable().optional(),
-        reuseTabId: z.number().int().positive().optional(),
-        attachments: attachmentsSchema,
-      })
-      .parse(body);
+    const input = schemas.newRun.parse(body);
     const runId = crypto.randomUUID();
     reserveAdmission(runId);
     let reserved = true;
@@ -1167,17 +1068,7 @@ async function route(path: string, method: string, body: any, settingsLocked = f
   if (match) {
     const [, id, action] = match;
     if (method === "POST" && action === "messages") {
-      const input = z
-        .object({
-          message: z.string().trim().min(1).max(50000),
-          editMessageId: z.number().int().nonnegative().optional(),
-          tabId: z.number().int().positive().nullable().optional(),
-          reuseTabId: z.number().int().positive().optional(),
-          attachments: attachmentsSchema,
-        })
-        .refine(input => input.editMessageId === undefined || input.attachments === undefined,
-          "Attachments cannot be supplied when editing a message.")
-        .parse(body);
+      const input = schemas.newMessage.parse(body);
       reserveAdmission(id);
       let reserved = true;
       try {
@@ -1240,12 +1131,10 @@ async function route(path: string, method: string, body: any, settingsLocked = f
     }
     if (method === "POST" && action === "stop") engine.stop(id);
     else if (method === "POST" && action === "approval") {
-      const input = z
-        .object({ approvalId: z.string(), approved: z.boolean() })
-        .parse(body);
+      const input = schemas.approval.parse(body);
       engine.approve(id, input.approvalId, input.approved);
     } else if (method === "POST" && action === "reply")
-      engine.reply(id, z.string().trim().min(1).max(50000).parse(body.message));
+      engine.reply(id, schemas.taskText.parse(body.message));
     else throw new Error("Unknown task action.");
     await store.flush();
     return { ok: true };
