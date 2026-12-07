@@ -869,3 +869,66 @@
 }
 .app-shell .task-composer { position: relative; }
 .app-shell .voice-activity > span[role="timer"] { flex: none; }
+
+/* Compaction: a quiet rule across the chat, with the summary behind it. */
+.compaction-divider {
+  margin: 18px 0 14px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--muted);
+}
+.compaction-divider > summary,
+.compaction-divider.pending {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  list-style: none;
+}
+.compaction-divider > summary {
+  cursor: pointer;
+}
+.compaction-divider > summary::-webkit-details-marker {
+  display: none;
+}
+.compaction-divider > summary::before,
+.compaction-divider > summary::after,
+.compaction-divider.pending::before,
+.compaction-divider.pending::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+.compaction-divider > summary:hover span,
+.compaction-divider > summary:focus-visible span {
+  color: var(--ink);
+}
+.compaction-divider.pending span {
+  animation: compaction-pulse 1.4s ease-in-out infinite;
+}
+@keyframes compaction-pulse {
+  50% { opacity: 0.45; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .compaction-divider.pending span { animation: none; }
+}
+.compaction-summary {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  max-height: 320px;
+  overflow: auto;
+}
+.compaction-summary pre {
+  margin: 0;
+  white-space: pre-wrap;
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--ink);
+}
+.compaction-instructions {
+  margin: 0 0 8px;
+  font-style: italic;
+}

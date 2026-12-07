@@ -65,7 +65,8 @@ export function chatUsage(events: RunEvent[], fallback?: ModelInfo | null, basel
     costReports = 0;
   for (const event of events) {
     if (event.type === "model_metadata") model = event.data.model || null;
-    if (event.type !== "model_response") continue;
+    // A compaction's summary is a model call too.
+    if (event.type !== "model_response" && event.type !== "context_compacted") continue;
     responses++;
     const usage = event.data.usage;
     const inTokens = number(usage?.prompt_tokens ?? usage?.input_tokens),
@@ -107,7 +108,13 @@ export function chatUsage(events: RunEvent[], fallback?: ModelInfo | null, basel
       ? number(lastResponse.data.usage?.prompt_tokens ?? lastResponse.data.usage?.input_tokens)! +
         (number(lastResponse.data.usage?.completion_tokens ?? lastResponse.data.usage?.output_tokens) ?? 0)
       : undefined;
-  const used = reported ?? number(context?.estimatedTokens) ?? (events.length ? 0 : number(baseline) ?? 0);
+  // Right after a compaction, the size of what is left: nothing has been sent since.
+  const compaction = events.findLast((event) => event.type === "context_compacted");
+  const compacted =
+    compaction && compaction.id > Math.max(contextEvent?.id ?? 0, lastResponse?.id ?? 0)
+      ? number(compaction.data.tokensAfter)
+      : undefined;
+  const used = compacted ?? reported ?? number(context?.estimatedTokens) ?? (events.length ? 0 : number(baseline) ?? 0);
   const requests = Math.max(
     responses,
     events.filter((event) => event.type === "model_request").length,
@@ -123,7 +130,7 @@ export function chatUsage(events: RunEvent[], fallback?: ModelInfo | null, basel
     inputReports,
     outputReports,
     current: used,
-    estimated: reported == null,
+    estimated: compacted != null || reported == null,
     contextWindow:
       number(context?.contextWindow) ??
       model?.contextWindow ??

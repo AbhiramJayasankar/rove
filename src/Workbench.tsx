@@ -33,6 +33,8 @@ import Tooltip from "./Tooltip";
 import { ToolDetails } from "./toolInfo";
 import { attachmentPayload, type Attachment } from "./attachments";
 import { shortcutText, useShortcuts, type Shortcut } from "./shortcuts";
+
+const COMPACT_ID = "rove:compact";
 import VoiceInput from "./VoiceInput";
 import Conversation, { type ConversationHandle } from "./Conversation";
 import ChoiceMenu from "./ChoiceMenu";
@@ -255,14 +257,19 @@ export default function Workbench({
     // The box can mount after the panel does (while the chat loads); attach once it exists.
   }, [promptRef.current]);
   const slash = slashQuery(prompt);
-  const slashMatches = slash === null ? [] : shortcutMatches(shortcuts, slash);
+  // Rove's own commands come before saved prompts in the "/" menu.
+  const commands: Shortcut[] = run
+    ? [{ id: COMPACT_ID, name: "compact", prompt: t("Summarize this chat to free up context. Add instructions after it to steer the summary.") }]
+    : [];
+  const menuItems = commands.length ? [...commands, ...shortcuts] : shortcuts;
+  const slashMatches = slash === null ? [] : shortcutMatches(menuItems, slash);
   const slashOpen = slash !== null && !slashDismissed;
   useEffect(() => {
     setShortcutIndex(0);
     if (slash === null) setSlashDismissed(false);
   }, [slash]);
   function pickShortcut(shortcut: Shortcut) {
-    setPrompt(shortcutText(shortcut));
+    setPrompt(shortcut.id === COMPACT_ID ? "/compact " : shortcutText(shortcut));
     setSlashDismissed(true);
     requestAnimationFrame(() => promptRef.current?.focus());
   }
@@ -355,6 +362,26 @@ export default function Workbench({
       saved = true;
     });
     return saved;
+  }
+  // "/compact [instructions]": the model summarizes the chat so far (see extension-core/compaction.ts).
+  // While Rove is working, the summary is made before its next step.
+  async function compactChat(instructions?: string) {
+    await action("compact", async () => {
+      if (!run) throw new Error(t("Start a chat before compacting it."));
+      const result = await api<RunRecord | { queued: true }>(`/api/runs/${run.id}/compact`, {
+        method: "POST",
+        body: json(instructions?.trim() ? { instructions: instructions.trim() } : {}),
+      });
+      if ("id" in result) mergeRun(result);
+      setPrompt("");
+      follows.current = true;
+    });
+  }
+  const compactCommand = /^\/compact(?:\s+([\s\S]*))?$/i.exec(prompt.trim());
+  function submit() {
+    if (compactCommand && !pending) void compactChat(compactCommand[1]);
+    else if (question && prompt.trim() && !pending) void answerQuestion();
+    else if (canRun) startRun();
   }
   async function capture(inspect = false) {
     if (tabBusy) return;
@@ -660,8 +687,7 @@ export default function Workbench({
           className="task-composer"
           onSubmit={(e) => {
             e.preventDefault();
-            if (question && prompt.trim() && !pending) void answerQuestion();
-            else if (canRun) startRun();
+            submit();
           }}
         >
           {attachments.length > 0 && (
@@ -687,7 +713,7 @@ export default function Workbench({
           )}
           {slashOpen && (
             <ShortcutMenu
-              shortcuts={shortcuts}
+              shortcuts={menuItems}
               query={slash!}
               index={shortcutIndex}
               onPick={pickShortcut}
@@ -727,8 +753,7 @@ export default function Workbench({
                 !e.nativeEvent.isComposing
               ) {
                 e.preventDefault();
-                if (question && prompt.trim() && !pending) void answerQuestion();
-                else if (canRun) startRun();
+                submit();
               }
             }}
           />
@@ -786,6 +811,8 @@ export default function Workbench({
               model={state.modelInfo}
               connected={streamConnected}
               baseline={state.contextBaseline}
+              autoCompact={state.settings.autoCompact}
+              onCompact={run && !pending ? () => compactChat() : undefined}
             />
             <AttachButton
               tabId={tabId}

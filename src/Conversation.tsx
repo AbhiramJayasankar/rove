@@ -5,6 +5,7 @@ import ExecutionLog from "./ExecutionLog";
 import { AssistantMessage, CopyButton, formatTime, tokensPerSecond } from "./ui";
 import { useT } from "./i18n";
 import { RunImage } from "./RunImage";
+import { tokenCount } from "./ModelPicker";
 export type ConversationHandle = { editLatest: () => void };
 type Turn = { id: number; prompt: string; events: RunRecord["events"]; time: string };
 export default function Conversation({
@@ -186,6 +187,19 @@ export default function Conversation({
                   content={String(event.data.message.content)}
                   meta={{ time: event.time, speed: tokensPerSecond(event) }}
                 />
+              ) : event.type === "compaction_started" ? (
+                run.events.some((later) => later.id > event.id && (later.type === "context_compacted" || later.type === "compaction_failed")) ||
+                run.status !== "running" ? null : (
+                  <div key={event.id} className="compaction-divider pending" role="status">
+                    <span>{t("Compacting conversation…")}</span>
+                  </div>
+                )
+              ) : event.type === "context_compacted" ? (
+                <CompactionDivider key={event.id} data={event.data} />
+              ) : event.type === "compaction_failed" ? (
+                <div key={event.id} className="activity-error">
+                  {t("Could not compact this chat: {message}", { message: String(event.data.message) })}
+                </div>
               ) : event.type === "error" ? (
                 <div
                   key={event.id}
@@ -201,5 +215,30 @@ export default function Conversation({
         );
       })}
     </>
+  );
+}
+
+/** Where the model's summary took the place of the earlier chat. Click to read the summary. */
+function CompactionDivider({ data }: { data: any }) {
+  const t = useT();
+  const before = Number(data.tokensBefore) || 0;
+  const after = Number(data.tokensAfter) || 0;
+  return (
+    <details className="compaction-divider">
+      <summary>
+        <span>
+          {data.trigger === "auto" ? t("Conversation compacted automatically") : t("Conversation compacted")}
+          {before > 0 && after > 0 ? ` · ${t("{before} → {after} tokens", { before: tokenCount(before), after: tokenCount(after) })}` : ""}
+        </span>
+      </summary>
+      <div className="compaction-summary">
+        {data.instructions ? (
+          <p className="compaction-instructions">
+            {t("Instructions: {text}", { text: String(data.instructions) })}
+          </p>
+        ) : null}
+        <pre>{String(data.summary || "")}</pre>
+      </div>
+    </details>
   );
 }

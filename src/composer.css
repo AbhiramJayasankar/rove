@@ -500,6 +500,27 @@
   padding-top: 13px;
   font-size: 11px;
 }
+.usage-compact {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border-top: 1px solid var(--line);
+  margin-top: 15px;
+  padding-top: 13px;
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--muted);
+}
+.usage-compact .text-button {
+  flex: none;
+  font-size: 12px;
+  font-weight: 600;
+}
+.usage-compact .text-button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
 .usage-note {
   font-size: 10px;
   line-height: 16px;

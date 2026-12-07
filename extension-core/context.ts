@@ -1,4 +1,5 @@
 import type { Settings } from "../shared/types";
+import { SUMMARY_END } from "./compaction";
 
 // A provider-neutral estimate, not the model's tokenizer. Image cost is separate
 // from its base64 transport size. Actual prompt usage is logged by the provider.
@@ -187,7 +188,11 @@ export function compactContext(
     }
     const maxMemory = Math.min(12000, Math.floor(budget / 8) * 3);
     const body = checkpoint.slice(checkpoint.indexOf("\n") + 1);
-    checkpoint = marker + "\n" + body.slice(-maxMemory);
+    // A model-written summary stays whole; only the notes on steps dropped after it are trimmed.
+    const split = body.indexOf(SUMMARY_END);
+    const summary = split < 0 ? "" : body.slice(0, split + SUMMARY_END.length + 1);
+    const notes = split < 0 ? body : body.slice(summary.length);
+    checkpoint = marker + "\n" + summary + notes.slice(-Math.max(2000, maxMemory - summary.length));
     if (start === 3) messages[2] = { ...messages[2], content: checkpoint };
     else messages.splice(2, 0, { role: "user", content: checkpoint });
     droppedMessages += count;

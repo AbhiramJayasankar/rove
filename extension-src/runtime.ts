@@ -1063,10 +1063,39 @@ async function route(path: string, method: string, body: any, settingsLocked = f
     return { dataUrl };
   }
   const match = path.match(
-    /^\/api\/runs\/([^/]+)(?:\/(export|stop|approval|reply|messages))?$/,
+    /^\/api\/runs\/([^/]+)(?:\/(export|stop|approval|reply|messages|compact))?$/,
   );
   if (match) {
     const [, id, action] = match;
+    if (method === "POST" && action === "compact") {
+      const input = schemas.compactRequest.parse(body);
+      // A running task compacts before its next step.
+      if (engine.isActive(id)) {
+        engine.requestCompaction(id, input.instructions);
+        return { queued: true };
+      }
+      reserveAdmission(id);
+      let reserved = true;
+      try {
+        await settingsQueue;
+        if (!store.settings.model.trim()) throw new Error("Choose a model in settings first.");
+        let previous = await store.getRun(id);
+        if (!previous) throw new Error("Chat not found.");
+        // The pictures the kept part of the chat still shows go with the compacted conversation.
+        const used = new Set<number>();
+        conversationHistory(previous, used);
+        previous = await store.withImages(previous, used);
+        const run = await changeSettings(async () => {
+          const run = engine.compact(previous!, input.instructions);
+          endAdmission(id); reserved = false;
+          return run;
+        });
+        await store.flush();
+        return run;
+      } finally {
+        if (reserved) endAdmission(id);
+      }
+    }
     if (method === "POST" && action === "messages") {
       const input = schemas.newMessage.parse(body);
       reserveAdmission(id);

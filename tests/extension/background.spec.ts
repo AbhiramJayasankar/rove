@@ -60,7 +60,9 @@ test("Settings → Tools has the browsing switches, they save, and they take eff
   const group = ui.getByRole("switch", { name: "Group Rove's tabs", exact: true });
   const bar = ui.getByRole("switch", { name: "Keep going if I close Chrome's debugging bar", exact: true });
   for (const toggle of [background, group, bar]) await expect(toggle).toBeChecked();
-  await ui.locator(".behavior-panel").screenshot({ path: "test-results/browsing-settings.png" });
+  await ui.locator(".behavior-panel").filter({ has: background }).screenshot({ path: "test-results/browsing-settings.png" });
+  // Compaction sits in its own panel above, on by default.
+  await expect(ui.getByRole("switch", { name: "Compact automatically", exact: true })).toBeChecked();
   await background.uncheck();
   await group.uncheck();
   await bar.uncheck();

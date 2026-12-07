@@ -36,6 +36,7 @@ The workbench uses a trusted `rove-rpc` runtime port for the same operations. It
 | GET    | `/api/runs/:id/images/:eventId` | `{dataUrl?}`: the picture of one screenshot or image-attachment event                       |
 | GET    | `/api/runs/:id/export`     | Full run object with pictures inline and every `model_request` expanded to its full `messages`; the UI creates the download |
 | POST   | `/api/runs/:id/messages` | `{message,tabId?,editMessageId?,attachments?}`; append a follow-up, or replace the specified user-message event and all later history. ID `0` edits the first prompt. `tabId:null` starts in a new tab. Earlier browser effects are not undone. Attachments may only accompany an append. |
+| POST   | `/api/runs/:id/compact`  | `{instructions?}` (at most 2,000 characters): the model summarizes the chat so far and later turns continue from the summary. On an idle chat it runs a turn that only compacts and returns the run; while the chat is working it returns `{queued:true}` and compacts before the next step. See "Compaction" in `docs/architecture.md`. |
 | POST   | `/api/runs/:id/stop`       | Stop scheduling and abort waits/requests; no rollback                                            |
 | POST   | `/api/runs/:id/approval`   | `{approvalId,approved}` resolves a specific pending decision                                     |
 | POST   | `/api/runs/:id/reply`      | `{message}` answers a pending user question                                                      |

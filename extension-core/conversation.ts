@@ -106,8 +106,11 @@ const hasPicture = (event: RunEvent) =>
  *  Pictures come from `event.data.dataUrl`; pass `used` to learn which events' pictures the
  *  rebuilt context needs, so only those are loaded. */
 export function conversationHistory(run: RunRecord, used?: Set<number>): any[] {
-  const request = run.events.findLast((event) => event.type === "model_request");
-  const recorded = request && requestMessages(run.events, request);
+  // The newest recorded conversation: a request's, or a compaction's made between turns.
+  const request = run.events.findLast(
+    (event) => event.type === "model_request" || (event.type === "context_compacted" && Array.isArray(event.data.messages)),
+  );
+  const recorded = request && (request.type === "context_compacted" ? request.data.messages : requestMessages(run.events, request));
   const messages: any[] = recorded
     ? structuredClone(recorded)
     : [{ role: "user", content: run.prompt }];
@@ -162,7 +165,7 @@ export function conversationHistory(run: RunRecord, used?: Set<number>): any[] {
   }
   const tail = run.events.filter((event) => event.id > (request?.id ?? 0));
   const response =
-    request &&
+    request?.type === "model_request" &&
     tail.find(
       (event) =>
         event.type === "model_response" &&

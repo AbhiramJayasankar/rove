@@ -128,6 +128,7 @@ export const searchTest = z.strictObject({
 });
 export const mcpPort = z.int().check(z.gte(1024), z.lte(65535));
 export const idBody = z.object({ id: z.string() });
+export const compactRequest = z.object({ instructions: z.optional(text(2000)) });
 export const approval = z.object({ approvalId: z.string(), approved: z.boolean() });
 export const browserAction = z.object({ action: z.string(), args: z._default(record, {}) });
 export const newRun = z.object({

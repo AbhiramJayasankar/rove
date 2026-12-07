@@ -75,6 +75,8 @@ export interface Settings {
   groupTabs: boolean;
   /** Carry on if the user closes Chrome's "started debugging this browser" bar; Rove reconnects on its next action. */
   keepGoingOnBarClose: boolean;
+  /** Summarize a long chat with the model when it nears the context limit. */
+  autoCompact: boolean;
   /** Which search API the web_search tool uses; "off" hides the tool. Keys are stored separately. */
   webSearch: "off" | "exa" | "tavily" | "parallel";
   /** Let MCP clients (Claude Code and others) connect through Rove's MCP server. Off by default. */

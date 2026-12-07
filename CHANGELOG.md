@@ -2,6 +2,13 @@
 
 Rove follows [semantic versioning](https://semver.org). The version lives in `package.json`; the build copies it into the extension manifest and the app.
 
+## 2.12.0 - 2026-12-07
+
+### Added
+- **Compaction, for long chats.** When a chat nears the model's context limit, the model now writes a summary of the earlier part (what you asked for, what Rove did and found, the state of your tabs, what remains, and anything you told it not to do) and Rove carries on from that summary instead of dropping its oldest steps. It happens on its own at 85% of the model's input budget, and you can turn that off under Settings → Browsing → Long chats.
+- **Compact a chat yourself**: type `/compact` in the message box, optionally followed by what the summary should keep (for example `/compact keep every price`), or choose Compact now under the context ring. While Rove is working, it compacts before its next step.
+- A line in the chat marks each compaction, with the context size before and after; click it to read the summary.
+
 ## 2.11.2 - 2026-12-07
 
 ### Changed

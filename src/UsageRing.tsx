@@ -12,12 +12,17 @@ export default function UsageRing({
   model,
   connected,
   baseline,
+  autoCompact,
+  onCompact,
 }: {
   run?: RunRecord;
   model?: ModelInfo | null;
   connected: boolean;
   /** Tokens a new chat starts with (system message and tools). */
   baseline?: number;
+  autoCompact?: boolean;
+  /** Present when the chat can be compacted now. */
+  onCompact?: () => void;
 }) {
   const id = useId();
   const t = useT();
@@ -139,6 +144,26 @@ export default function UsageRing({
                   </>
                 )}
               </dl>
+            )}
+            {run && (
+              <div className="usage-compact">
+                <span>
+                  {autoCompact
+                    ? t("Compacts automatically at {percent}% of the input budget.", { percent: 85 })
+                    : t("Automatic compaction is off.")}
+                </span>
+                <button
+                  type="button"
+                  className="text-button"
+                  disabled={!onCompact}
+                  onClick={() => {
+                    popup.setOpen(false);
+                    onCompact?.();
+                  }}
+                >
+                  {t("Compact now")}
+                </button>
+              </div>
             )}
             <p className="usage-note">
               {t(usage.requests === 1 ? "{n} request in this chat" : "{n} requests in this chat", { n: usage.requests })}

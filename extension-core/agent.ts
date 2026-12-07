@@ -7,7 +7,11 @@ import type {
   MessageAttachment,
 } from "../shared/types";
 import { complete, generationOptions, ModelEndpointError } from "./model";
-import { compactContext, estimateTokens, MIN_TOKEN_RATIO } from "./context";
+import { compactContext, estimateConversation, estimateTokens, MIN_TOKEN_RATIO } from "./context";
+import {
+  applyCompaction, AUTO_COMPACT_AT, compactionRange, SUMMARY_OUTPUT_TOKENS, summaryMessage, summaryRequest,
+  summaryText, transcriptOf, userText, type CompactionTrigger,
+} from "./compaction";
 import { effectiveSettings } from "./catalogue";
 import { attachmentParts, conversationHistory, messageDelta } from "./conversation";
 import { BUILTIN_TOOLS, executeTool, getTools, isToolRisky } from "./tools";
@@ -49,7 +53,14 @@ type Active = {
   message: string;
   history: any[];
   attachments: RunEvent[];
+  /** This turn's own message to the model, while it is in the conversation. */
+  turnMessage?: any;
+  /** A turn that only compacts the chat (`/compact` while nothing runs). */
+  compactOnly?: { instructions?: string };
+  /** Compact before the next step (asked for while the task runs). */
+  compactRequest?: { instructions?: string };
 };
+type ContextPolicy = { inputBudget?: number; tokenRatio?: number; maxInputTokens?: number };
 type Options = {
   transport: BrowserTransport;
   transportForRun?: (runId: string) => BrowserTransport;
@@ -211,6 +222,24 @@ function boundedSnapshot(source: Record<string, any>): string {
   }
   return JSON.stringify(snapshot);
 }
+/** Estimated size of the conversation as it would be sent, with older images left out. */
+function contextSize(messages: any[], settings: Settings, tools: unknown, policy: ContextPolicy): number {
+  return compactContext([...messages], { ...settings, contextWindow: Number.MAX_SAFE_INTEGER }, tools, { tokenRatio: policy.tokenRatio }).estimatedTokens;
+}
+/** Whether the chat is near the model's limit and a summary would free a real share of it. */
+function compactionDue(messages: any[], settings: Settings, tools: unknown, policy: ContextPolicy): boolean {
+  const range = compactionRange(messages);
+  if (!range) return false;
+  let probe;
+  try {
+    probe = compactContext([...messages], settings, tools, policy);
+  } catch {
+    return false;
+  }
+  if (probe.droppedMessages === 0 && probe.estimatedTokens < AUTO_COMPACT_AT * probe.inputBudget) return false;
+  const earlier = estimateConversation(messages.slice(range.start, range.end), []) * probe.tokenRatio;
+  return earlier >= probe.inputBudget * 0.25;
+}
 function traceValue(value: any): any {
   if (typeof value === "string") {
     if (value.startsWith("data:image/"))
@@ -343,6 +372,17 @@ export class AgentEngine {
     return this.begin(prompt, tabId, run, true);
   }
 
+  /** Summarize an idle chat so later turns continue from the summary: a turn that only compacts. */
+  compact(run: RunRecord, instructions?: string): RunRecord {
+    if (["running", "awaiting_approval"].includes(run.status))
+      throw new Error("Stop the current response before compacting this chat.");
+    return this.begin("", undefined, run, false, undefined, [], { instructions });
+  }
+  /** Compact a running task's chat before its next step. */
+  requestCompaction(runId: string, instructions?: string): void {
+    this.requireActive(runId).compactRequest = { instructions };
+  }
+
   continue(run: RunRecord, message: string, tabId?: number, attachments: MessageAttachment[] = []): RunRecord {
     if (["running", "awaiting_approval"].includes(run.status))
       throw new Error("Stop the current response before continuing this chat.");
@@ -356,12 +396,14 @@ export class AgentEngine {
     replaceFirst = false,
     runId?: string,
     attachments: MessageAttachment[] = [],
+    compactOnly?: { instructions?: string },
   ): RunRecord {
     if (this.runs.has(previous?.id ?? runId ?? ""))
       throw new Error("Stop the current response before continuing this chat.");
     if (this.runs.size >= MAX_CONCURRENT_RUNS)
       throw new Error("Up to 3 tasks can run at once.");
-    if (!prompt.trim() || prompt.length > 50000)
+    if (compactOnly && !previous) throw new Error("Only an existing chat can be compacted.");
+    if (!compactOnly && (!prompt.trim() || prompt.length > 50000))
       throw new Error("Enter a task of at most 50,000 characters.");
     if (tabId !== undefined && (!Number.isInteger(tabId) || tabId < 1))
       throw new Error("Invalid selected tab.");
@@ -399,9 +441,10 @@ export class AgentEngine {
       message: prompt.trim(),
       history: previous && !replaceFirst ? conversationHistory(previous) : [],
       attachments: [],
+      compactOnly,
     };
     this.runs.set(run.id, active);
-    if (previous && !replaceFirst)
+    if (previous && !replaceFirst && !compactOnly)
       this.event(active, "user_message", { message: prompt.trim() });
     this.setStatus(active, "running");
     active.attachments = attachments.map((attachment) =>
@@ -517,6 +560,75 @@ export class AgentEngine {
     this.options.emit(active.run.id, event);
     return event;
   }
+  /** Replace the earlier part of the conversation with a summary the model writes. Returns
+   *  whether it did; a failure is recorded and the chat carries on as before. */
+  private async compactHistory(
+    active: Active,
+    messages: any[],
+    settings: Settings,
+    modelInfo: ModelInfo | null,
+    tools: unknown,
+    policy: ContextPolicy,
+    trigger: CompactionTrigger,
+    instructions?: string,
+    keepMessages = false,
+  ): Promise<boolean> {
+    const range = compactionRange(messages);
+    if (!range) {
+      if (trigger === "manual")
+        this.event(active, "compaction_failed", { trigger, message: "There is nothing to compact yet: this chat has no earlier steps to summarize." });
+      return false;
+    }
+    const signal = active.controller.signal;
+    const tokensBefore = contextSize(messages, settings, tools, policy);
+    this.event(active, "compaction_started", { trigger, ...(instructions?.trim() ? { instructions: instructions.trim() } : {}) });
+    const started = Date.now();
+    try {
+      const outputTokens = Math.min(settings.maxOutputTokens, SUMMARY_OUTPUT_TOKENS);
+      const room = Math.min(
+        policy.inputBudget || Infinity,
+        policy.maxInputTokens || Infinity,
+        settings.contextWindow - outputTokens - 2048,
+      ) - 1500;
+      const ratio = Math.max(MIN_TOKEN_RATIO, policy.tokenRatio || 1);
+      const transcript = transcriptOf(messages.slice(range.start, range.end), Math.floor((Math.max(2048, room) / ratio) * 3 * 0.9));
+      const response = await complete(
+        { ...settings, maxOutputTokens: outputTokens },
+        active.apiKey,
+        summaryRequest(transcript, instructions),
+        [],
+        signal,
+        undefined,
+        modelInfo,
+        active.run.id,
+      );
+      signal.throwIfAborted();
+      const summary = summaryText(response.message);
+      if (!summary) throw new Error("The model returned an empty summary.");
+      const turn = active.turnMessage ? messages.indexOf(active.turnMessage) : -1;
+      const current = turn >= range.start && turn < range.end ? userText(active.turnMessage) : undefined;
+      const compacted = applyCompaction(messages, range, summaryMessage(summary, trigger, current));
+      messages.splice(0, messages.length, ...compacted);
+      this.event(active, "context_compacted", {
+        trigger,
+        ...(instructions?.trim() ? { instructions: instructions.trim() } : {}),
+        summary,
+        summarizedMessages: range.end - range.start,
+        tokensBefore,
+        tokensAfter: contextSize(messages, settings, tools, policy),
+        model: settings.model,
+        usage: response.usage,
+        durationMs: Date.now() - started,
+        // A compaction between turns has no request after it to record the new conversation.
+        ...(keepMessages ? { messages: traceValue(messages) } : {}),
+      });
+      return true;
+    } catch (error) {
+      if (signal.aborted) throw error;
+      this.event(active, "compaction_failed", { trigger, message: error instanceof Error ? error.message : String(error) });
+      return false;
+    }
+  }
   private setStatus(
     active: Active,
     status: RunRecord["status"],
@@ -578,11 +690,14 @@ export class AgentEngine {
     const messages: any[] = [
       systemMessage(settings),
       ...active.history.filter((message) => message.role !== "system"),
+    ];
+    if (!active.compactOnly) messages.push(
       {
         role: "user",
         content: `${active.message}\n\nBrowser context: ${active.selectedTab ? `selected tab ID ${active.selectedTab}. Use it by default.` : "New Tab mode. No existing tab is selected and no tab has been created. If this task needs a webpage, call browser_navigate with newTab:true and the destination URL. Do not reuse an existing tab by default. For conversational messages, just answer without opening a tab."}${active.history.length ? " This is a follow-up in the same chat. Earlier actions are historical; do not replay them. Refresh the page snapshot before using element refs." : ""}`,
       },
-    ];
+    );
+    active.turnMessage = active.compactOnly ? undefined : messages.at(-1);
     if (active.attachments.length) {
       const user = messages.at(-1);
       user.content = [
@@ -670,6 +785,15 @@ export class AgentEngine {
         apiKeyConfigured: !!key,
       });
       const tools = getTools(settings);
+      if (active.compactOnly) {
+        await this.compactHistory(active, messages, settings, modelInfo, tools, {
+          inputBudget: modelInfo?.workingInputBudget,
+          tokenRatio: active.carriedRatio ?? 1,
+          maxInputTokens: modelInfo?.maxInputTokens,
+        }, "manual", active.compactOnly.instructions, true);
+        this.finish(active, "completed");
+        return;
+      }
       // 0 turns the step limit off.
       const maxSteps =
         Math.trunc(settings.maxSteps) === 0
@@ -683,8 +807,17 @@ export class AgentEngine {
       const firstStep = active.carriedSteps + 1;
       // What the previous request of this turn sent, so the next one records only what changed.
       let recorded: { id: number; messages: any[] } | undefined;
+      // After an automatic compaction fails, the next tries wait this many steps.
+      let autoCompactAfter = 0;
       for (let step = firstStep; step < firstStep + maxSteps; step++) {
         signal.throwIfAborted();
+        const policy: ContextPolicy = { inputBudget: workingInputBudget, tokenRatio, maxInputTokens: modelInfo?.maxInputTokens };
+        const asked = active.compactRequest;
+        active.compactRequest = undefined;
+        if (asked || (settings.autoCompact && step >= autoCompactAfter && compactionDue(messages, settings, tools, policy))) {
+          const done = await this.compactHistory(active, messages, settings, modelInfo, tools, policy, asked ? "manual" : "auto", asked?.instructions);
+          if (!done && !asked) autoCompactAfter = step + 10;
+        }
         let response!: Awaited<ReturnType<typeof complete>>;
         for (let attempt = 1; attempt <= 4; attempt++) {
           const context = compactContext(messages, settings, tools, {
