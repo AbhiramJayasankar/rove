@@ -3,7 +3,7 @@ import { AgentEngine, MAX_CONCURRENT_RUNS, contextBaseline } from "../extension-
 import { historyBeforeEdit } from "../extension-core/conversation";
 import { ModelCatalogue, effectiveSettings } from "../extension-core/catalogue";
 import { BUILTIN_TOOLS, getTools } from "../extension-core/tools";
-import { runReport } from "../extension-core/report";
+import { runReport, taskState } from "../extension-core/report";
 import { parseReasoningBody, testModel } from "../extension-core/model";
 import type {
   AppState,
@@ -455,7 +455,7 @@ const RUN_TOOLS = [
   },
   {
     name: "rove_task_status",
-    description: "The status, answer and report (time, model, steps, tokens, cost, pages) of a Rove task. Can wait for it to finish.",
+    description: "The status, answer and report (time, model, steps, tokens, cost, pages) of a Rove task. Can wait for it to finish. Status is checked against what Rove is actually doing: interrupted means it stopped working on the task without finishing, stalled means no progress for longer than its own timeouts allow. answer is only given once the task completed; before that, latestMessage is progress narration, and waitingOn says what it is waiting for.",
     inputSchema: { type: "object", properties: {
       runId: { type: "string" },
       waitSeconds: { type: "integer", minimum: 0, maximum: 600, default: 0 },
@@ -497,33 +497,65 @@ function mcpTools() {
     : [];
   return [...(settings.mcpRunTasks ? RUN_TOOLS : []), ...browser];
 }
+/** How long a live task may go without any event before it counts as stuck, by what it is waiting on.
+ *  A model may stay silent (a reasoning model thinking) until Rove's own model timeout aborts it, so
+ *  allow that plus a minute; browser commands time out after 15 s and browser_wait lasts at most 10 s. */
+function stallSeconds(runId: string) {
+  return engine.activity(runId)?.doing === "model_request" ? store.settings.modelTimeoutSeconds + 60 : 120;
+}
+/** Status as a connected app should see it: the saved record checked against the loop that runs it. */
+function liveState(run: Pick<RunRecord, "id" | "status" | "updatedAt" | "createdAt">) {
+  return taskState(run, engine.isActive(run.id), stallSeconds(run.id));
+}
 async function taskReport(runId: string, waitSeconds: number) {
   const until = Date.now() + Math.max(0, Math.min(600, waitSeconds)) * 1000;
   for (;;) {
     const live = store.summaries().find((run) => run.id === runId);
     if (!engine.isActive(runId) || live?.status === "awaiting_approval" || Date.now() >= until) break;
+    if (live && liveState(live).stale) break;
     await new Promise((resolve) => setTimeout(resolve, 400));
   }
   await store.flush();
   const run = await store.getRun(runId);
   if (!run) throw new Error("No Rove task with that runId.");
-  const answer = [...run.events].reverse().find((event) => event.type === "assistant")?.data.content;
+  const state = liveState(run);
+  const activity = engine.activity(runId);
+  const message = [...run.events].reverse().find((event) => event.type === "assistant")?.data.content;
+  // Mid-run text is narration ("Now opening the page"), not a result: only a finished task has an answer.
+  const final = ["completed", "failed", "stopped"].includes(run.status);
+  // Only a completed task has an answer; a failed or stopped one ends on whatever it last said.
+  const answer = run.status === "completed" ? message : undefined;
+  const latestMessage = answer === undefined ? message : undefined;
   const error = run.status === "failed" ? [...run.events].reverse().find((event) => event.type === "status" && event.data.message)?.data.message : undefined;
   // Rove waits the same way for an approval and for an answer to its own question; tell them apart.
   const waiting = run.status === "awaiting_approval"
     ? run.events.findLast((event) => ["approval_required", "user_question"].includes(event.type))
     : undefined;
   const question = waiting?.type === "user_question" ? String(waiting.data.question ?? "") : undefined;
+  const minutes = (seconds: number) => seconds < 120 ? `${seconds} s` : `${Math.round(seconds / 60)} min`;
+  const doing = activity?.doing === "model_request" ? "a model response"
+    : activity?.doing === "tool_call" ? `the ${activity.tool || "browser"} tool` : "its next step";
+  const waitingFor = activity ? minutes(Math.max(0, Math.round((Date.now() - Date.parse(activity.since)) / 1000))) : undefined;
   return {
     runId,
-    status: question !== undefined ? "awaiting_user" : run.status,
+    status: state.stale ? state.status : question !== undefined ? "awaiting_user" : run.status,
+    lastActivityAt: state.lastActivityAt,
+    ...(final ? {} : { idleSeconds: state.idleSeconds }),
+    ...(activity && !final ? { waitingOn: { what: activity.doing, ...(activity.tool ? { tool: activity.tool } : {}), since: activity.since } } : {}),
     ...(typeof answer === "string" && answer ? { answer } : {}),
+    ...(typeof latestMessage === "string" && latestMessage ? { latestMessage } : {}),
     ...(error ? { error } : {}),
-    ...(question !== undefined ? { question, note: "Rove asked a question. Answer it with rove_reply, or ask the user." } : {}),
-    ...(run.status === "awaiting_approval" && question === undefined
-      ? { note: `Rove is waiting for the user to approve ${waiting?.data.tool ?? "an action"} in its side panel.` } : {}),
-    ...(run.status === "running" ? { note: "Still running. Call rove_task_status with this runId to wait for the answer." } : {}),
-    report: runReport(run),
+    ...(state.stale === "interrupted"
+      ? { note: `Rove is no longer working on this task: it stopped without finishing (last activity ${minutes(state.idleSeconds)} ago), for example because Chrome or the extension restarted. latestMessage is not a final answer. Check the page, or start a new task.` }
+      : state.stale === "stalled"
+        ? { note: `This task has made no progress for ${minutes(state.idleSeconds)}, longer than Rove's own timeouts allow, so it is probably stuck. Stop it with rove_stop_task, or ask the user to check Rove's side panel.` }
+        : question !== undefined ? { question, note: "Rove asked a question. Answer it with rove_reply, or ask the user." }
+        : run.status === "awaiting_approval"
+          ? { note: `Rove is waiting for the user to approve ${waiting?.data.tool ?? "an action"} in its side panel.` }
+          : run.status === "running"
+            ? { note: `Still running: waiting on ${doing} for ${waitingFor ?? "a moment"}. latestMessage is progress, not the answer. Call rove_task_status with this runId to wait for it.` }
+            : {}),
+    report: runReport(run, engine.isActive(runId)),
   };
 }
 async function mcpCall(tool: string, args: Record<string, any>, client: McpClient) {
@@ -540,7 +572,10 @@ async function mcpCall(tool: string, args: Record<string, any>, client: McpClien
       return [...store.summaries()]
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
         .slice(0, limit)
-        .map((run) => ({ runId: run.id, prompt: run.prompt.length > 200 ? `${run.prompt.slice(0, 199)}…` : run.prompt, status: run.status, createdAt: run.createdAt, updatedAt: run.updatedAt }));
+        .map((run) => {
+          const state = liveState(run);
+          return { runId: run.id, prompt: run.prompt.length > 200 ? `${run.prompt.slice(0, 199)}…` : run.prompt, status: state.status, createdAt: run.createdAt, lastActivityAt: state.lastActivityAt };
+        });
     }
     const runId = z.string().min(1).parse(args.runId);
     if (tool === "rove_reply") {

@@ -20,6 +20,29 @@ export type RunReport = {
 
 const FINISHED = new Set(["completed", "failed", "stopped"]);
 
+/** What a live run is doing right now, from its latest event. */
+export type RunActivity = { doing: "model_request" | "tool_call" | "other"; tool?: string; since: string };
+
+/** A task's status for connected apps, checked against the loop that runs it, not only its saved record.
+ *  - interrupted: the record still says running, but no loop is working on it any more.
+ *  - stalled: the loop exists but nothing has happened for longer than any of its own timeouts allow.
+ *  Waiting for the user is never stalled. */
+export function taskState(
+  run: Pick<RunRecord, "status" | "updatedAt" | "createdAt">,
+  live: boolean,
+  stallSeconds: number,
+  now = Date.now(),
+): { status: string; lastActivityAt: string; idleSeconds: number; stale?: "interrupted" | "stalled" } {
+  const last = Date.parse(run.updatedAt) || Date.parse(run.createdAt) || now;
+  const idleSeconds = Math.max(0, Math.round((now - last) / 1000));
+  const lastActivityAt = new Date(last).toISOString();
+  const working = ["running", "awaiting_approval"].includes(run.status);
+  if (working && !live) return { status: "interrupted", lastActivityAt, idleSeconds, stale: "interrupted" };
+  if (run.status === "running" && idleSeconds > stallSeconds)
+    return { status: "stalled", lastActivityAt, idleSeconds, stale: "stalled" };
+  return { status: run.status, lastActivityAt, idleSeconds };
+}
+
 function parsed(value: unknown): any {
   if (typeof value !== "string") return value;
   try {
@@ -29,13 +52,15 @@ function parsed(value: unknown): any {
   }
 }
 
-export function runReport(run: RunRecord): RunReport {
+export function runReport(run: RunRecord, live = true): RunReport {
   const events = run.events;
   const configuration = events.findLast((event) => event.type === "run_configuration")?.data;
   const lastStatus = events.findLast((event) => event.type === "status");
   const finished = FINISHED.has(run.status) && lastStatus ? lastStatus.time : undefined;
   const start = Date.parse(run.createdAt);
-  const end = Date.parse(finished ?? new Date().toISOString());
+  // A run nothing is working on any more ended at its last event, not now.
+  const lastEvent = Date.parse(run.updatedAt);
+  const end = finished ? Date.parse(finished) : !live && Number.isFinite(lastEvent) ? lastEvent : Date.now();
   const tools: Record<string, number> = {};
   let failed = 0;
   const pages = new Map<string, { tabId?: number; url: string; title?: string }>();

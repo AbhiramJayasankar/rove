@@ -2,6 +2,16 @@
 
 Rove follows [semantic versioning](https://semver.org). The version lives in `package.json`; the build copies it into the extension manifest and the app.
 
+## 2.10.1 - 2026-12-07
+
+### Fixed
+- **Connected apps no longer see a task as running after Rove has stopped working on it.** `rove_task_status` and `rove_list_tasks` used to repeat whatever status the task had saved, so a task whose work had ended or got stuck could read as running for hours. They now check what Rove is actually doing: a task Rove no longer works on reads **interrupted**, and one that has made no progress for longer than Rove's own timeouts allow reads **stalled** (the model timeout plus a minute while it waits for the model, two minutes otherwise), with a note on what to do.
+- **Progress no longer looks like an answer.** While a task runs, the line Rove last wrote (such as "Now opening the page") comes back as `latestMessage`; `answer` is only given once the task has completed.
+
+### Added
+- Task status now says when Rove last did something (`lastActivityAt`, `idleSeconds`) and what it is waiting on (`waitingOn`: a model response or a named tool, and since when). The list of tasks shows the last activity too.
+- The run time of a task Rove no longer works on ends at its last activity instead of growing forever.
+
 ## 2.10.0 - 2026-11-20
 
 ### Added

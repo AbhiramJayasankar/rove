@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { runReport } from "../report";
+import { runReport, taskState } from "../report";
 import type { RunRecord } from "../../shared/types";
 
 const event = (id: number, time: string, type: string, data: Record<string, any>) => ({ id, time, type, data });
@@ -46,5 +46,30 @@ describe("run report for connected apps", () => {
     expect(report.costUsd).toBeUndefined();
     expect(report.durationSeconds).toBeGreaterThanOrEqual(4.9);
     expect(report.tokens.complete).toBe(true);
+  });
+  it("ends the duration of a run nothing works on any more at its last event", () => {
+    const run: RunRecord = { id: "r3", prompt: "x", status: "running", createdAt: "2026-12-06T20:32:47.000Z", updatedAt: "2026-12-07T05:15:00.000Z", events: [] };
+    expect(runReport(run, false).durationSeconds).toBe(31333);
+    expect(runReport(run, true).durationSeconds).toBeGreaterThan(31333);
+  });
+});
+
+describe("task status for connected apps", () => {
+  const now = Date.parse("2026-12-07T06:00:00.000Z");
+  const run = (status: RunRecord["status"], updatedAt: string) => ({ status, updatedAt, createdAt: "2026-12-06T20:32:47.000Z" });
+
+  it("calls a saved 'running' task interrupted when no loop works on it", () => {
+    expect(taskState(run("running", "2026-12-07T05:15:00.000Z"), false, 420, now)).toEqual({
+      status: "interrupted", stale: "interrupted", lastActivityAt: "2026-12-07T05:15:00.000Z", idleSeconds: 2700,
+    });
+    expect(taskState(run("awaiting_approval", "2026-12-07T05:59:00.000Z"), false, 420, now).status).toBe("interrupted");
+  });
+  it("calls a live task stalled only after the allowed silence", () => {
+    expect(taskState(run("running", "2026-12-07T05:53:00.000Z"), true, 420, now)).toMatchObject({ status: "running", idleSeconds: 420 });
+    expect(taskState(run("running", "2026-12-07T05:52:59.000Z"), true, 420, now)).toMatchObject({ status: "stalled", stale: "stalled", idleSeconds: 421 });
+  });
+  it("never calls a task waiting for the user stalled, and leaves finished tasks alone", () => {
+    expect(taskState(run("awaiting_approval", "2026-12-07T04:00:00.000Z"), true, 420, now).status).toBe("awaiting_approval");
+    expect(taskState(run("completed", "2026-12-07T04:00:00.000Z"), false, 420, now)).toMatchObject({ status: "completed", idleSeconds: 7200 });
   });
 });

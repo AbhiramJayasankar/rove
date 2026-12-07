@@ -161,6 +161,12 @@ test("rove_run_task hands a task to Rove's model and returns its answer; a wrong
   expect((await client.call("rove_reply", { runId: asked.runId, message: "Again" })).isError).toBe(true);
   const listed = JSON.parse(textOf(await client.call("rove_list_tasks", { limit: 2 })));
   expect(listed.map((task: any) => task.runId)).toEqual([asked.runId, report.runId]);
+  expect(listed.map((task: any) => task.status)).toEqual(["completed", "completed"]);
+  expect(Number.isFinite(Date.parse(listed[0].lastActivityAt))).toBe(true);
+  // A finished task's last words are its answer, not progress, and it is not waiting on anything.
+  expect(report.latestMessage).toBeUndefined();
+  expect(report.waitingOn).toBeUndefined();
+  expect(Date.parse(report.lastActivityAt)).toBeGreaterThanOrEqual(Date.parse(report.report.startedAt));
 
   // Turning task handoff off removes the tools from the list.
   const { settings } = await rpc("/api/state");

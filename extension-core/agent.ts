@@ -13,6 +13,7 @@ import { attachmentParts, conversationHistory } from "./conversation";
 import { BUILTIN_TOOLS, executeTool, getTools, isToolRisky } from "./tools";
 import { hostOf, ruleFor } from "../shared/siteRules";
 import { MAX_STEP_LIMIT } from "../shared/defaults";
+import type { RunActivity } from "./report";
 /** Tools that act on no tab: they get no default tabId and no site rule. */
 const NO_TAB_TOOLS = ["browser_tabs", "browser_wait", "browser_downloads", "browser_save_file", "ask_user", "web_search"];
 
@@ -306,6 +307,15 @@ export class AgentEngine {
   }
   isActive(id: string): boolean {
     return this.runs.has(id);
+  }
+  /** What a running task is waiting on, from its latest step event (kept in memory, so no journal read). */
+  activity(id: string): RunActivity | undefined {
+    const events = this.runs.get(id)?.run.events;
+    const step = events?.findLast((event) => ["model_request", "model_response", "tool_call", "tool_result"].includes(event.type));
+    if (!step) return undefined;
+    if (step.type === "model_request") return { doing: "model_request", since: step.time };
+    if (step.type === "tool_call") return { doing: "tool_call", tool: String(step.data.name ?? ""), since: step.time };
+    return { doing: "other", since: step.time };
   }
   selectedTabFor(id: string): number | undefined {
     return this.runs.get(id)?.selectedTab;
