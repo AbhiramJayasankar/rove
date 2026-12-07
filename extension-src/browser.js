@@ -1225,11 +1225,15 @@ export async function perform(action, args = {}, claimTab = (_tabId, _info) => {
 async function capture(tabId, params, background, hidden) {
   if (!background) return cdp(tabId, "Page.captureScreenshot", params);
   // No clip here either: a clip on a scrolled hidden tab breaks its picture (see browser_screenshot).
-  const poke = () => { chrome.debugger.sendCommand({tabId}, "Page.captureScreenshot", {format:'jpeg', quality:1}).catch(() => {}); };
+  // Resolves once Chrome answers the throwaway capture; never, if it fails or hangs.
+  const poke = () => chrome.debugger.sendCommand({tabId}, "Page.captureScreenshot", {format:'jpeg', quality:1})
+    .then(() => undefined, () => new Promise(() => {}));
   let failure;
   for (let attempt = 0; attempt < 3; attempt++) {
     // A tab that looks foreground may still be covered or minimized, so it gets one plain try first.
-    if (hidden || attempt > 0) { poke(); await sleep(300); }
+    // An answered throwaway capture means the tab paints again, so the real one goes at once;
+    // otherwise it gets the 300 ms that waking a hidden tab was measured to need.
+    if (hidden || attempt > 0) await Promise.race([poke(), sleep(300)]);
     try {
       return await cdp(tabId, "Page.captureScreenshot", params, undefined, {timeout: attempt === 0 && !hidden ? 2500 : 5000, soft: true});
     } catch (error) {
@@ -1244,14 +1248,23 @@ function settle() {
 }
 async function waitForLoad(tabId) {
   const start = Date.now();
-  await settle();
-  while (Date.now() - start < 12000) {
-    const tab = await chrome.tabs.get(tabId);
-    if (tab.status === "complete") {
-      await settle();
-      return;
+  // Chrome's own "complete" ends the wait at once; the 150 ms check stays for anything it misses.
+  let loaded;
+  const signal = new Promise((resolve) => (loaded = resolve));
+  const listen = (id, info) => id === tabId && info.status === "complete" && loaded();
+  chrome.tabs.onUpdated.addListener(listen);
+  try {
+    await settle();
+    while (Date.now() - start < 12000) {
+      const tab = await chrome.tabs.get(tabId);
+      if (tab.status === "complete") {
+        await settle();
+        return;
+      }
+      await Promise.race([signal, sleep(150)]);
     }
-    await new Promise((resolve) => setTimeout(resolve, 150));
+  } finally {
+    chrome.tabs.onUpdated.removeListener(listen);
   }
 }
 export async function detachAll() {

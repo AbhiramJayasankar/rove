@@ -86,8 +86,8 @@ OLD_REF=c87fe05 npx playwright test -c playwright.perf.config.ts upgrade
 | Received by the page during the task | 479 MB | 1 MB    |
 | Reading the finished chat          | 177 MB, 2.2 s | 4.4 MB, 0.16 s |
 | Storage                            | 88 MB    | 60 MB   |
-| Time per step                      | 541 ms   | 520 ms  |
+| Time per step                      | 541 ms   | 520 ms (317 ms in 2.11.1) |
 
-At 500 steps 2.11.0 peaks at 19.7 MB (page) and 8.4 MB (worker); reading the chat takes 0.46 s. What is left of a step's time is Chrome's work: about 250 ms for the screenshot after an action (a background tab gets a throwaway capture and 300 ms to paint first) and 120 ms for the action. Rove's own work between steps is about 1 ms. Screenshots are nearly all of the storage (about 370 KB each, JPEG at quality 75).
+At 500 steps 2.11.0 peaks at 19.7 MB (page) and 8.4 MB (worker); reading the chat takes 0.46 s. What is left of a step's time is Chrome's work. Since 2.11.1 the screenshot after an action takes about 75 ms: a background tab gets a throwaway capture first, and the real one goes as soon as Chrome answers it (or after 300 ms if it does not). A click takes about 255 ms, 200 ms of it a fixed wait so the page can react before the screenshot; it is kept, since any shorter wait could show the model a page that has not finished reacting. Page loads end on Chrome's own load event. Rove's own work between steps is about 1 ms. Screenshots are nearly all of the storage (about 370 KB each, JPEG at quality 75).
 
 In Playwright's Chromium, an unpacked extension loaded again with a newer build in the same profile keeps running its old worker script until it is reloaded; the upgrade check drops the worker registration to stand in for the Reload button.

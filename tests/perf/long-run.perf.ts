@@ -237,10 +237,11 @@ test(`long task of ${STEPS} steps`, async () => {
     const events = value?.events ?? [];
     for (let i = 1; i < events.length; i++) {
       if (events[i].type === "model_delta" || events[i - 1].type === "model_delta") continue;
-      const key = `${events[i - 1].type} -> ${events[i].type}`;
+      const named = (e: any) => (e.type === "tool_result" || e.type === "tool_call" ? `${e.type}(${e.data.name})` : e.type);
+      const key = `${named(events[i - 1])} -> ${named(events[i])}`;
       pairs[key] = (pairs[key] || 0) + (Date.parse(events[i].time) - Date.parse(events[i - 1].time));
     }
-    const top = Object.entries(pairs).sort((a, b) => b[1] - a[1]).slice(0, 10).map(([k, v]) => [k, Math.round(v)]);
+    const top = Object.entries(pairs).sort((a, b) => b[1] - a[1]).slice(0, 14).map(([k, v]) => [k, Math.round(v)]);
     return { ms: performance.now() - t, size: text.length, events: events.length, phases: Object.fromEntries(top) };
   }, `/api/runs/${runId}${process.env.RUN_QUERY ?? ""}`);
   const result = {

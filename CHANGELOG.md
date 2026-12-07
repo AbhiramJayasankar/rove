@@ -2,6 +2,12 @@
 
 Rove follows [semantic versioning](https://semver.org). The version lives in `package.json`; the build copies it into the extension manifest and the app.
 
+## 2.11.1 - 2026-12-07
+
+### Changed
+- **Screenshots of background tabs are taken sooner.** Chrome only paints a tab you are not looking at once something asks it to, so Rove first takes a tiny throwaway capture and used to wait a fixed 300 ms before the real one. It now goes ahead as soon as Chrome answers that first capture (still waiting up to 300 ms when Chrome is slow to), which takes the screenshot after each action from about 250 ms to about 75 ms. A 150-step benchmark task now takes 317 ms per step instead of 520 ms (model time not counted).
+- After opening a page, going back or forward, or reloading, Rove carries on as soon as Chrome reports the page loaded, instead of noticing it up to 150 ms later.
+
 ## 2.11.0 - 2026-12-07
 
 ### Fixed

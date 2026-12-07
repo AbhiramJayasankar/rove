@@ -43,7 +43,7 @@ beforeEach(async () => {
       }),
       onCreated: { addListener: vi.fn() },
       onRemoved: { addListener: vi.fn() },
-      onUpdated: { addListener: vi.fn() },
+      onUpdated: { addListener: vi.fn(), removeListener: vi.fn() },
       onActivated: { addListener: vi.fn() },
     },
     debugger: {
