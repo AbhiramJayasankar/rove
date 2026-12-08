@@ -131,3 +131,13 @@ The benchmark's fake model used to report a prompt size that grew every step wha
 | Worker heap peak, 150 steps | 5.9-6.0 MB | 6.3-7.3 MB |
 | Worker wake-up (median of 12) | 31.7-34.8 ms | 28.8-30.4 ms |
 
+
+## Chrome Web Store build (2.13.0)
+
+`npm run package:store` was unzipped into an empty folder and loaded in Playwright's Chromium with no other extension:
+
+- `manifest.json` is at the root of the zip, with no `key` and version 2.13.0; 17 files, 470 KB, no `.map` files.
+- The ID Chromium gave it differs from the unpacked ID, as a store install's will.
+- `runtime.js` contains neither the `browser_evaluate` description nor the `browser_cdp` checks, and the MCP tool list (22 tools) has neither tool. `npm run package:store` refuses to zip a build that still has them.
+- Settings > Connected apps shows `-e ROVE_EXTENSION_ID=<that ID>` in the command, and `rove-mcp.mjs` started with that variable connected within the 30-second check.
+- `tests/extension/settings-extras.spec.ts` checks Save the script: the copy matches the packaged script and its path goes into the command. Playwright and Chrome's own download setting both ignore the `Rove/mcp/` folder Rove asks for, which is why the field also takes the file's own path.

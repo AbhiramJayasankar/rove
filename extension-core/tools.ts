@@ -172,20 +172,23 @@ export const BUILTIN_TOOLS: ToolDefinition[] = [
     ["direction"],
     "write",
   ),
-  tool(
-    "browser_evaluate",
-    "Advanced: execute JavaScript body in the page with args accessible. Can read or change arbitrary page state.",
-    { ...target, code: str, args: { type: "object" } },
-    ["code"],
-    "danger",
-  ),
-  tool(
-    "browser_cdp",
-    "Advanced: send a Chrome DevTools Protocol command. Broad browser access; enable only when needed.",
-    { tabId: tab, method: str, params: { type: "object" }, sessionId: str },
-    ["method"],
-    "danger",
-  ),
+  // Not in the Chrome Web Store build: they run code or raw commands the model writes (see browser.js).
+  ...((globalThis as any).__ROVE_STORE__ ? [] : [
+    tool(
+      "browser_evaluate",
+      "Advanced: execute JavaScript body in the page with args accessible. Can read or change arbitrary page state.",
+      { ...target, code: str, args: { type: "object" } },
+      ["code"],
+      "danger",
+    ),
+    tool(
+      "browser_cdp",
+      "Advanced: send a Chrome DevTools Protocol command. Broad browser access; enable only when needed.",
+      { tabId: tab, method: str, params: { type: "object" }, sessionId: str },
+      ["method"],
+      "danger",
+    ),
+  ]),
   tool(
     "browser_dialog",
     "Accept or dismiss an open browser JavaScript dialog.",

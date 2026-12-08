@@ -890,6 +890,40 @@ async function pressKey(tabId, key, sessionId) {
     sessionId,
   );
 }
+// Run page script and Run browser command take code or raw commands written by the model. The Chrome Web
+// Store build leaves them out (npm run package:store defines globalThis.__ROVE_STORE__, and the bundler drops
+// this function); the GitHub build has them, off until the user turns them on.
+const advancedTool = globalThis.__ROVE_STORE__ ? null : async function (action, tabId, args) {
+  if (action === "browser_evaluate") {
+    if (typeof args.code !== "string")
+      throw new Error("code must be a JavaScript function body.");
+    const frame = await frameContext(tabId, args.frameId, true);
+    return {
+      tabId,
+      value: await evaluate(
+        tabId,
+        frame,
+        `(async(args)=>{${args.code}\n})(${JSON.stringify(args.args || {})})`,
+      ),
+    };
+  }
+  if (typeof args.method !== "string")
+    throw new Error("method is required.");
+  // This deliberately powerful tool still cannot navigate into Rove or
+  // attach to additional targets through a raw protocol bypass.
+  if (/^(Target\.|Browser\.)/.test(args.method))
+    throw new Error(
+      "Raw Target and Browser methods are unavailable. Use tab tools.",
+    );
+  if (args.method === "Page.navigate" && !canControl(args.params?.url))
+    throw new Error("Navigation target is restricted.");
+  if (args.method === "Page.navigateToHistoryEntry")
+    throw new Error(
+      "Use browser_history so the destination can be checked.",
+    );
+  return await cdp(tabId, args.method, args.params || {}, args.sessionId);
+};
+
 export async function perform(action, args = {}, claimTab = (_tabId, _info) => {}, requireTab = false) {
   if (action === "browser_tabs") return listTabs();
   if (action === "browser_downloads") {
@@ -1199,35 +1233,10 @@ export async function perform(action, args = {}, claimTab = (_tabId, _info) => {
       await waitForLoad(tabId);
       return snapshot(tabId);
     }
-    case "browser_evaluate": {
-      if (typeof args.code !== "string")
-        throw new Error("code must be a JavaScript function body.");
-      const frame = await frameContext(tabId, args.frameId, true);
-      return {
-        tabId,
-        value: await evaluate(
-          tabId,
-          frame,
-          `(async(args)=>{${args.code}\n})(${JSON.stringify(args.args || {})})`,
-        ),
-      };
-    }
+    case "browser_evaluate":
     case "browser_cdp": {
-      if (typeof args.method !== "string")
-        throw new Error("method is required.");
-      // This deliberately powerful tool still cannot navigate into Rove or
-      // attach to additional targets through a raw protocol bypass.
-      if (/^(Target\.|Browser\.)/.test(args.method))
-        throw new Error(
-          "Raw Target and Browser methods are unavailable. Use tab tools.",
-        );
-      if (args.method === "Page.navigate" && !canControl(args.params?.url))
-        throw new Error("Navigation target is restricted.");
-      if (args.method === "Page.navigateToHistoryEntry")
-        throw new Error(
-          "Use browser_history so the destination can be checked.",
-        );
-      return await cdp(tabId, args.method, args.params || {}, args.sessionId);
+      if (!advancedTool) throw new Error(`${action} is not part of this build of Rove.`);
+      return advancedTool(action, tabId, args);
     }
     case "browser_dialog": {
       await cdp(tabId, "Page.handleJavaScriptDialog", {

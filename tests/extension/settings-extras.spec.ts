@@ -12,7 +12,7 @@ async function rpc(route: string, method = "GET", body?: unknown): Promise<any> 
   if (!result.ok) throw new Error(result.error);
   return result.data;
 }
-async function openSettings(section: "Model" | "Browsing" | "Search and voice" | "Appearance" | "Backup") {
+async function openSettings(section: "Model" | "Browsing" | "Search and voice" | "Appearance" | "Backup" | "Connected apps") {
   await ui.goto(base);
   await openSection(ui, section);
 }
@@ -162,4 +162,26 @@ test("a scheduled task is made, turned off and deleted from the Scheduled tasks 
   ui.once("dialog", (dialog) => void dialog.accept());
   await card.getByRole("button", { name: "Delete" }).click();
   await expect.poll(async () => (await rpc("/api/state")).schedules.length).toBe(0);
+});
+
+// Last, because it changes how this browser saves downloads.
+test("Connected apps saves a copy of the MCP script and puts its folder in the command", async () => {
+  await rpc("/api/settings", "PUT", { ...(await rpc("/api/settings")).settings, mcpEnabled: true });
+  await openSettings("Connected apps");
+  // Playwright saves downloads under random names. Chrome's own download setting, as set here, also ignores
+  // the Rove/mcp/ folder Rove asks for, so the field takes the file itself; normally it is Downloads/Rove.
+  const downloads = fs.mkdtempSync(path.resolve("test-results", "downloads-"));
+  const cdp = await context.newCDPSession(ui);
+  await cdp.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloads });
+  const command = ui.locator(".mcp-command code").first();
+  await expect(command).toContainText("claude mcp add rove");
+  // An unpacked Rove has the ID the script expects, so the command does not name it.
+  await expect(command).not.toContainText("ROVE_EXTENSION_ID");
+  await ui.getByRole("button", { name: "Save the script" }).click();
+  await expect(ui.getByRole("button", { name: "Saved to Downloads" })).toBeVisible();
+  const folder = await ui.getByRole("textbox", { name: "Rove folder" }).inputValue();
+  const saved = path.join(downloads, "rove-mcp.mjs");
+  expect(folder).toBe(saved);
+  expect(fs.readFileSync(saved, "utf8")).toBe(fs.readFileSync(path.resolve("extension/mcp/rove-mcp.mjs"), "utf8"));
+  await expect(command).toContainText(saved);
 });

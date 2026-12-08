@@ -10,9 +10,12 @@ if (path.dirname(destination) !== root || path.basename(destination) !== 'extens
   throw new Error('Refusing to build outside the Rove extension directory.');
 const { version } = JSON.parse(await fs.readFile(path.join(root,'package.json'),'utf8'));
 const watch = process.argv.includes('--watch');
+// --store: the Chrome Web Store build, without the two tools that run model-written code or raw commands.
+const store = process.argv.includes('--store');
+const flags = {'globalThis.__ROVE_STORE__': JSON.stringify(store)};
 // This is generated output, bounded to the verified extension directory above.
 await fs.mkdir(destination, { recursive: true });
-await viteBuild({root, base:'./', define:{__APP_VERSION__:JSON.stringify(version)}, build:{outDir:destination, emptyOutDir:true, ...(watch ? {watch:{}} : {})}});
+await viteBuild({root, base:'./', define:{__APP_VERSION__:JSON.stringify(version), ...flags}, build:{outDir:destination, emptyOutDir:true, ...(watch ? {watch:{}} : {})}});
 // Zod's namespace export pulls in its error messages for 40+ languages (about 250 KB). Rove shows
 // its own messages and never picks a Zod language, so only English is bundled.
 const zodEnglishOnly = {
@@ -35,7 +38,7 @@ const workerOptions = {
   // Chrome stops an idle worker after 30 s and starts it again on the next event: a smaller file
   // parses faster on every one of those starts. No keepNames: it wraps functions in a helper, and
   // snapshotInPage is sent to pages as source text, where that helper does not exist.
-  minify: !watch, plugins: [zodEnglishOnly],
+  minify: !watch, plugins: [zodEnglishOnly], define: flags,
 };
 if (watch) { const worker = await context(workerOptions); await worker.watch(); }
 else await bundle(workerOptions);
@@ -46,4 +49,4 @@ await fs.writeFile(path.join(destination,'manifest.json'), JSON.stringify(manife
 await fs.cp(path.join(root,'extension-src/icons'),path.join(destination,'icons'),{recursive:true});
 // The MCP server that apps like Claude Code start; it ships inside the extension folder.
 await fs.cp(path.join(root,'extension-src/mcp'),path.join(destination,'mcp'),{recursive:true});
-console.log(`Load unpacked: ${destination}`);
+console.log(`${store ? 'Chrome Web Store build (run npm run build to go back): ' : 'Load unpacked: '}${destination}`);

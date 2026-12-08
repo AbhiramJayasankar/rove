@@ -18,7 +18,7 @@ Rove is a Chrome extension. You type a task in the side panel (*"find the cheape
 
 ## Install
 
-Rove is not in the Chrome Web Store, so you load it as an unpacked extension. It takes about a minute and needs Chrome 125 or newer. Pick whichever route suits you.
+Rove is on its way to the Chrome Web Store; until it is listed, you load it as an unpacked extension. It takes about a minute and needs Chrome 125 or newer. Pick whichever route suits you.
 
 ### Option 1: download the zip (no tools needed)
 
@@ -131,7 +131,7 @@ The [user guide](docs/guide.md) covers models and local servers, multiple provid
 Rove ships a small MCP server, `mcp/rove-mcp.mjs`, inside the extension folder. Your MCP app starts it, and Rove connects to it on `127.0.0.1`. It needs Node.js 22 or newer and nothing else.
 
 1. In Rove, open **Settings > Connected apps**, switch on **Let apps like Claude Code use Rove**, and save.
-2. Type the folder you loaded in `chrome://extensions` into **Rove folder**, then copy the Claude Code command shown below it. It looks like this:
+2. Type the folder you loaded in `chrome://extensions` into **Rove folder** (or click **Save the script**, which copies it to Downloads/Rove and fills the folder in for you), then copy the Claude Code command shown below it. It looks like this:
 
 ```sh
 claude mcp add rove --scope user -e ROVE_TOKEN=<token from Rove> -- node "C:\path\to\Rove\mcp\rove-mcp.mjs"
@@ -155,7 +155,7 @@ Web pages are untrusted. Rove tells the model so, but the settings below are wha
 - **Tools.** Switch off any tool and the model never sees it.
 - **Stop.** Press Stop or Escape. Actions already sent to Chrome cannot be undone.
 - **Chrome's debugging bar.** While Rove controls a tab, Chrome shows *"Rove started debugging this browser"*. That bar is Chrome's own, and an extension cannot hide it. Closing it does not have to end the task; see [Browsing behavior](docs/guide.md#browsing-behavior).
-- **Privacy.** There is no Rove server. Page text and screenshots go from your browser straight to the endpoint you configured, and your key never leaves your browser profile.
+- **Privacy.** There is no Rove server. Page text and screenshots go from your browser straight to the endpoint you configured, and your key is sent only to the service it belongs to. The full policy is in [PRIVACY.md](PRIVACY.md).
 
 ## Troubleshooting
 

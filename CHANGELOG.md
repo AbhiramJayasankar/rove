@@ -2,6 +2,19 @@
 
 Rove follows [semantic versioning](https://semver.org). The version lives in `package.json`; the build copies it into the extension manifest and the app.
 
+## 2.13.0 - 2026-12-08
+
+### Added
+- **Ready for the Chrome Web Store.** `npm run package:store` makes the store upload: manifest at the root of the zip, no fixed `key` (the store gives Rove its own ID) and no source maps. The store build leaves out the two advanced tools that run code or raw commands the model writes, "Run page script" and "Run browser command", so nothing in it runs code that is not in the package; the GitHub build keeps both, off until you turn them on. The listing text, form answers, images and a submission checklist are in `docs/webstore/`.
+- **Privacy policy** (`PRIVACY.md`): what Rove keeps on your computer, what it sends to the services you set up, and that its developer receives nothing.
+- **Save the script** under Settings > Connected apps copies Rove's MCP server to Downloads/Rove/mcp/ and fills in the folder, for a Rove installed from the store, whose own folder is hidden in the Chrome profile. The Rove folder field also takes the script's own path.
+
+### Changed
+- **The Connected apps command names Rove's extension ID when it is not the usual one** (`ROVE_EXTENSION_ID=...`), so MCP apps connect to a Rove installed from the store.
+- **The 128 px icon has clear space around it** (96 px artwork in 128 px), as Chrome's icon guidelines ask, so it no longer looks larger than other extensions' icons.
+- **A plainer description** in Chrome's extension list: "A browser agent that reads, clicks and types in your tabs, using the AI model and API key you choose. No Rove account or server."
+- README screenshots show the current version.
+
 ## 2.12.2 - 2026-12-08
 
 ### Changed

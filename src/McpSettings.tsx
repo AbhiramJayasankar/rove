@@ -1,10 +1,32 @@
 import { useEffect, useState } from "react";
-import { Check, Copy, RefreshCw } from "lucide-react";
+import { Check, Copy, Download, RefreshCw } from "lucide-react";
 import type { AppState, Settings } from "../shared/types";
 import { api } from "./ui";
 import { useT } from "./i18n";
 
 const FOLDER_KEY = "rove.folder";
+// The ID an unpacked Rove always has (the manifest's `key`). The MCP script expects it unless told otherwise,
+// so a Rove installed from the Chrome Web Store, which has another ID, passes its own.
+const UNPACKED_ID = "mklgbmacaelcomgamkccjncffojpfekb";
+const extensionId = typeof chrome !== "undefined" ? chrome.runtime?.id ?? "" : "";
+
+/** Saves a copy of the MCP script to Downloads/Rove/mcp/. Returns the Rove folder, or the file itself
+ *  when the browser saved it elsewhere (a download setting or another extension can choose the place). */
+async function saveScript(): Promise<string> {
+  const id = await chrome.downloads.download({
+    url: chrome.runtime.getURL("mcp/rove-mcp.mjs"),
+    filename: "Rove/mcp/rove-mcp.mjs",
+    conflictAction: "overwrite",
+    saveAs: false,
+  });
+  for (let tries = 0; tries < 100; tries++) {
+    const [item] = await chrome.downloads.search({ id });
+    if (item?.state === "complete") return item.filename.replace(/[\\/]mcp[\\/]rove-mcp\.mjs$/, "");
+    if (!item || item.state === "interrupted") throw new Error(item?.error || "download failed");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error("download timed out");
+}
 function readFolder() {
   try {
     return localStorage.getItem(FOLDER_KEY) ?? "";
@@ -24,6 +46,7 @@ export default function McpSettings({ state, draft, update }: {
   const [port, setPort] = useState(47821);
   const [folder, setFolder] = useState(readFolder);
   const [copied, setCopied] = useState("");
+  const [saving, setSaving] = useState<"" | "busy" | "done" | "failed">("");
   const saved = state.settings.mcpEnabled;
   const status = state.mcp;
   useEffect(() => {
@@ -31,10 +54,22 @@ export default function McpSettings({ state, draft, update }: {
   }, [saved]);
   const place = folder.trim().replace(/[\\/]+$/, "") || (navigator.userAgent.includes("Windows") ? "C:\\path\\to\\Rove" : "/path/to/Rove");
   const separator = place.includes("\\") ? "\\" : "/";
-  const script = `${place}${separator}mcp${separator}rove-mcp.mjs`;
-  const portEnv = port === 47821 ? {} : { ROVE_MCP_PORT: String(port) };
-  const claude = `claude mcp add rove --scope user -e ROVE_TOKEN=${token}${port === 47821 ? "" : ` -e ROVE_MCP_PORT=${port}`} -- node "${script}"`;
-  const config = JSON.stringify({ mcpServers: { rove: { command: "node", args: [script], env: { ROVE_TOKEN: token, ...portEnv } } } }, null, 2);
+  // The field takes the Rove folder or, when the script is somewhere else, the script itself.
+  const script = /\.m?js$/i.test(place) ? place : `${place}${separator}mcp${separator}rove-mcp.mjs`;
+  const extraEnv: Record<string, string> = {
+    ...(port === 47821 ? {} : { ROVE_MCP_PORT: String(port) }),
+    ...(extensionId && extensionId !== UNPACKED_ID ? { ROVE_EXTENSION_ID: extensionId } : {}),
+  };
+  const claude = `claude mcp add rove --scope user -e ROVE_TOKEN=${token}${Object.entries(extraEnv).map(([key, value]) => ` -e ${key}=${value}`).join("")} -- node "${script}"`;
+  const config = JSON.stringify({ mcpServers: { rove: { command: "node", args: [script], env: { ROVE_TOKEN: token, ...extraEnv } } } }, null, 2);
+  function chooseFolder(value: string) {
+    setFolder(value);
+    try { localStorage.setItem(FOLDER_KEY, value); } catch {}
+  }
+  function save() {
+    setSaving("busy");
+    saveScript().then((place) => { chooseFolder(place); setSaving("done"); }).catch(() => setSaving("failed"));
+  }
   function copy(key: string, value: string) {
     void navigator.clipboard.writeText(value).then(() => {
       setCopied(key);
@@ -88,15 +123,19 @@ export default function McpSettings({ state, draft, update }: {
             <div className="field">
               <span>{t("Rove folder")}</span>
               <input
+                aria-label={t("Rove folder")}
                 value={folder}
                 placeholder={place}
                 spellCheck={false}
-                onChange={(event) => {
-                  setFolder(event.target.value);
-                  try { localStorage.setItem(FOLDER_KEY, event.target.value); } catch {}
-                }}
+                onChange={(event) => chooseFolder(event.target.value)}
               />
-              <small className="mcp-note">{t("The folder you loaded in chrome://extensions. Needs Node.js 22 or newer.")}</small>
+              <small className="mcp-note">
+                {t("The folder you loaded in chrome://extensions, or save a copy of the script. Needs Node.js 22 or newer.")}{" "}
+                <button type="button" className="text-button" onClick={save} disabled={saving === "busy"}>
+                  {saving === "done" ? <Check size={12} /> : <Download size={12} />}
+                  {saving === "done" ? t("Saved to Downloads") : saving === "failed" ? t("Could not save. Try again") : t("Save the script")}
+                </button>
+              </small>
             </div>
             <div className="mcp-command">
               <div className="mcp-command-head">
