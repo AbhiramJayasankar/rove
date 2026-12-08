@@ -5,9 +5,9 @@
 <p align="center"><strong>A browser agent that lives in Chrome and answers to you.</strong><br>
 Bring any OpenAI-compatible model, from OpenAI or OpenRouter to a llama.cpp server on your laptop, and let it work in your own tabs while you do something else.</p>
 
-<p align="center"><img src="docs/images/hero.png" alt="Rove's side panel next to a bookshop page. Rove has read the page, sorted the list and reported the cheapest hardcover." width="100%"></p>
+<p align="center"><img src="docs/images/hero.png" alt="Lyzr Agent Studio with an agent's role, goal and instructions filled in, next to Rove's side panel: the request to build the agent, 54 actions, and Rove's summary of the live agent." width="100%"></p>
 
-Rove is a Chrome extension. You type a task in the side panel (*"find the cheapest hardcover on this page"*, *"fill in this form from my notes"*, *"compare these three tabs"*), and the model reads the page, clicks, types and scrolls to get it done. Every request, tool call, result and screenshot is shown to you, and nothing runs on a server of ours because there isn't one.
+Rove is a Chrome extension. You type a task in the side panel (*"draft a follow-up from this meeting transcript and find the recipients in my Gmail"*, *"compare USB, XLR and wireless mics on Amazon"*, *"build this agent in Lyzr Studio and test it"*), and the model reads the page, clicks, types and scrolls to get it done, across as many tabs as the job needs. Every request, tool call, result and screenshot is shown to you, and nothing runs on a server of ours because there isn't one.
 
 - **Your model, your key.** Any OpenAI-compatible endpoint with tool calling. The key stays in your browser.
 - **Your browser.** It drives your real tabs and signed-in sessions, not a throwaway headless copy.
@@ -78,6 +78,31 @@ Load `extension` as in steps 3 to 5. `npm run package` also produces `release/ro
 4. Open an ordinary web page, pick its tab at the top of the panel and type a task.
 
 Rove cannot control Chrome's own pages (`chrome://…`), the Chrome Web Store or other extensions' pages.
+
+## Real tasks
+
+These come from the author's own Rove history, on a free model. Other people's names and addresses are removed.
+
+<table>
+<tr>
+<td width="50%"><img src="docs/webstore/screenshot-2.png" alt="Two turns of one chat: drafting an email to the session organisers with their addresses found in Gmail (53 actions), then having Gemini rewrite it (76 actions)"></td>
+<td width="50%"><img src="docs/webstore/screenshot-3.png" alt="An Amazon search for XLR microphones next to Rove's step list as it works through product pages in several tabs"></td>
+</tr>
+<tr>
+<td align="center"><sub><b>Transcript to email.</b> From a meeting transcript, through a plan, to a draft in Gmail that Gemini rewrote. Nothing was sent.</sub></td>
+<td align="center"><sub><b>Shopping research</b> across search results, product pages and reviews, one tab each.</sub></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/webstore/screenshot-4.png" alt="Rove asking which search service to add as an MCP server, the answer exa, and Lyzr Studio confirming the Exa Search server was added"></td>
+<td width="50%"><img src="docs/webstore/screenshot-1.png" alt="Lyzr Agent Studio with the agent Rove built, next to Rove's summary of it"></td>
+</tr>
+<tr>
+<td align="center"><sub><b>It asks when it needs you,</b> 253 steps into the chat, then carries on.</sub></td>
+<td align="center"><sub><b>Whole jobs.</b> Read the docs, build the agent, configure it, test it: 54 actions.</sub></td>
+</tr>
+</table>
+
+That chat ran 319 steps over 16 hours, read 99 million tokens (96% of them cached) and cost $0 on a free model.
 
 ## See it work
 

@@ -1,4 +1,5 @@
-// Regenerates docs/images/*.png for the README from the real extension.
+// Regenerates the demo screenshots in docs/images for the README from the real extension (hero.png comes
+// from scripts/store-assets.mjs).
 //   npm run build && node scripts/readme-screenshots.mjs
 // It serves a small demo bookshop page and a scripted OpenAI-compatible model that streams
 // like a real endpoint, then drives the built extension in Chromium. No network or real key is used.
@@ -153,7 +154,6 @@ await books.setViewportSize({ width: 1030, height: 754 });
 await books.goto(`http://127.0.0.1:${SITE_PORT}/`);
 demoTab = await ui.evaluate(async () => (await chrome.tabs.query({})).find((tab) => tab.title?.startsWith("Harbor Books"))?.id);
 await ui.bringToFront();
-const heroBefore = await books.screenshot({ type: "png" });
 
 async function chooseTab() {
   await ui.getByRole("combobox", { name: "Chrome tab" }).click();
@@ -179,7 +179,6 @@ await ui.getByText("Nine Winters").first().waitFor({ timeout: 30000 }).catch(asy
 await ui.getByText(/tok\/s/).first().waitFor({ timeout: 30000 });
 await sleep(800);
 await shot("panel-chat-light.png");
-const heroAfter = await books.screenshot({ type: "png" });
 // Activity view of the same task.
 await ui.getByRole("button", { name: /Action|actions?/i }).first().click().catch(() => {});
 await sleep(400);
@@ -223,27 +222,8 @@ await ui.getByRole("button", { name: "Details for Birch 405B" }).hover();
 await sleep(500);
 await shot("model-picker.png");
 
-// ---------------------------------------------------------------- hero: the page and the panel, side by side
-const read = (file) => `data:image/png;base64,${fs.readFileSync(path.join(out, file)).toString("base64")}`;
-const png = (buffer) => `data:image/png;base64,${buffer.toString("base64")}`;
+// The top picture of the README (hero.png) comes from a real task: scripts/store-assets.mjs.
 await context.close();
-const browser = await chromium.launch({ channel: "chromium", headless: true });
-const compose = await (await browser.newContext({ viewport: { width: 1600, height: 900 }, deviceScaleFactor: 2 })).newPage();
-await compose.setContent(`<!doctype html><meta charset="utf-8"><style>
-  body { margin:0; width:1600px; height:900px; background:linear-gradient(135deg,#d7e3d4,#eef1e4 55%,#f4efe6); font-family:system-ui,sans-serif; display:flex; align-items:center; justify-content:center; }
-  .window { width:1500px; height:800px; display:flex; flex-direction:column; border-radius:16px; overflow:hidden; background:#fff; box-shadow:0 30px 80px rgba(31,42,44,.28), 0 2px 6px rgba(31,42,44,.2); }
-  .chrome { height:46px; flex:none; display:flex; align-items:center; gap:14px; padding:0 18px; background:#e9ece4; }
-  .dots { display:flex; gap:8px; } .dots i { width:12px; height:12px; border-radius:50%; background:#c4c9bd; }
-  .tab { padding:7px 16px; border-radius:10px 10px 0 0; background:#fff; font-size:13px; color:#3a4642; }
-  .url { flex:1; max-width:560px; height:28px; border-radius:14px; background:#fff; color:#5d6a65; font-size:13px; display:flex; align-items:center; padding:0 16px; margin-left:12px; }
-  .body { flex:1; display:flex; min-height:0; }
-  .site { flex:1; min-width:0; overflow:hidden; } .site img { width:100%; display:block; }
-  .panel { width:470px; flex:none; border-left:1px solid #d9ddd1; background:#fcfdf8; overflow:hidden; } .panel img { width:100%; display:block; }
-</style>
-<div class="window"><div class="chrome"><div class="dots"><i></i><i></i><i></i></div><div class="tab">Harbor Books: New arrivals</div><div class="url">harborbooks.example/new</div></div>
-<div class="body"><div class="site"><img src="${png(heroAfter)}"></div><div class="panel"><img src="${read("panel-chat-light.png")}"></div></div></div>`);
-await compose.screenshot({ path: path.join(out, "hero.png") });
-await browser.close();
 site.close(); model.close();
 console.log("wrote", fs.readdirSync(out).filter((name) => name.endsWith(".png")).join(", "));
 setTimeout(() => process.exit(0), 300);

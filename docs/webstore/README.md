@@ -34,12 +34,12 @@ A store install has a different extension ID. Settings > Connected apps adds `RO
 
 ## Images
 
-Made by `node scripts/store-assets.mjs` from the README screenshots (refresh those first with `node scripts/readme-screenshots.mjs`).
+Made by `node scripts/store-assets.mjs`. Screenshots 1 to 4 and the README's top picture show real tasks: Rove's panel on a turn of a real run and a screenshot Rove took of the page, with other people's names and addresses and the account details on each page removed. Screenshot 5 uses the demo pictures from `node scripts/readme-screenshots.mjs`.
 
 | Field | File | Size |
 |---|---|---|
 | Store icon (also `icons/128.png` in the package) | `icon-128.png` | 128x128, 96 px artwork, 16 px clear on each side |
-| Screenshots | `screenshot-1.png` to `screenshot-5.png` | 1280x800 |
+| Screenshots | `screenshot-1.png` to `screenshot-5.png` | 1280x800; 1 to 4 are real tasks from Rove's history (sources in `docs/images/real/`, names and addresses removed) |
 | Small promo tile | `promo-small.png` | 440x280 |
 | Marquee promo tile (optional) | `promo-marquee.png` | 1400x560 |
 
@@ -62,6 +62,11 @@ A browser agent that reads, clicks and types in your tabs, using the AI model an
 
 ```
 Rove is a browser agent: tell it what you want in plain words, and it does it in your Chrome tabs with the AI model you choose.
+
+Give it whole jobs, not just one click:
+• Turn a meeting transcript into a follow-up email: it finds the recipients in Gmail, drafts the mail, has Gemini polish it, and leaves it in Drafts for you to send.
+• Research a purchase across several tabs of search results, product pages and reviews, and get a comparison.
+• Build and test an AI agent in a web app, following its docs, and add an MCP server to it.
 
 It reads the page, clicks, types, scrolls, opens tabs and fills in forms the way you would, and answers in Chrome's side panel. Every step is listed with what it saw, so you can check its work.
 

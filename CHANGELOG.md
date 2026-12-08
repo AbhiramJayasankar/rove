@@ -2,6 +2,11 @@
 
 Rove follows [semantic versioning](https://semver.org). The version lives in `package.json`; the build copies it into the extension manifest and the app.
 
+## 2.13.1 - 2026-12-08
+
+### Changed
+- **The README and the Chrome Web Store pictures show real tasks** instead of the demo bookshop: building and testing an AI agent in Lyzr Studio, turning a meeting transcript into a Gmail draft that Gemini rewrote, researching microphones across Amazon tabs, and Rove stopping 253 steps into a chat to ask which search service to add. They are Rove's panel on turns of real runs and the screenshots it took of the pages, with other people's names and addresses and the account details on each page removed. A new "Real tasks" section in the README shows them, and the store description leads with them.
+
 ## 2.13.0 - 2026-12-08
 
 ### Added
