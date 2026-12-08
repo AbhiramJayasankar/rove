@@ -288,6 +288,41 @@ async function streamedCompletion(
   return { id, choices: [{ message }], usage };
 }
 
+// Each message encoded once. Messages are never changed after they join a conversation (context
+// trimming replaces them; see context.ts), and a request resends all of them, screenshots
+// included: re-encoding and copying the whole conversation took ~35 ms a step at 3 MB. Large
+// messages (pictures) are kept as Blobs, which fetch sends without copying them again; small ones
+// as text, joined into one piece, since a Blob made of hundreds of pieces is slow to build.
+const LARGE = 32 * 1024;
+const encoded = new WeakMap<object, Blob | string>();
+function messagePart(message: any): Blob | string {
+  if (!message || typeof message !== "object") return JSON.stringify(message ?? null);
+  let part = encoded.get(message);
+  if (part === undefined) {
+    const json = JSON.stringify(message);
+    encoded.set(message, (part = json.length > LARGE ? new Blob([json]) : json));
+  }
+  return part;
+}
+/** The request body with `messages` built from the encoded messages: the same JSON as
+ *  JSON.stringify({model, messages, ...rest}). */
+export function requestBody(model: string, messages: any[], rest: Record<string, unknown>): Blob {
+  const others = JSON.stringify(rest);
+  const parts: (Blob | string)[] = [];
+  let text = `{"model":${JSON.stringify(model)},"messages":[`;
+  messages.forEach((message, index) => {
+    if (index) text += ",";
+    const part = messagePart(message);
+    if (typeof part === "string") text += part;
+    else {
+      parts.push(text, part);
+      text = "";
+    }
+  });
+  parts.push(text + (others === "{}" ? "]}" : `],${others.slice(1)}`));
+  return new Blob(parts);
+}
+
 export async function complete(
   settings: Settings,
   apiKey: string,
@@ -333,12 +368,10 @@ export async function complete(
         ...(apiKey ? (vertex ? { "x-goog-api-key": apiKey } : { Authorization: `Bearer ${apiKey}` }) : {}),
         ...sessionHeaders(endpoint, session),
       },
-      body: JSON.stringify(vertex ? {
+      body: vertex ? JSON.stringify({
         ...toGeminiRequest(messages, tools),
         generationConfig: geminiGenerationConfig(settings.model, generationOptions(settings, model)),
-      } : {
-        model: settings.model,
-        messages,
+      }) : requestBody(settings.model, messages, {
         stream: settings.stream,
         ...generationOptions(settings, model),
         ...(settings.stream &&

@@ -1,3 +1,4 @@
+import { bodyJson } from "./body";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SETTINGS } from "../../shared/defaults";
 import { normalizeModel } from "../catalogue";
@@ -79,7 +80,7 @@ describe("OpenAI-compatible models", () => {
     const [url, request] = fetchMock.mock.calls[0];
     expect(url).toBe("http://localhost:1234/v1/chat/completions");
     expect(request.headers.Authorization).toBeUndefined();
-    const body = JSON.parse(request.body);
+    const body = (await bodyJson(request.body));
     expect(body.messages).toEqual(messages);
     expect(body.tools[0].function.name).toBe("inspect");
     expect(body).not.toHaveProperty("temperature");
@@ -373,3 +374,25 @@ describe("model errors people can act on", () => {
       .rejects.toThrow("The connection to the model dropped before the answer finished (network error).");
   });
 });
+
+describe("request body", () => {
+  it("is the same JSON as encoding the whole request, and reuses each message's encoding", async () => {
+    const { requestBody } = await import("../model");
+    const messages: any[] = [
+      { role: "system", content: "Rules   and quotes \"" },
+      { role: "user", content: [{ type: "text", text: "Hi ✓" }, { type: "image_url", image_url: { url: "data:image/jpeg;base64,AAAA" } }] },
+      { role: "assistant", content: null, tool_calls: [{ id: "a", type: "function", function: { name: "x", arguments: "{}" } }] },
+      { role: "user", content: [{ type: "image_url", image_url: { url: "data:image/jpeg;base64," + "B".repeat(70000) } }] },
+      { role: "tool", tool_call_id: "a", content: "after the picture" },
+    ];
+    const rest = { stream: true, max_tokens: 5, tools: [{ type: "function", function: { name: "x" } }] };
+    const expected = JSON.stringify({ model: "m", messages, ...rest });
+    expect(await requestBody("m", messages, rest).text()).toBe(expected);
+    expect(await requestBody("m", messages, {}).text()).toBe(JSON.stringify({ model: "m", messages }));
+    expect(await requestBody("m", [], {}).text()).toBe(JSON.stringify({ model: "m", messages: [] }));
+    // A message replaced by a new object is encoded again; an unchanged one is not.
+    messages[0] = { ...messages[0], content: "Changed" };
+    expect(await requestBody("m", messages, rest).text()).toBe(JSON.stringify({ model: "m", messages, ...rest }));
+  });
+});
+

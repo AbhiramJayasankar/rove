@@ -1,3 +1,4 @@
+import { bodyJson } from "./body";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SETTINGS, GEMINI_STUDIO_BASE_URL, VERTEX_EXPRESS_BASE_URL } from "../../shared/defaults";
 import { complete, ModelEndpointError } from "../model";
@@ -105,7 +106,7 @@ describe("Vertex AI requests through complete()", () => {
     expect(url).toBe("https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-3.8-flash:streamGenerateContent?alt=sse");
     expect((init.headers as Record<string, string>)["x-goog-api-key"]).toBe("vertex-key");
     expect((init.headers as Record<string, string>).Authorization).toBeUndefined();
-    const body = JSON.parse(String(init.body));
+    const body = (await bodyJson(init.body));
     expect(body.contents).toEqual([{ role: "user", parts: [{ text: "Go" }] }]);
     expect(body.generationConfig).toEqual({ maxOutputTokens: DEFAULT_SETTINGS.maxOutputTokens });
     expect(body).not.toHaveProperty("messages");

@@ -1,3 +1,4 @@
+import { bodyJson } from "./body";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   applyCompaction,
@@ -164,7 +165,7 @@ describe("compaction in the agent", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (_url: string, init: any) => {
-        const body = JSON.parse(init.body);
+        const body = (await bodyJson(init.body));
         bodies.push(body);
         if (isSummaryRequest(body)) return reply({ content: "The user compares laptops. A costs $900." }, { prompt_tokens: 50, completion_tokens: 12 });
         return reply(steps.shift());
@@ -210,7 +211,7 @@ describe("compaction in the agent", () => {
       vi.stubGlobal(
         "fetch",
         vi.fn(async (_url: string, init: any) => {
-          const body = JSON.parse(init.body);
+          const body = (await bodyJson(init.body));
           bodies.push(body);
           if (isSummaryRequest(body)) return reply({ content: "EARLIER: read pages one to three." });
           step++;
@@ -236,6 +237,28 @@ describe("compaction in the agent", () => {
       }
     }
   });
+  it("does not summarize every few steps when the provider's counts stay high", async () => {
+    let step = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: any) => {
+        const body = await bodyJson(init.body);
+        if (isSummaryRequest(body)) return reply({ content: "Short summary." });
+        step++;
+        // Ten times what was sent, every time: the learned ratio keeps the chat "near the limit".
+        const sent = Math.round(JSON.stringify(body).length / 3) * 10;
+        return reply(step <= 40 ? stepCall(`s${step}`) : { content: "All done." }, { prompt_tokens: sent, completion_tokens: 10 });
+      }),
+    );
+    const ctx = engineWith({ maxOutputTokens: 2000, maxSteps: 100 }, 60000);
+    ctx.execute.mockResolvedValue({ text: "Page data. ".repeat(300), elements: [{ ref: "r1", name: "Button" }], url: "https://example.test", title: "Example" });
+    const run = ctx.engine.start("Read forty pages.", 7);
+    await until(() => !ctx.engine.activeRunId);
+    expect(run.status).toBe("completed");
+    const compactions = ctx.journal.filter((item) => item.type === "context_compacted");
+    expect(compactions.length).toBeGreaterThan(0);
+    expect(compactions.length).toBeLessThanOrEqual(4);
+  });
   it("compacts a running task before its next step when asked", async () => {
     const bodies: any[] = [];
     let release!: () => void;
@@ -244,7 +267,7 @@ describe("compaction in the agent", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (_url: string, init: any) => {
-        const body = JSON.parse(init.body);
+        const body = (await bodyJson(init.body));
         bodies.push(body);
         if (isSummaryRequest(body)) return reply({ content: "Summary while running." });
         step++;

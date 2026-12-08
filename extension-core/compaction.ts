@@ -15,6 +15,8 @@ export const CHECKPOINT_MARKER = "[Rove context checkpoint]";
 export const SUMMARY_END = "[End of summary]";
 /** Share of the input budget at which Rove compacts by itself. */
 export const AUTO_COMPACT_AT = 0.85;
+/** Fewest steps between two automatic compactions. */
+export const AUTO_COMPACT_GAP = 10;
 /** Longest summary kept, in characters. */
 export const MAX_SUMMARY_CHARS = 12000;
 /** Room for the model to write the summary, reasoning included. */

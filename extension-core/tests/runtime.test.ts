@@ -1,3 +1,4 @@
+import { bodyJson } from "./body";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SETTINGS } from "../../shared/defaults";
 import type { RunRecord, Settings } from "../../shared/types";
@@ -188,8 +189,8 @@ describe("concurrent runtime lifecycle", () => {
     await start("second", null);
     const fetchTask = vi.mocked(fetch).getMockImplementation()!;
     let answer!: () => void;
-    vi.mocked(fetch).mockImplementation((input, init) => {
-      const body = JSON.parse(String(init!.body));
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const body = (await bodyJson(init!.body));
       if (body.tools[0]?.function.name !== "rove_connection_check") return fetchTask(input, init);
       return new Promise(resolve => { answer = () => resolve(new Response(JSON.stringify({ choices: [{ message: {
         role: "assistant", content: null,
@@ -404,7 +405,7 @@ describe("web search", () => {
     const [url, init] = vi.mocked(fetch).mock.calls.at(-1)!;
     expect(url).toBe("https://api.exa.ai/search");
     expect((init!.headers as Record<string, string>)["x-api-key"]).toBe("exa-secret-123");
-    expect(JSON.parse(String(init!.body))).toMatchObject({ query: "rove", numResults: 3 });
+    expect((await bodyJson(init!.body))).toMatchObject({ query: "rove", numResults: 3 });
     expect(found).toEqual({
       provider: "Exa", query: "rove", blockedResults: 1,
       results: [{ title: "Kept", url: "https://kept.example/a", published: "2026-11-01", excerpt: "first … second" }],

@@ -9,7 +9,7 @@ import type {
 import { complete, generationOptions, ModelEndpointError } from "./model";
 import { compactContext, estimateConversation, estimateTokens, MIN_TOKEN_RATIO } from "./context";
 import {
-  applyCompaction, AUTO_COMPACT_AT, compactionRange, SUMMARY_OUTPUT_TOKENS, summaryMessage, summaryRequest,
+  applyCompaction, AUTO_COMPACT_AT, AUTO_COMPACT_GAP, compactionRange, SUMMARY_OUTPUT_TOKENS, summaryMessage, summaryRequest,
   summaryText, transcriptOf, userText, type CompactionTrigger,
 } from "./compaction";
 import { effectiveSettings } from "./catalogue";
@@ -228,17 +228,24 @@ function boundedSnapshot(source: Record<string, any>): string {
 function contextSize(messages: any[], settings: Settings, tools: unknown, policy: ContextPolicy): number {
   return compactContext([...messages], { ...settings, contextWindow: Number.MAX_SAFE_INTEGER }, tools, { tokenRatio: policy.tokenRatio }).estimatedTokens;
 }
+/** The context as it would be sent, or undefined when even the newest step does not fit. */
+function probeContext(messages: any[], settings: Settings, tools: unknown, policy: ContextPolicy) {
+  try {
+    return compactContext([...messages], settings, tools, policy);
+  } catch {
+    return undefined;
+  }
+}
+/** Whether the chat would lose its oldest steps, or is close to doing so. */
+function nearLimit(probe: ReturnType<typeof compactContext>): boolean {
+  return probe.droppedMessages > 0 || probe.estimatedTokens >= AUTO_COMPACT_AT * probe.inputBudget;
+}
 /** Whether the chat is near the model's limit and a summary would free a real share of it. */
 function compactionDue(messages: any[], settings: Settings, tools: unknown, policy: ContextPolicy): boolean {
   const range = compactionRange(messages);
   if (!range) return false;
-  let probe;
-  try {
-    probe = compactContext([...messages], settings, tools, policy);
-  } catch {
-    return false;
-  }
-  if (probe.droppedMessages === 0 && probe.estimatedTokens < AUTO_COMPACT_AT * probe.inputBudget) return false;
+  const probe = probeContext(messages, settings, tools, policy);
+  if (!probe || !nearLimit(probe)) return false;
   const earlier = estimateConversation(messages.slice(range.start, range.end), []) * probe.tokenRatio;
   return earlier >= probe.inputBudget * 0.25;
 }
@@ -809,7 +816,10 @@ export class AgentEngine {
       const firstStep = active.carriedSteps + 1;
       // What the previous request of this turn sent, so the next one records only what changed.
       let recorded: { id: number; messages: any[] } | undefined;
-      // After an automatic compaction fails, the next tries wait this many steps.
+      // Automatic compaction runs at most once every AUTO_COMPACT_GAP steps; after one that left the
+      // chat as near the limit as before, not again this turn (dropping the oldest steps takes over).
+      // Each one is a model call: a token count that stays high (a provider counting more than it
+      // was sent) must not make Rove summarize every few steps.
       let autoCompactAfter = 0;
       for (let step = firstStep; step < firstStep + maxSteps; step++) {
         signal.throwIfAborted();
@@ -818,7 +828,10 @@ export class AgentEngine {
         active.compactRequest = undefined;
         if (asked || (settings.autoCompact && step >= autoCompactAfter && compactionDue(messages, settings, tools, policy))) {
           const done = await this.compactHistory(active, messages, settings, modelInfo, tools, policy, asked ? "manual" : "auto", asked?.instructions);
-          if (!done && !asked) autoCompactAfter = step + 10;
+          if (!asked) {
+            const after = done ? probeContext(messages, settings, tools, policy) : undefined;
+            autoCompactAfter = done && (!after || nearLimit(after)) ? Infinity : step + AUTO_COMPACT_GAP;
+          }
         }
         let response!: Awaited<ReturnType<typeof complete>>;
         for (let attempt = 1; attempt <= 4; attempt++) {

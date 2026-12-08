@@ -31,6 +31,7 @@ function pageHtml(n: number) {
 }
 
 let requestCount = 0;
+let promptTokens = 0;
 function step(n: number) {
   // Step 1 opens the page; later steps cycle read -> scroll -> click; the last answers.
   if (n === 1) return { name: "browser_navigate", args: { url: `${origin}/page/1`, newTab: true } };
@@ -53,7 +54,7 @@ function sse(response: http.ServerResponse, n: number) {
     send({ content: `Step ${n}: ${action.name}.` });
     send({ tool_calls: [{ index: 0, id: `call_${n}`, type: "function", function: { name: action.name, arguments: JSON.stringify(action.args) } }] }, "tool_calls");
   } else send({ content: `Finished after ${n} steps. Here is the summary of everything I found.` }, "stop");
-  response.write(`data: ${JSON.stringify({ id: `r${n}`, choices: [], usage: { prompt_tokens: 20000 + n * 300, completion_tokens: 400 } })}\n\n`);
+  response.write(`data: ${JSON.stringify({ id: `r${n}`, choices: [], usage: { prompt_tokens: promptTokens, completion_tokens: 400 } })}\n\n`);
   response.end("data: [DONE]\n\n");
 }
 
@@ -85,6 +86,32 @@ async function heapOf(match: (t: any) => boolean): Promise<number | null> {
     ws.close();
   }
 }
+/** PROFILE=1: a CPU profile of a target for the whole task, saved as perf-results/<label>-<name>.cpuprofile. */
+async function profile(match: (t: any) => boolean, name: string) {
+  const target = (await cdpTargets()).find(match);
+  if (!target?.webSocketDebuggerUrl) return async () => {};
+  const ws = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
+  let id = 0;
+  const send = (method: string, params = {}) => new Promise<any>((resolve) => {
+    const my = ++id;
+    const handler = (event: MessageEvent) => {
+      const message = JSON.parse(String(event.data));
+      if (message.id === my) { ws.removeEventListener("message", handler); resolve(message.result); }
+    };
+    ws.addEventListener("message", handler);
+    ws.send(JSON.stringify({ id: my, method, params }));
+  });
+  await send("Profiler.enable");
+  await send("Profiler.setSamplingInterval", { interval: 250 });
+  await send("Profiler.start");
+  return async () => {
+    const result = await send("Profiler.stop");
+    fs.mkdirSync("perf-results", { recursive: true });
+    fs.writeFileSync(`perf-results/${LABEL}-${name}.cpuprofile`, JSON.stringify(result.profile));
+    ws.close();
+  };
+}
 const workerHeap = () => heapOf((t) => t.type === "service_worker" && t.url.includes(extensionId));
 const panelHeap = () => heapOf((t) => t.type === "page" && t.url.startsWith(`chrome-extension://${extensionId}/index.html`));
 
@@ -108,9 +135,13 @@ test.beforeAll(async () => {
       return;
     }
     if (request.url?.endsWith("/chat/completions")) {
-      let size = 0;
-      for await (const chunk of request) size += chunk.length;
-      requestBytes += size;
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const body = Buffer.concat(chunks).toString();
+      requestBytes += body.length;
+      // A provider-like prompt count: text at ~4 characters a token, ~1,500 tokens a picture.
+      const pictures = body.match(/data:image\/[a-z]+;base64,[A-Za-z0-9+/=]+/g) || [];
+      promptTokens = Math.round((body.length - pictures.join("").length) / 4) + pictures.length * 1500;
       sse(response, ++requestCount);
       return;
     }
@@ -163,6 +194,12 @@ test(`long task of ${STEPS} steps`, async () => {
     }) as typeof chrome.runtime.connect;
   });
   const samples: { t: number; step: number; worker: number | null; panel: number | null }[] = [];
+  const stops = process.env.PROFILE
+    ? [
+        await profile((t) => t.type === "service_worker" && t.url.includes(extensionId), "worker"),
+        await profile((t) => t.type === "page" && t.url.startsWith(`chrome-extension://${extensionId}/index.html`), "panel"),
+      ]
+    : [];
   const started = (startedAt = Date.now());
   await ui.getByRole("textbox", { name: "Task prompt" }).fill("Research everything on these pages");
   await ui.getByRole("button", { name: "Run task", exact: true }).click();
@@ -183,6 +220,7 @@ test(`long task of ${STEPS} steps`, async () => {
     await new Promise((r) => setTimeout(r, 1000));
   }
   const runSeconds = (Date.now() - started) / 1000;
+  for (const stop of stops) await stop();
   const finalState = await rpc("/api/state");
   const status = finalState.runs.find((r: any) => r.id === runId).status;
   const endWorker = await workerHeap(), endPanel = await panelHeap();

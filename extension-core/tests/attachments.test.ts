@@ -1,3 +1,4 @@
+import { bodyJson } from "./body";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentEngine } from "../agent";
 import { compactContext } from "../context";
@@ -20,7 +21,7 @@ function setup(extra: Partial<ConstructorParameters<typeof AgentEngine>[0]> = {}
   const bodies: any[] = [];
   const emitted: RunEvent[] = [];
   const fetch = vi.fn(async (_url: any, init: any) => {
-    bodies.push(JSON.parse(init.body));
+    bodies.push((await bodyJson(init.body)));
     return new Response(JSON.stringify({ choices: [{ message: { role: "assistant", content: "Answer" } }] }));
   });
   vi.stubGlobal("fetch", fetch);

@@ -2,6 +2,14 @@
 
 Rove follows [semantic versioning](https://semver.org). The version lives in `package.json`; the build copies it into the extension manifest and the app.
 
+## 2.12.2 - 2026-12-08
+
+### Changed
+- **Each step spends less time sending the request.** Every model request resends the whole conversation, screenshots included. Rove used to turn all of it into one long piece of text and copy that again on every step; now each message is prepared once and reused, and pictures are handed to Chrome without another copy. On a 150-step benchmark task a step takes 173-174 ms instead of 219-228 ms (500 steps: 166 ms instead of 216 ms; model time not counted). Requests contain exactly the same text as before.
+
+### Fixed
+- **Automatic compaction can no longer run every few steps.** If a provider's token counts stayed high after a summary, Rove could decide the chat was still near the limit and ask for another summary a few steps later, each one a paid model call. Automatic compaction now waits at least 10 steps between summaries, and stops for the rest of the reply if a summary did not free room (dropping the oldest steps takes over, as before compaction existed).
+
 ## 2.12.1 - 2026-12-08
 
 ### Changed

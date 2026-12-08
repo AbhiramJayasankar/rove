@@ -1,3 +1,4 @@
+import { bodyJson } from "./body";
 import { describe, it, expect } from "vitest";
 import { conversationHistory, historyBeforeEdit } from "../conversation";
 import { AgentEngine } from "../agent";
@@ -225,7 +226,7 @@ describe("saved chat continuation", () => {
       (event) => event.type === "model_request",
     )!;
     expect(request.data.step).toBe(9);
-    const messages = JSON.parse(fetch.mock.calls[0][1].body).messages;
+    const messages = (await bodyJson(fetch.mock.calls[0][1].body)).messages;
     expect(
       messages.find((message: any) => message.role === "assistant"),
     ).toMatchObject({

@@ -116,3 +116,18 @@ In Playwright's Chromium, an unpacked extension loaded again with a newer build 
 - An automatic screenshot identical to the newest picture of the same tab is not sent or stored again; the model gets a line naming the earlier one. The newest picture is never one the image limit leaves out.
 - `tests/perf/screenshot.perf.ts` times single screenshots. Back-to-back captures of a hidden tab whose page keeps changing take about 1 s each in every version: Chrome gives such a tab about one new frame a second (raw CDP: ~850 ms with 300 ms between captures, ~100 ms with 1 s between). A real model's time between steps is usually longer, so this was left alone.
 
+### Request bodies and compaction pacing (2.12.2)
+
+`PROFILE=1` saves CPU profiles of the worker and the panel for the whole task (`perf-results/<label>-worker.cpuprofile`, `-panel.cpuprofile`). At 2.12.1 the worker was busy about 6 s of a 41 s, 150-step task, two thirds of it building model requests: `JSON.stringify` of the ~3.3 MB body (~7 ms a step) and `fetch` copying it (~26 ms a step). `requestBody` in `extension-core/model.ts` now builds the body from each message's JSON, made once per message (messages are never changed once added); messages over 32 KB (pictures) are Blobs that `fetch` sends without another copy, smaller ones are joined as text (a Blob of hundreds of pieces cost ~7 ms a step to build). The body is byte-for-byte the same JSON (unit test). The panel was idle 95% of the time (about 13 ms of rendering a step at 150 steps, 8 ms at 500), and neither process's work per step grows with the length of the task.
+
+The benchmark's fake model used to report a prompt size that grew every step whatever was sent; Rove's learned token ratio then kept the chat "near the limit", and 2.12.0 compacted 108 times in 500 steps. It now reports ~4 characters a token plus 1,500 a picture. Automatic compaction is now at most once every 10 steps, and not again in that reply after a summary that left the chat as near the limit (unit test: a provider counting 10 times what it was sent gave 9 summaries in 40 steps, now at most 4).
+
+| Back to back, realistic token counts | 2.12.1 | 2.12.2 |
+| --- | --- | --- |
+| Time per step, 150 steps (3 runs) | 219-228 ms | 173-174 ms |
+| Time per step, 500 steps | 216 ms | 166 ms |
+| Request recorded to first token, per step | 56-58 ms | 23-24 ms |
+| Automatic compactions, 150 / 500 steps | 4 / 14 | 4 / 14 |
+| Worker heap peak, 150 steps | 5.9-6.0 MB | 6.3-7.3 MB |
+| Worker wake-up (median of 12) | 31.7-34.8 ms | 28.8-30.4 ms |
+

@@ -1,3 +1,4 @@
+import { bodyJson } from "./body";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentEngine } from "../agent";
 import { executeTool, getTools } from "../tools";
@@ -127,7 +128,7 @@ describe("agent execution loop", () => {
     expect(shots).toHaveLength(2);
     const repeat = eventsOf(run).find((event) => event.type === "browser_observation" && event.data.sameAs !== undefined);
     expect(repeat?.data).toMatchObject({ callId: "two", sameAs: shots[0].id });
-    const bodies = fetchMock.mock.calls.map((c) => JSON.parse(c[1].body));
+    const bodies = await Promise.all(fetchMock.mock.calls.map((c) => bodyJson(c[1].body)));
     const imagesIn = (body: any) => body.messages.flatMap((m: any) => (Array.isArray(m.content) ? m.content : [])).filter((p: any) => p.type === "image_url").length;
     expect(imagesIn(bodies[2])).toBe(1);
     expect(bodies[2].messages.at(-1).content).toContain(`[Rove screenshot ${shots[0].id}]`);
@@ -140,7 +141,7 @@ describe("agent execution loop", () => {
     const ctx = setup({ memory: "Always answer in British English." });
     ctx.engine.start("Hello.");
     await until(() => !ctx.engine.activeRunId);
-    const sent = JSON.parse(fetchMock.mock.calls[0][1].body);
+    const sent = (await bodyJson(fetchMock.mock.calls[0][1].body));
     expect(sent.messages[0].content).toContain("Standing notes from the user");
     expect(sent.messages[0].content).toContain("Always answer in British English.");
   });
@@ -199,8 +200,8 @@ describe("agent execution loop", () => {
         .mockResolvedValueOnce(shot("https://login.bank.com/account"));
       const run = ctx.engine.start("Buy it.");
       await until(() => !ctx.engine.activeRunId);
-      expect(fetchMock.mock.calls[1][1].body).toContain("data:image/jpeg;base64,QUJD");
-      const afterClick = fetchMock.mock.calls[2][1].body as string;
+      expect(JSON.stringify(await bodyJson(fetchMock.mock.calls[1][1].body))).toContain("data:image/jpeg;base64,QUJD");
+      const afterClick = JSON.stringify(await bodyJson(fetchMock.mock.calls[2][1].body));
       expect(afterClick.split("data:image/jpeg;base64,QUJD").length - 1).toBe(1);
       const screenshots = eventsOf(run).filter((event) => event.type === "screenshot");
       expect(screenshots.map((event) => event.data.url)).toEqual(["https://shop.example/"]);
@@ -266,7 +267,7 @@ describe("agent execution loop", () => {
     expect(
       usage.reservedOutputTokens + usage.estimatedTokens + 2048,
     ).toBeLessThanOrEqual(65536);
-    expect(JSON.parse(fetchMock.mock.calls[1][1].body).max_tokens).toBe(
+    expect((await bodyJson(fetchMock.mock.calls[1][1].body)).max_tokens).toBe(
       usage.reservedOutputTokens,
     );
     expect(ctx.execute).not.toHaveBeenCalled();
@@ -322,7 +323,7 @@ describe("agent execution loop", () => {
       ),
     ).toBe(true);
     expect(learn).toHaveBeenCalled();
-    const retry = JSON.parse(fetchMock.mock.calls[4][1].body);
+    const retry = (await bodyJson(fetchMock.mock.calls[4][1].body));
     expect(retry.messages[1].content).toContain("Inspect, click, then verify.");
     expect(
       retry.messages.some((m: any) =>
@@ -364,7 +365,7 @@ describe("agent execution loop", () => {
     const run = ctx.engine.start("Inspect two pages.", 7);
     await until(() => !ctx.engine.activeRunId);
     expect(run.status).toBe("completed");
-    const retry = JSON.parse(fetchMock.mock.calls[3][1].body);
+    const retry = (await bodyJson(fetchMock.mock.calls[3][1].body));
     expect(retry.messages.filter((m: any) => m.role === "tool")).toHaveLength(
       2,
     );
@@ -412,7 +413,7 @@ describe("agent execution loop", () => {
         .reasoning_content,
     ).toBe(reasoning);
     expect(
-      JSON.parse(fetchMock.mock.calls[1][1].body).messages.find(
+      (await bodyJson(fetchMock.mock.calls[1][1].body)).messages.find(
         (m: any) => m.role === "assistant",
       ).reasoning_content,
     ).toBe(reasoning);
@@ -518,7 +519,7 @@ describe("agent execution loop", () => {
     });
     ctx.engine.start("Inspect the form", 7);
     await until(() => !ctx.engine.activeRunId);
-    const content = JSON.parse(fetchMock.mock.calls[1][1].body).messages.find(
+    const content = (await bodyJson(fetchMock.mock.calls[1][1].body)).messages.find(
       (message: any) => message.role === "tool",
     ).content;
     const snapshot = JSON.parse(content);
@@ -558,7 +559,7 @@ describe("agent execution loop", () => {
       ]);
     ctx.engine.start("Read headings", 7);
     await until(() => !ctx.engine.activeRunId);
-    const results = JSON.parse(fetchMock.mock.calls[1][1].body)
+    const results = (await bodyJson(fetchMock.mock.calls[1][1].body))
       .messages.filter((message: any) => message.role === "tool")
       .map((message: any) => JSON.parse(message.content));
     expect(Array.isArray(results[0])).toBe(true);
@@ -621,7 +622,7 @@ describe("agent execution loop", () => {
       ["browser_snapshot", 12],
       ["browser_screenshot", 12],
     ]);
-    const lastRequest = JSON.parse(fetchMock.mock.calls[2][1].body);
+    const lastRequest = (await bodyJson(fetchMock.mock.calls[2][1].body));
     expect(
       lastRequest.messages
         .filter((m: any) => m.role === "tool")
@@ -702,7 +703,7 @@ describe("agent execution loop", () => {
     ctx.engine.reply(run.id, "Done");
     await until(() => !ctx.engine.activeRunId);
     expect(
-      JSON.parse(fetchMock.mock.calls[1][1].body).messages.at(-1).content,
+      (await bodyJson(fetchMock.mock.calls[1][1].body)).messages.at(-1).content,
     ).toContain("Done");
     expect(run.status).toBe("completed");
   });
@@ -727,7 +728,7 @@ describe("agent execution loop", () => {
       .mockResolvedValueOnce({ text: "Page text" });
     ctx.engine.start("Inspect this page.", 7);
     await until(() => !ctx.engine.activeRunId);
-    const messages = JSON.parse(fetchMock.mock.calls[1][1].body).messages;
+    const messages = (await bodyJson(fetchMock.mock.calls[1][1].body)).messages;
     expect(messages.slice(-3).map((m: any) => m.role)).toEqual([
       "tool",
       "tool",
@@ -827,8 +828,8 @@ describe("concurrent chats", () => {
   it("reports a tab lease collision as a tool error and lets both runs continue", async () => {
     const leases = new Map([[7, "owner"]]);
     const dispatch = vi.fn();
-    const fetchMock = vi.fn((_url, init) => {
-      const sent = JSON.parse(init.body);
+    const fetchMock = vi.fn(async (_url, init) => {
+      const sent = (await bodyJson(init.body));
       const isOwner = sent.messages[1].content.startsWith("owner");
       return Promise.resolve(isOwner
         ? response(null, [call("question", "ask_user", { question: "Wait here?" })])
@@ -854,7 +855,7 @@ describe("concurrent chats", () => {
     expect(other.status).toBe("completed");
     expect(eventsOf(other).find(event => event.type === "tool_result")?.data.error).toContain("owned by another task");
     expect(dispatch).not.toHaveBeenCalled();
-    const retry = fetchMock.mock.calls.map(([, init]) => JSON.parse(init.body))
+    const retry = (await Promise.all(fetchMock.mock.calls.map(([, init]) => bodyJson(init.body))))
       .find(body => body.messages.some((message: any) => message.role === "tool"));
     expect(JSON.parse(retry.messages.find((message: any) => message.role === "tool").content).error).toContain("owned by another task");
     expect(ctx.engine.isActive(owner.id)).toBe(true);
@@ -879,8 +880,8 @@ describe("concurrent chats", () => {
 
   it("finishes runs independently and exposes the newest active run", async () => {
     const replies = new Map<string, (value: Response) => void>();
-    vi.stubGlobal("fetch", vi.fn((_url, init) => new Promise<Response>((resolve) => {
-      const prompt = JSON.parse(init.body).messages.at(-1).content.split("\n")[0];
+    vi.stubGlobal("fetch", vi.fn((_url, init) => new Promise<Response>(async (resolve) => {
+      const prompt = (await bodyJson(init.body)).messages.at(-1).content.split("\n")[0];
       replies.set(prompt, resolve);
     })));
     const ctx = setup();
@@ -919,8 +920,8 @@ describe("concurrent chats", () => {
   });
 
   it("changes one run's approval mode and changes defaults only for new runs", async () => {
-    vi.stubGlobal("fetch", vi.fn((_url, init) => {
-      const sent = JSON.parse(init.body);
+    vi.stubGlobal("fetch", vi.fn(async (_url, init) => {
+      const sent = (await bodyJson(init.body));
       return Promise.resolve(sent.messages.some((m: any) => m.role === "tool")
         ? response("Done") : response(null, [call("click", "browser_click", { x: 10, y: 10 })]));
     }));
@@ -983,7 +984,7 @@ describe("concurrent chats", () => {
     ]);
     expect(eventsOf(first).find(event => event.type === "run_configuration")!.data.settings.memory).toBe("original note");
     expect(eventsOf(second).find(event => event.type === "run_configuration")!.data.settings.memory).toBe("new note");
-    const requests = fetchMock.mock.calls.map(([, init]) => JSON.parse(init.body));
+    const requests = await Promise.all(fetchMock.mock.calls.map(([, init]) => bodyJson(init.body)));
     expect(requests.map(request => request.model)).toEqual(["test", "second-model"]);
     expect(requests[0].messages[0].content).toContain("original note");
     expect(requests[1].messages[0].content).toContain("new note");
