@@ -1,8 +1,8 @@
 // Chrome Web Store images and the README's top picture.
 //   node scripts/store-assets.mjs
 // The task pictures come from real Rove runs (docs/images/real/: the panel on a turn of the run, and a
-// screenshot Rove took of the page), with other people's names and addresses and the account details on
-// each page removed. The settings and model pictures come from scripts/readme-screenshots.mjs.
+// screenshot Rove took of the page), with the person's prompts reworded, and other people's names and
+// addresses and the account details on each page removed. The settings and model pictures come from scripts/readme-screenshots.mjs.
 // Writes docs/webstore/: screenshot-1..5.png (1280x800), promo-small.png (440x280), promo-marquee.png
 // (1400x560) and icon-128.png; docs/images/hero.png; and extension-src/icons/128.png, drawn at 96 px with
 // 16 px of clear space on each side, as the store asks.

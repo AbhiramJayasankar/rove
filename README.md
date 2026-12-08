@@ -81,7 +81,7 @@ Rove cannot control Chrome's own pages (`chrome://…`), the Chrome Web Store or
 
 ## Real tasks
 
-These come from the author's own Rove history, on a free model. Other people's names and addresses are removed.
+These are real runs from the author's Rove history, on a free model. The prompts are reworded for this page, and other people's names and addresses are removed; everything Rove did and said is as it happened.
 
 <table>
 <tr>

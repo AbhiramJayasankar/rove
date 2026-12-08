@@ -34,7 +34,7 @@ A store install has a different extension ID. Settings > Connected apps adds `RO
 
 ## Images
 
-Made by `node scripts/store-assets.mjs`. Screenshots 1 to 4 and the README's top picture show real tasks: Rove's panel on a turn of a real run and a screenshot Rove took of the page, with other people's names and addresses and the account details on each page removed. Screenshot 5 uses the demo pictures from `node scripts/readme-screenshots.mjs`.
+Made by `node scripts/store-assets.mjs`. Screenshots 1 to 4 and the README's top picture show real tasks: Rove's panel on a turn of a real run (the person's prompts reworded) and a screenshot Rove took of the page, with other people's names and addresses and the account details on each page removed. Screenshot 5 uses the demo pictures from `node scripts/readme-screenshots.mjs`.
 
 | Field | File | Size |
 |---|---|---|

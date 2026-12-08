@@ -2,6 +2,11 @@
 
 Rove follows [semantic versioning](https://semver.org). The version lives in `package.json`; the build copies it into the extension manifest and the app.
 
+## 2.13.2 - 2026-12-08
+
+### Changed
+- **The prompts in the README and store pictures read as clear requests.** The original chat messages were quick notes with typos; the pictures now show the same requests reworded, with Rove's actions and replies unchanged.
+
 ## 2.13.1 - 2026-12-08
 
 ### Changed
