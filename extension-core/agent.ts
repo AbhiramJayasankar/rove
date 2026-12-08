@@ -59,6 +59,8 @@ type Active = {
   compactOnly?: { instructions?: string };
   /** Compact before the next step (asked for while the task runs). */
   compactRequest?: { instructions?: string };
+  /** The newest picture the model was given in this turn. */
+  lastImage?: { data: string; tabId?: number; eventId: number };
 };
 type ContextPolicy = { inputBudget?: number; tokenRatio?: number; maxInputTokens?: number };
 type Options = {
@@ -1141,6 +1143,7 @@ export class AgentEngine {
               tool_call_id: call.id,
               content: bounded(textualResult),
             });
+            if (picture && settings.vision) active.lastImage = { data: picture, tabId: pictureEvent!.data.tabId, eventId: pictureEvent!.id };
             if (picture && settings.vision)
               observations.push({
                 role: "user",
@@ -1176,14 +1179,28 @@ export class AgentEngine {
                 );
                 signal.throwIfAborted();
                 const capturedImage = imageData(capture);
+                const tabOfShot = capture?.tabId ?? active.selectedTab;
+                // The page did not change (a read, or an action with no visible effect): the same
+                // picture again would cost the model ~1,000+ tokens and the request its bytes, and
+                // the newest picture is never one the image limit leaves out.
+                const same =
+                  capturedImage && active.lastImage?.data === capturedImage && active.lastImage.tabId === tabOfShot
+                    ? active.lastImage.eventId
+                    : undefined;
                 this.event(active, "browser_observation", {
                   source: "automatic",
                   action: "browser_screenshot",
                   args: captureArgs,
                   callId: call.id,
                   result: traceValue(withoutImage(capture)),
+                  ...(same !== undefined ? { sameAs: same } : {}),
                 });
-                if (capturedImage) {
+                if (same !== undefined) {
+                  observations.push({
+                    role: "user",
+                    content: `[Rove screenshot ${same}] Automatic screenshot after ${name} (${call.id}): the page looks exactly as in that screenshot, so it is not sent again. Metadata: ${JSON.stringify(withoutImage(capture))}.`,
+                  });
+                } else if (capturedImage) {
                   const screenshotEvent = this.event(active, "screenshot", {
                     source: "automatic",
                     dataUrl: capturedImage,
@@ -1192,6 +1209,7 @@ export class AgentEngine {
                     url: capture?.url,
                     callId: call.id,
                   });
+                  if (settings.vision) active.lastImage = { data: capturedImage, tabId: screenshotEvent.data.tabId, eventId: screenshotEvent.id };
                   if (settings.vision)
                     observations.push({
                       role: "user",

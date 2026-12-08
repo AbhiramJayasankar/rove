@@ -107,6 +107,33 @@ describe("agent execution loop", () => {
     expect(run.status).toBe("failed");
     expect(eventsOf(run).find((event) => event.type === "error")?.data.message).toContain("without giving an answer");
   });
+  it("does not send an automatic screenshot again when the page has not changed", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(response(null, [call("one", "browser_click", { x: 1, y: 1 })]))
+      .mockResolvedValueOnce(response(null, [call("two", "browser_snapshot", {})]))
+      .mockResolvedValueOnce(response(null, [call("three", "browser_click", { x: 2, y: 2 })]))
+      .mockResolvedValueOnce(response("Done."));
+    vi.stubGlobal("fetch", fetchMock);
+    const ctx = setup();
+    const pictures = ["data:image/jpeg;base64,AAAA", "data:image/jpeg;base64,AAAA", "data:image/jpeg;base64,BBBB"];
+    ctx.execute.mockImplementation(async (name: string) =>
+      name === "browser_screenshot" ? { tabId: 7, url: "https://example.test", dataUrl: pictures.shift() } : { text: "Example page" },
+    );
+    const run = ctx.engine.start("Look around.", 7);
+    await until(() => !ctx.engine.activeRunId);
+    expect(run.status).toBe("completed");
+    const shots = eventsOf(run).filter((event) => event.type === "screenshot");
+    expect(shots).toHaveLength(2);
+    const repeat = eventsOf(run).find((event) => event.type === "browser_observation" && event.data.sameAs !== undefined);
+    expect(repeat?.data).toMatchObject({ callId: "two", sameAs: shots[0].id });
+    const bodies = fetchMock.mock.calls.map((c) => JSON.parse(c[1].body));
+    const imagesIn = (body: any) => body.messages.flatMap((m: any) => (Array.isArray(m.content) ? m.content : [])).filter((p: any) => p.type === "image_url").length;
+    expect(imagesIn(bodies[2])).toBe(1);
+    expect(bodies[2].messages.at(-1).content).toContain(`[Rove screenshot ${shots[0].id}]`);
+    expect(bodies[2].messages.at(-1).content).toContain("looks exactly as in that screenshot");
+    expect(imagesIn(bodies[3])).toBe(2);
+  });
   it("adds the user's standing instructions to every request", async () => {
     const fetchMock = vi.fn().mockResolvedValue(response("Done."));
     vi.stubGlobal("fetch", fetchMock);
@@ -327,9 +354,11 @@ describe("agent execution loop", () => {
     vi.stubGlobal("fetch", fetchMock);
     const learn = vi.fn(),
       ctx = setup({ vision: true }, "", { learnContextBudget: learn });
+    // Two different pictures: an unchanged page is not sent twice.
+    let shot = 0;
     ctx.execute.mockImplementation(async (name) =>
       name === "browser_screenshot"
-        ? { tabId: 7, dataUrl: "data:image/png;base64," + "A".repeat(100000) }
+        ? { tabId: 7, dataUrl: "data:image/png;base64," + "AB"[shot++ % 2].repeat(100000) }
         : { text: "Page data", elements: [{ ref: "button", name: "Button" }] },
     );
     const run = ctx.engine.start("Inspect two pages.", 7);

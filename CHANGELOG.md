@@ -2,6 +2,12 @@
 
 Rove follows [semantic versioning](https://semver.org). The version lives in `package.json`; the build copies it into the extension manifest and the app.
 
+## 2.12.1 - 2026-12-08
+
+### Changed
+- **Screenshots are no bigger than the AI providers use.** Anthropic scales any image above 1.15 megapixels down before its model sees it, and OpenAI and Gemini scale large images down too, so Rove now sends screenshots at that size at most. On a display at 150% scaling, where a screenshot had 2.25 times the pixels, each model request now uploads 2.75 MB instead of 5.0 MB, and a 150-step benchmark task takes 326-334 ms per step instead of 374-377 ms (model time not counted). Displays at 100% send the same size as before.
+- **An unchanged page is not sent twice.** When the screenshot Rove takes after an action (such as reading the page) shows exactly what the previous one showed, the model is told so instead of getting the same picture again, and it is not stored again. In the benchmark this halves the screenshots kept (50 instead of 100) and the storage a long task takes (27 MB instead of 92 MB at 150%, 32 MB instead of 60 MB at 100%).
+
 ## 2.12.0 - 2026-12-07
 
 ### Added

@@ -99,3 +99,20 @@ Chrome stops the worker after 30 s idle and starts it for the next event. Measur
 The side panel's script and styles are unchanged in size; the page is ready in about 130 ms in 2.10.1 and 2.11.2 alike. The fonts are WOFF2 made with `scripts/compress-fonts.py`, with Commissioner's unused slant, flair and volume axes pinned at their defaults; screenshots of the home page, Settings and every weight upright and italic in both fonts were pixel-identical before and after.
 
 In Playwright's Chromium, an unpacked extension loaded again with a newer build in the same profile keeps running its old worker script until it is reloaded; the upgrade check drops the worker registration to stand in for the Reload button.
+
+### Screenshots (2.12.1)
+
+`tests/perf/long-run.perf.ts` now takes `DPR=1.5` (Chromium's `--force-device-scale-factor`, as on a laptop at 150% display scaling) and serves a page whose heading changes on every click, so only page reads leave the picture unchanged (`STATIC=1` serves the earlier page, on which every screenshot was identical). Runs below were taken back to back against 2.12.0 (`EXT=` an unpacked copy from git), 150 steps, CI runners idle.
+
+| 150 steps | 2.12.0 at 150% | 2.12.1 at 150% | 2.12.0 at 100% | 2.12.1 at 100% |
+| --- | --- | --- | --- | --- |
+| Time per step (model not counted) | 374-377 ms | 326-334 ms | 291-293 ms | 288-289 ms |
+| Uploaded per model request | 5.0 MB | 2.75 MB | 3.35 MB | 3.22 MB |
+| Screenshots stored | 100, 87 MB | 50, 23 MB | 100, 56 MB | 50, 28 MB |
+| Storage | 91.5 MB | 27.1 MB | 60.1 MB | 31.8 MB |
+| Background script heap, peak | 7.5-7.6 MB | 7.7-9.1 MB | 5.8-6.4 MB | 6.5-6.6 MB |
+
+- Screenshots are capped at 1.15 megapixels and 1,568 px a side, the size above which Anthropic scales an image down before its model sees it. A tab in front is rendered at that size by Chrome (`clip.scale`); a hidden tab, captured without a clip, is scaled in the worker (decode and resize about 50 ms, encode about 35 ms at 1278x899; canvas quality 0.75 gives about the same bytes as Chrome's own 75). Base64 to bytes with a per-character callback took about 100 ms per picture; `Uint8Array.fromBase64` takes about 1 ms. The last scaled picture is kept, so an unchanged page is not scaled twice; that is the extra ~1 MB of heap.
+- An automatic screenshot identical to the newest picture of the same tab is not sent or stored again; the model gets a line naming the earlier one. The newest picture is never one the image limit leaves out.
+- `tests/perf/screenshot.perf.ts` times single screenshots. Back-to-back captures of a hidden tab whose page keeps changing take about 1 s each in every version: Chrome gives such a tab about one new frame a second (raw CDP: ~850 ms with 300 ms between captures, ~100 ms with 1 s between). A real model's time between steps is usually longer, so this was left alone.
+

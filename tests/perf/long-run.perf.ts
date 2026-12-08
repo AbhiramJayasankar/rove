@@ -24,7 +24,10 @@ function pageHtml(n: number) {
   const rows = Array.from({ length: 160 }, (_, i) =>
     `<li><a href="#r${i}">Result ${n}-${i}: ${"lorem ipsum dolor sit amet ".repeat(3)}</a> <button>Save ${i}</button></li>`).join("");
   const prose = `<p>${"The quick brown fox jumps over the lazy dog while the market reacts to news. ".repeat(220)}</p>`;
-  return `<!doctype html><title>Page ${n}</title><body style="font:14px sans-serif;background:linear-gradient(#fff,#cde)"><h1>Page ${n}</h1>${prose}<ul>${rows}</ul></body>`;
+  // Each click changes the heading, as a real page reacts to clicks, so only page reads leave the
+  // picture unchanged. STATIC=1 serves the page that ignores clicks, as measured up to 2.12.0.
+  const reacts = process.env.STATIC ? "" : `<script>let clicks=0;addEventListener("click",()=>{document.querySelector("h1").textContent="Page ${n}, clicked "+(++clicks)+" times"})</script>`;
+  return `<!doctype html><title>Page ${n}</title><body style="font:14px sans-serif;background:linear-gradient(#fff,#cde)"><h1>Page ${n}</h1>${prose}<ul>${rows}</ul>${reacts}</body>`;
 }
 
 let requestCount = 0;
@@ -122,8 +125,9 @@ test.beforeAll(async () => {
   fs.cpSync(path.resolve(process.env.EXT || "extension"), extension, { recursive: true });
   fs.writeFileSync(path.join(extension, "probe.html"), "<!doctype html><title>probe</title>");
   context = await chromium.launchPersistentContext("", {
+    // DPR=1.5 measures a laptop at 150% display scaling, where screenshots have 2.25x the pixels.
     channel: "chromium", headless: true, viewport: { width: 1280, height: 900 },
-    args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`, `--remote-debugging-port=${PORT}`],
+    args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`, `--remote-debugging-port=${PORT}`, ...(process.env.DPR ? [`--force-device-scale-factor=${process.env.DPR}`] : [])],
   });
   log("browser up");
   const worker = context.serviceWorkers()[0] || await context.waitForEvent("serviceworker");
@@ -200,12 +204,15 @@ test(`long task of ${STEPS} steps`, async () => {
     const byType: Record<string, number> = {};
     for (const event of await all("events")) byType[event.type] = (byType[event.type] || 0) + JSON.stringify(event).length;
     const images = await all("images");
+    const first = images.find((row) => row.blob);
+    const bitmap = first ? await createImageBitmap(first.blob) : null;
     const mb = (n: number) => Math.round((n / 1048576) * 100) / 100;
     db.close();
     return {
       eventsMB: Object.fromEntries(Object.entries(byType).sort((a, b) => b[1] - a[1]).map(([k, v]) => [k, mb(v)])),
       imagesMB: mb(images.reduce((sum, row) => sum + (row.blob?.size || 0), 0)),
       imageCount: images.length,
+      imageSize: bitmap ? `${bitmap.width}x${bitmap.height}` : null,
     };
   }).catch((error) => ({ error: String(error) }));
   // Reopen: a fresh app page, then the finished task fetched as the app fetches it.
@@ -237,13 +244,13 @@ test(`long task of ${STEPS} steps`, async () => {
     const pairs: Record<string, number> = {};
     const events = value?.events ?? [];
     for (let i = 1; i < events.length; i++) {
-      if (events[i].type === "model_delta" || events[i - 1].type === "model_delta") continue;
       const named = (e: any) => (e.type === "tool_result" || e.type === "tool_call" ? `${e.type}(${e.data.name})` : e.type);
       const key = `${named(events[i - 1])} -> ${named(events[i])}`;
       pairs[key] = (pairs[key] || 0) + (Date.parse(events[i].time) - Date.parse(events[i - 1].time));
     }
-    const top = Object.entries(pairs).sort((a, b) => b[1] - a[1]).slice(0, 14).map(([k, v]) => [k, Math.round(v)]);
-    return { ms: performance.now() - t, size: text.length, events: events.length, phases: Object.fromEntries(top) };
+    const top = Object.entries(pairs).sort((a, b) => b[1] - a[1]).slice(0, 18).map(([k, v]) => [k, Math.round(v)]);
+    const compactions = events.filter((e: any) => e.type === "context_compacted").map((e: any) => ({ step: e.data.step, trigger: e.data.trigger, before: e.data.tokensBefore, after: e.data.tokensAfter }));
+    return { ms: performance.now() - t, size: text.length, events: events.length, phases: Object.fromEntries(top), compactions };
   }, `/api/runs/${runId}${process.env.RUN_QUERY ?? ""}`);
   const result = {
     panelCrashes: crashes, stalled,
@@ -258,7 +265,7 @@ test(`long task of ${STEPS} steps`, async () => {
     storageMB: Math.round((storage / 1048576) * 10) / 10,
     breakdown,
     modelRequestMB: Math.round((requestBytes / 1048576) * 10) / 10,
-    getRunMs: Math.round(record.ms), getRunMB: Math.round((record.size / 1048576) * 100) / 100, events: record.events, phasesMs: record.phases,
+    getRunMs: Math.round(record.ms), getRunMB: Math.round((record.size / 1048576) * 100) / 100, events: record.events, phasesMs: record.phases, compactions: record.compactions,
     reopenMs, fetchAfterReopenMs: Date.now() - fetchStart,
     samples,
   };

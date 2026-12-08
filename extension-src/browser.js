@@ -165,10 +165,60 @@ function forgetChild(state, sessionId) {
     if (value.sessionId === sessionId) state.contexts.delete(key);
   state.epoch++;
 }
+// The largest screenshot worth sending. Anthropic shrinks anything with more than 1.15 megapixels
+// or a side over 1,568 px before its model sees it, and OpenAI and Gemini scale large images down
+// too; local models spend tokens in proportion to pixels. On a 150% display a viewport is 2.25 times
+// the pixels, so capping here halves what every model request uploads and loses nothing a cloud
+// model would have seen.
+const MAX_IMAGE_PIXELS = 1150000, MAX_IMAGE_EDGE = 1568;
+const imageScale = (width, height) =>
+  Math.min(1, Math.sqrt(MAX_IMAGE_PIXELS / (width * height)), MAX_IMAGE_EDGE / Math.max(width, height));
+/** Base64 to bytes; Chrome's native decoder where it has one (a per-character map took ~100 ms). */
+function base64Bytes(base64) {
+  if (Uint8Array.fromBase64) return Uint8Array.fromBase64(base64);
+  const binary = atob(base64), bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+// The last picture scaled down: an unchanged page gives the same capture, and is not scaled again.
+let lastScaled;
+/** A JPEG scaled down to the cap, or the same one when it fits. */
+async function capJpeg(base64) {
+  if (lastScaled?.input === base64) return lastScaled.output;
+  const output = await scaleJpeg(base64);
+  lastScaled = output.data === base64 ? undefined : { input: base64, output };
+  return output;
+}
+async function scaleJpeg(base64) {
+  const size = jpegDimensions(base64);
+  const scale = imageScale(size.width, size.height);
+  // A pixel or two over (rounding in Chrome's own scaling) is not worth another encode.
+  if (scale > 0.98) return { data: base64, size };
+  const width = Math.max(1, Math.floor(size.width * scale)), height = Math.max(1, Math.floor(size.height * scale));
+  try {
+    const bitmap = await createImageBitmap(new Blob([base64Bytes(base64)], { type: "image/jpeg" }), { resizeWidth: width, resizeHeight: height, resizeQuality: "high" });
+    const canvas = new OffscreenCanvas(width, height);
+    canvas.getContext("2d").drawImage(bitmap, 0, 0);
+    bitmap.close();
+    // Canvas quality 0.75 gives about the same file size as Chrome's own capture at 75 (measured).
+    const out = new Uint8Array(await (await canvas.convertToBlob({ type: "image/jpeg", quality: 0.75 })).arrayBuffer());
+    if (out.toBase64) return { data: out.toBase64(), size: { width, height } };
+    let binary = "";
+    for (let i = 0; i < out.length; i += 0x8000) binary += String.fromCharCode.apply(null, out.subarray(i, i + 0x8000));
+    return { data: btoa(binary), size: { width, height } };
+  } catch {
+    // Better a large picture than none.
+    return { data: base64, size };
+  }
+}
 // JPEG SOF records contain the actual encoded dimensions. Page DPR can differ
 // from this debugger session's screenshot scale under browser emulation.
 function jpegDimensions(base64) {
-  const bytes = atob(base64);
+  // The size record sits in the first few KB; decoding the whole picture to find it took ~5 ms.
+  try { return jpegHeaderDimensions(atob(base64.slice(0, 87380))); } catch {}
+  return jpegHeaderDimensions(atob(base64));
+}
+function jpegHeaderDimensions(bytes) {
   const byte = index => bytes.charCodeAt(index);
   if(byte(0)!==0xff || byte(1)!==0xd8)throw new Error('Chrome returned an invalid JPEG screenshot.');
   let offset=2;
@@ -944,18 +994,25 @@ export async function perform(action, args = {}, claimTab = (_tabId, _info) => {
       // is the same viewport at the same device scale. A tab in front keeps the clip, which follows
       // any viewport emulation exactly.
       const hidden = !tab.active;
-      const image = await capture(tabId, {
+      // With a clip, Chrome renders straight at the capped size. A hidden tab, captured without one,
+      // is scaled down after (capJpeg), as is anything Chrome returns larger than expected.
+      const dpr = viewport.devicePixelRatio || 1;
+      const fit = imageScale(viewport.width * dpr, viewport.height * dpr);
+      // Just over the cap (1280x900 is 1.152 megapixels) stays as it is, as in capJpeg.
+      const scale = fit > 0.98 ? 1 : fit;
+      const captured = await capture(tabId, {
         format: "jpeg",
         quality: 75,
         captureBeyondViewport: false,
-        ...(background && hidden ? {} : {clip: {x:viewport.scrollX,y:viewport.scrollY,width:viewport.width,height:viewport.height,scale:1}}),
+        ...(background && hidden ? {} : {clip: {x:viewport.scrollX,y:viewport.scrollY,width:viewport.width,height:viewport.height,scale}}),
       }, background, hidden);
+      const image = await capJpeg(captured.data);
       return {
         tabId,
         url: tab.url,
         title: tab.title,
         viewport,
-        imageSize: jpegDimensions(image.data),
+        imageSize: image.size,
         captureBounds: {x:0,y:0,width:viewport.width,height:viewport.height,pageX:viewport.scrollX,pageY:viewport.scrollY,coordinateSpace:'CSS pixels'},
         dataUrl: "data:image/jpeg;base64," + image.data,
       };
