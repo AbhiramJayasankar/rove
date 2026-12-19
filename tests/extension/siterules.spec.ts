@@ -63,9 +63,13 @@ test("a redirect onto a blocked site does not reveal that page to the model", as
   await expect.poll(async () => (await rpc(`/api/runs/${run.id}`)).status, { timeout: 30000 }).toBe("completed");
   // The redirect really happened: the tab is on the blocked page.
   expect(context.pages().some((page) => page.url() === `http://localhost:${port}/secret`)).toBe(true);
-  expect(bodies).toHaveLength(2);
-  expect(bodies[1]).not.toContain(SECRET);
-  expect(bodies[1]).not.toContain("data:image");
+  // The step after the navigation, then the answer check: neither may carry the blocked page.
+  expect(bodies).toHaveLength(3);
+  expect(bodies[2]).toContain("You check the work of a browser agent");
+  for (const body of bodies.slice(1)) {
+    expect(body).not.toContain(SECRET);
+    expect(body).not.toContain("data:image");
+  }
   const saved = await rpc(`/api/runs/${run.id}`);
   expect(JSON.stringify(saved)).not.toContain(SECRET);
   const result = saved.events.find((event: any) => event.type === "tool_result");
