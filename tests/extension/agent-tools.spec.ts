@@ -95,11 +95,18 @@ test('a click on a covered element names the overlay instead of clicking it, and
   const disabled = await tryAction('browser_click', { ref: refOf(snapshot, 'Disabled action') });
   expect(disabled.ok).toBe(false);
   expect(disabled.error).toMatch(/disabled/i);
-  await action('browser_click', { ref: refOf(snapshot, 'Accept cookies') });
+  const accepted = await action('browser_click', { ref: refOf(snapshot, 'Accept cookies') });
   await expect(target.locator('#cookie-banner')).toHaveCount(0);
+  expect(accepted.pageChange.removedText.join(' ')).toContain('We use cookies');
   snapshot = await action('browser_snapshot');
-  await action('browser_click', { ref: refOf(snapshot, 'Covered target') });
+  const clicked = await action('browser_click', { ref: refOf(snapshot, 'Covered target') });
   await expect(target.locator('#target')).toHaveText('Target clicked');
+  expect(clicked.pageChange.addedText.join(' ')).toContain('Target clicked');
+  expect(clicked.pageChange.removedText.join(' ')).toContain('Covered target');
+  // A click that changes nothing says so, instead of looking like success.
+  snapshot = await action('browser_snapshot');
+  const again = await action('browser_click', { ref: refOf(snapshot, 'Target clicked') });
+  expect(again.pageChange.note).toMatch(/No change/);
 });
 
 test('a partly covered element is clicked on its visible part', async () => {

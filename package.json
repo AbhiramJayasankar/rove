@@ -34,7 +34,8 @@
     "package:store": "tsc --noEmit && node scripts/build-extension.mjs --store && node scripts/package-extension.mjs --store && node scripts/build-extension.mjs",
     "test": "vitest run",
     "test:e2e": "playwright test",
-    "check": "npm run build && npm test"
+    "check": "npm run build && npm test",
+    "bench": "playwright test -c playwright.bench.config.ts"
   },
   "dependencies": {
     "@cfworker/json-schema": "^4.1.1",

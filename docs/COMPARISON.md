@@ -30,6 +30,7 @@ Rove is in the first group and also acts as an MCP server: Claude Code and other
 | Approvals | Ask-first mode with real arguments, per-site Allow/Ask/Block, consequential WebMCP tools always ask | Ask/Auto, payments and passwords always handed over | No | No | No | No | No |
 | Secrets kept out of the model | No (keys stay out of history and exports) | No | `sensitive_data` placeholders | No | Bitwarden, TOTP | `--secrets` redaction | No |
 | Done check / validator | **Answer check request, one retry (2.14)** | Reports expected state | Judge on by default | No | Planner → actor → validator | n/a | n/a |
+| Page change after an action | **Text added or removed, navigation, dialog (2.14)** | Expected-state report | Unverified | Re-observes | n/a | Snapshot after action | No |
 | Action caching / replay | **Guide from the last successful scheduled run (2.14); no deterministic replay** | No | No | Yes, automatic with self-heal | Scripts | Codegen | No |
 | Models | Any OpenAI-compatible endpoint, Gemini, local llama.cpp / Ollama / LM Studio, per-model image and reasoning settings | OpenAI-compatible, Ollama | Many, plus own models | Any | Many through liteLLM | Calling agent's | Calling agent's |
 | Runs in your own signed-in Chrome | Yes | Yes | Optional | Optional | No | `--extension` mode | Yes |
@@ -54,20 +55,20 @@ Others worth knowing about: **Magnitude** (pure vision with a grounded model, 94
 2. **Planning.** In Skyvern's ablation, adding a planner took it from about 45% to 68.7% on WebVoyager. Rove 2.14 adds a model-kept checklist that stays in view, but there is no separate planner model or forced re-plan after failures.
 3. **Replaying actions.** Stagehand caches resolved actions and replays them without the model. Rove 2.14 gives a scheduled run the route of its last success as guidance, which saves exploring, but every step still costs a model call.
 4. **Secrets.** Rove has no placeholder that gets typed into the page but is never shown to the model.
-5. **Page reading.** The snapshot is built from the DOM, not a full accessibility tree. Rove sends a whole new snapshot after each change rather than the difference, and it has no numbered marks on screenshots.
-6. **Proof.** There is no published score. A 50–100 task Online-Mind2Web subset run with a fixed model would back up or correct any "best" claim.
+5. **Page reading.** The snapshot is built from the DOM, not a full accessibility tree, and screenshots have no numbered marks. Since 2.14, actions report what changed in the page text (`pageChange`), but there is no structural diff of the element list.
+6. **Proof.** 2.14 adds a ten-task local benchmark (`docs/BENCHMARK.md`) whose harness checks itself on every push, but there is no real-model score yet, and nothing comparable with WebVoyager or Online-Mind2Web.
 
 ## Roadmap
 
 These are ordered by how much each should raise the task success rate per unit of work.
 
 1. ~~Check before finishing~~ and ~~working plan~~: done in 2.14. Next is to measure them, and to let the check take a fresh snapshot of its own.
-2. **Deterministic replay for schedules.** Build on the 2.14 guide by re-resolving each recorded step by role, label and URL and running it without the model, falling back to the model when anything differs.
-3. **Snapshot diffs.** After an action, return only the elements and text that were added or removed since the last snapshot of that frame, and send a full snapshot only on request or after navigation. This saves tokens and makes the effect of an action visible.
+2. **Deterministic replay for schedules, carefully.** The 2.14 guide gives a scheduled run the route that worked last time, but the model still decides every step. Replaying clicks without the model would save requests, but a scheduled run is unattended and works in the user's signed-in Chrome, so a replayed click that lands on a changed page (a new "Buy now" where "Search" used to be) has no judgment behind it. If built, it should replay only read-only and navigation steps, check each re-resolved element's role, label and URL, and hand any write step back to the model.
+3. **Element diffs.** 2.14 reports text changes after an action. The next step is to report the interactive elements that were added or removed too, with fresh refs, so the model can act on a menu that just opened without a new snapshot.
 4. **Secret placeholders.** Add values in Settings that the model sees as `{{secret:name}}`. `browser_type` and `browser_fill_form` would fill them in inside the worker, and they would be scrubbed from results.
 5. **Find by description.** `browser_find("the checkout button")` would rank snapshot elements by text, then by a small model call when text matching is unclear.
 6. **Set-of-marks screenshots** for vision models: numbered boxes that match the snapshot refs.
-7. **Benchmark.** Script an Online-Mind2Web subset with the deterministic fixture harness that already exists, and publish the numbers with the model and date.
+7. **Benchmark scores.** Run `npm run bench` with two or three models and record the scores in `docs/BENCHMARK.md`, then add a public Online-Mind2Web subset.
 
 ## Sources
 

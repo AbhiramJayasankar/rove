@@ -1079,7 +1079,8 @@ export async function perform(action, args = {}, claimTab = (_tabId, _info) => {
         dataUrl: "data:image/jpeg;base64," + image.data,
       };
     }
-    case "browser_click": {
+    case "browser_click":
+      return withPageChange(tabId, args.frameId, async () => {
       const point = await pointFromArgs(tabId, args, "ref", "x", "y", args.frameId, true);
       const button = args.button || "left";
       if (!["left", "right", "middle"].includes(button))
@@ -1110,17 +1111,18 @@ export async function perform(action, args = {}, claimTab = (_tabId, _info) => {
       );
       await settle();
       return { clicked: true, tabId };
-    }
-    case "browser_hover": {
-      const point = await pointFromArgs(tabId, args);
-      await cdp(tabId, "Input.dispatchMouseEvent", {
-        type: "mouseMoved",
-        x: point.x,
-        y: point.y,
       });
-      await settle();
-      return { hovered: true, tabId };
-    }
+    case "browser_hover":
+      return withPageChange(tabId, args.frameId, async () => {
+        const point = await pointFromArgs(tabId, args);
+        await cdp(tabId, "Input.dispatchMouseEvent", {
+          type: "mouseMoved",
+          x: point.x,
+          y: point.y,
+        });
+        await settle();
+        return { hovered: true, tabId };
+      });
     case "browser_drag": {
       const from = await pointFromArgs(
         tabId,
@@ -1203,9 +1205,11 @@ export async function perform(action, args = {}, claimTab = (_tabId, _info) => {
       return { typed: true, characters: args.text.length, tabId };
     }
     case "browser_press_key":
-      await pressKey(tabId, args.key);
-      await settle();
-      return { pressed: args.key, tabId };
+      return withPageChange(tabId, undefined, async () => {
+        await pressKey(tabId, args.key);
+        await settle();
+        return { pressed: args.key, tabId };
+      });
     case "browser_scroll": {
       const point = {
         x: args.x ?? 200,
@@ -1246,9 +1250,11 @@ export async function perform(action, args = {}, claimTab = (_tabId, _info) => {
     case "browser_webmcp_call": {
       if (typeof args.name !== "string" || !args.name)
         throw new Error("name must be the name of a tool from browser_webmcp_tools.");
-      const result = await webMcp(tabId, args.frameId, "call", args.name, args.input ?? {});
-      await settle();
-      return { tabId, ...result };
+      return withPageChange(tabId, args.frameId, async () => {
+        const result = await webMcp(tabId, args.frameId, "call", args.name, args.input ?? {});
+        await settle();
+        return { tabId, ...result };
+      });
     }
     case "browser_close_tab":
       await detachSession(tabId);
@@ -1564,6 +1570,54 @@ async function webMcp(tabId, frameId, mode, name, input) {
     throw new Error("input must be an object of the tool's parameters.");
   const frame = await frameContext(tabId, frameId, true);
   return evaluate(tabId, frame, `(${webMcpInPage.toString()})(${JSON.stringify(mode)},${JSON.stringify(name ?? null)},${JSON.stringify(input ?? {})})`);
+}
+// What an action changed on the page, so the model sees its effect without a new snapshot: URL,
+// title, text lines that appeared or went away, and an open dialog. It reads the page's text only
+// (an isolated-world read that does not touch snapshot refs). Changes inside frames, canvases or
+// styling are not seen, and the note says so rather than claim nothing happened.
+const DIGEST = `(()=>{const text=(document.body||document.documentElement)?.innerText||'';const lines=[...new Set(text.split('\\n').map(s=>s.replace(/\\s+/g,' ').trim()).filter(s=>s.length>1&&s.length<400))].slice(0,2000);const d=[...document.querySelectorAll('dialog[open],[role=dialog],[role=alertdialog]')].find(el=>{const r=el.getBoundingClientRect();return r.width>0&&r.height>0&&getComputedStyle(el).visibility!=='hidden';});return {url:location.href,title:document.title,lines,dialog:d?(d.getAttribute('aria-label')||d.innerText||'').replace(/\\s+/g,' ').trim().slice(0,160):null};})()`;
+async function digest(tabId, frameId) {
+  try {
+    return await evaluate(tabId, await frameContext(tabId, frameId), DIGEST);
+  } catch {
+    return null;
+  }
+}
+const clipLines = (lines, maxLines, maxChars) => {
+  const out = [];
+  let used = 0;
+  for (const line of lines) {
+    if (out.length >= maxLines || used + line.length > maxChars) break;
+    out.push(line);
+    used += line.length;
+  }
+  return { lines: out, more: lines.length - out.length };
+};
+export function describePageChange(before, after) {
+  if (!before || !after) return after ? { url: after.url, note: "Rove could not compare the page before and after this action." } : { note: "The page could not be read after this action (it may still be loading). Take a snapshot to see it." };
+  const change = {};
+  if (before.url !== after.url) change.navigatedTo = after.url;
+  if (before.title !== after.title) change.title = after.title;
+  const old = new Set(before.lines), now = new Set(after.lines);
+  const added = clipLines(after.lines.filter((line) => !old.has(line)), 15, 900);
+  const removed = clipLines(before.lines.filter((line) => !now.has(line)), 8, 400);
+  if (added.lines.length) change.addedText = added.lines.concat(added.more ? [`…and ${added.more} more lines`] : []);
+  if (removed.lines.length) change.removedText = removed.lines.concat(removed.more ? [`…and ${removed.more} more lines`] : []);
+  if (after.dialog && after.dialog !== before.dialog) change.dialog = after.dialog;
+  if (!Object.keys(change).length)
+    change.note = "No change to the page's URL, title or text. The action may have had no effect, the page may still be working, or the change is inside a frame or not textual. Check before repeating it.";
+  return change;
+}
+async function withPageChange(tabId, frameId, act) {
+  const before = await digest(tabId, frameId);
+  const result = await act();
+  let after = await digest(tabId, frameId);
+  if (!after || (before && after.url !== before.url)) {
+    // A navigation: let the new page load before reading it.
+    await waitForLoad(tabId);
+    after = await digest(tabId);
+  }
+  return { ...result, pageChange: describePageChange(before, after) };
 }
 function settle() {
   return new Promise((resolve) => setTimeout(resolve, 200));
