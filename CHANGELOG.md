@@ -4,6 +4,9 @@ Rove follows [semantic versioning](https://semver.org). The version lives in `pa
 
 ## 2.14.0 - 2026-12-19
 
+### Fixed
+- **A confirm or alert in a background tab no longer silently cancels the action.** Chrome closes a dialog in a background tab almost at once, so answering it failed with "No dialog is showing" and the click quietly did nothing. Rove now notices a dialog Chrome closed by itself. `browser_dialog` then tells the model what happened and answers the next dialog of the same kind on that tab, for two minutes, the way the model chose, so repeating the action goes through. The new benchmark found this.
+
 ### Added
 - **Clicks check their target.** A click on a snapshot ref refuses a disabled element and hit-tests the point it is about to click. When a cookie banner, dialog or sticky bar covers the element, Rove tries other points on its visible part, and if none reaches it the click fails with the element in the way (`Element is covered by <div#cookie-banner> ("We use cookies…")`) instead of clicking that. Partly covered elements are clicked on the part that shows.
 - **`browser_wait_for`** waits up to 20 seconds for text to appear, for text such as "Loading" to disappear, or for the URL to contain a string, and says what was missing when it times out. It replaces guessed `browser_wait` delays after a search, a submit or a navigation.

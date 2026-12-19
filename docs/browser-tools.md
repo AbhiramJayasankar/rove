@@ -126,6 +126,7 @@ Return JSON-serializable data. Page exceptions become tool errors. These scripts
 - Uploads require an actual file-input reference and accessible local files. A hidden upload input may need a custom script or advanced DOM/CDP inspection. This does not operate the OS file picker.
 - Stop prevents the agent from scheduling further actions. An action already dispatched to Chrome may finish; actions are not rolled back. After a protocol timeout or debugger detachment, inspect browser state before retrying.
 - A navigation waits up to roughly 12 seconds for load completion; highly dynamic pages may need another snapshot or a bounded wait. A failed frame/context/ref should be rediscovered, not guessed.
+- In a background tab, Chrome closes a JavaScript dialog by itself almost at once (as a cancel). Rove records that, and a `browser_dialog` call that arrives after it returns `{armed: true, note}` instead of failing: the next dialog of the same type on that tab within two minutes is answered at once with the given `accept`/`promptText`, so the model repeats the action that opened it.
 - If an action opens a JavaScript dialog, Rove reports an actionable tool error and leaves the dialog visible. Use `browser_dialog` next; the pending native input or script may complete after it is handled. This prevents the serial command queue from deadlocking on a modal.
 
 ## Focused snapshots and coordinates
