@@ -165,7 +165,7 @@ test.afterAll(async () => {
   await new Promise<void>((resolve) => server?.close(() => resolve()));
 });
 
-type Outcome = { id: string; tests: string; passed: boolean; status: string; steps: number; requests: number; seconds: number; tokens?: number; answer: string };
+type Outcome = { id: string; tests: string; passed: boolean; status: string; steps: number; requests: number; seconds: number; tokens?: number; answer: string; trace?: string[] };
 async function runTask(task: BenchTask): Promise<Outcome> {
   const started = Date.now();
   const run = await rpc("/api/runs", "POST", { prompt: task.prompt(origin), tabId: null });
@@ -199,6 +199,8 @@ async function runTask(task: BenchTask): Promise<Outcome> {
     seconds: Math.round((Date.now() - started) / 100) / 10,
     ...(tokens ? { tokens } : {}),
     answer: answer.slice(0, 300),
+    // For a failed task: each tool call's outcome, to see where it went wrong.
+    ...(passed ? {} : { trace: events.filter((event) => event.type === "tool_result").map((event) => `${event.data.name}: ${event.data.error ?? JSON.stringify(event.data.result).slice(0, 200)}`).concat([`site recorded: ${JSON.stringify(record(task.id))}`]) }),
   };
 }
 
@@ -218,6 +220,7 @@ test(`Rove benchmark (${real ? process.env.ROVE_BENCH_MODEL : "oracle route"})`,
   console.log(`\nRove benchmark: ${summary.score} passed (${summary.model})`);
   for (const outcome of outcomes)
     console.log(`${outcome.passed ? "PASS" : "FAIL"}  ${outcome.id.padEnd(20)} ${String(outcome.steps).padStart(3)} steps ${String(outcome.seconds).padStart(6)} s  ${outcome.passed ? "" : `(${outcome.status}) ${outcome.answer.slice(0, 80)}`}`);
+  for (const outcome of outcomes) for (const line of outcome.trace ?? []) console.log(`      ${outcome.id}: ${line}`);
   mkdirSync("test-results/bench", { recursive: true });
   writeFileSync(`test-results/bench/${String(summary.model).replace(/[^\w.-]+/g, "_")}-${summary.date.slice(0, 10)}.json`, JSON.stringify(summary, null, 2));
   if (!real) expect(outcomes.filter((outcome) => !outcome.passed).map((outcome) => outcome.id)).toEqual([]);
