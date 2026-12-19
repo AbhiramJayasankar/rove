@@ -183,10 +183,16 @@ async function runTask(task: BenchTask): Promise<Outcome> {
   const tokens = events
     .filter((event) => event.type === "model_response")
     .reduce((sum, event) => sum + (Number(event.data.usage?.prompt_tokens) || 0) + (Number(event.data.usage?.completion_tokens) || 0), 0);
+  // A form the last action submitted (after a dialog, say) may reach the site a moment after the
+  // run ends, so the check gets up to 3 seconds to see it.
+  let passed = false;
+  if (saved.status === "completed")
+    for (const end = Date.now() + 3000; !(passed = task.check(record(task.id), answer)) && Date.now() < end; )
+      await new Promise((resolve) => setTimeout(resolve, 200));
   return {
     id: task.id,
     tests: task.tests,
-    passed: saved.status === "completed" && task.check(record(task.id), answer),
+    passed,
     status: saved.status,
     steps: events.filter((event) => event.type === "tool_call").length,
     requests: events.filter((event) => event.type === "model_response").length,
