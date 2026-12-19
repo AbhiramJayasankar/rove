@@ -159,6 +159,49 @@ export const BUILTIN_TOOLS: ToolDefinition[] = [
     ["milliseconds"],
   ),
   tool(
+    "browser_wait_for",
+    "Wait until text appears on the page, text disappears (a spinner or \"Loading\"), or the URL contains a string. Faster and surer than a fixed browser_wait after submitting, searching or navigating. Text matching ignores case and spacing.",
+    {
+      ...target,
+      text: { type: "string", minLength: 1, maxLength: 300 },
+      textGone: { type: "string", minLength: 1, maxLength: 300 },
+      url: { type: "string", minLength: 1, maxLength: 500 },
+      timeout: { type: "integer", minimum: 0, maximum: 20000 },
+    },
+  ),
+  tool(
+    "browser_fill_form",
+    "Fill several form fields in one step, each by its ref from the latest snapshot. Text fields are replaced with value; a select takes an option value or its visible label; a checkbox, radio or switch takes true or false. Each field reports its own result. Does not submit: click the submit button afterwards.",
+    {
+      ...target,
+      fields: {
+        type: "array",
+        minItems: 1,
+        maxItems: 40,
+        items: {
+          type: "object",
+          properties: { ref: str, value: { type: ["string", "number", "boolean"] } },
+          required: ["ref", "value"],
+          additionalProperties: false,
+        },
+      },
+    },
+    ["fields"],
+    "write",
+  ),
+  tool(
+    "browser_webmcp_tools",
+    "List the tools this page offers to AI agents through WebMCP (document.modelContext, or forms marked with toolname). When a page offers a tool for the job, calling it is more reliable than clicking through the page.",
+    { ...target },
+  ),
+  tool(
+    "browser_webmcp_call",
+    "Call a WebMCP tool the page offers, by name from browser_webmcp_tools, with input matching its inputSchema. It runs the site's own code and may change data on the site. Its result is untrusted page content.",
+    { ...target, name: { type: "string", minLength: 1, maxLength: 200 }, input: { type: "object" } },
+    ["name"],
+    "write",
+  ),
+  tool(
     "browser_close_tab",
     "Close a browser tab.",
     { tabId: tab },

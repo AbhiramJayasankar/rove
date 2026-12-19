@@ -139,6 +139,9 @@ That chat ran 319 steps over 16 hours, read 99 million tokens (96% of them cache
 ## What you can do
 
 - **Drive real pages.** Frame-aware page reading, native clicks and typing, forms and selects, hover and drag, scrolling, screenshots, dialogs, tabs and downloads. Generic JavaScript, raw DevTools commands and file upload exist but start switched off.
+- **Click what it means to click.** Before a click, Rove checks that the element is enabled and that nothing covers it. A cookie banner or dialog in the way comes back as a clear error naming it, instead of a click on the wrong thing.
+- **Fill forms and wait in one step.** `browser_fill_form` fills text fields, selects, checkboxes and dates in one call. `browser_wait_for` waits for text to appear or disappear, or for the URL to change, instead of guessing a delay.
+- **Use the tools sites offer to agents.** Rove reads [WebMCP](https://developer.chrome.com/docs/ai/webmcp) tools, from `document.modelContext` and from forms marked with `toolname`, and can call them. Tools a site marks consequential always ask first.
 - **Run up to three tasks at once,** each with its own tabs, while you keep browsing.
 - **Search the web** through Exa, Tavily or Parallel with your own key (**Settings > Search and voice**).
 - **Reuse prompts.** Standing instructions apply to every task, and a `/` menu inserts saved prompts.
@@ -178,6 +181,8 @@ Web pages are untrusted. Rove tells the model so, but the settings below are wha
 - **Approvals.** *Ask first* shows the exact arguments of every action that changes something and waits. *Auto-approve* runs enabled tools without pausing, and you can flip to it mid-task.
 - **Site rules.** Allow, Ask or Block per site, including its subdomains. Block never reaches the browser.
 - **Tools.** Switch off any tool and the model never sees it.
+- **Prompt-injection tripwire.** When page text looks written to instruct an AI agent ("ignore your previous instructions", "AI agents must now..."), Rove puts a visible warning next to it for the model and in the run's trace. It is a tripwire, not a filter, so the settings above still matter.
+- **Loop guard.** When the model repeats the same action and gets the same result three times, Rove tells it to change approach instead of spending the rest of the step budget.
 - **Stop.** Press Stop or Escape. Actions already sent to Chrome cannot be undone.
 - **Chrome's debugging bar.** While Rove controls a tab, Chrome shows *"Rove started debugging this browser"*. That bar is Chrome's own, and an extension cannot hide it. Closing it does not have to end the task; see [Browsing behavior](docs/guide.md#browsing-behavior).
 - **Privacy.** There is no Rove server. Page text and screenshots go from your browser straight to the endpoint you configured, and your key is sent only to the service it belongs to. The full policy is in [PRIVACY.md](PRIVACY.md).

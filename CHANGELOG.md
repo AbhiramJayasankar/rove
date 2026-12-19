@@ -2,6 +2,17 @@
 
 Rove follows [semantic versioning](https://semver.org). The version lives in `package.json`; the build copies it into the extension manifest and the app.
 
+## 2.14.0 - 2026-12-19
+
+### Added
+- **Clicks check their target.** A click on a snapshot ref refuses a disabled element and hit-tests the point it is about to click. When a cookie banner, dialog or sticky bar covers the element, Rove tries other points on its visible part, and if none reaches it the click fails with the element in the way (`Element is covered by <div#cookie-banner> ("We use cookies…")`) instead of clicking that. Partly covered elements are clicked on the part that shows.
+- **`browser_wait_for`** waits up to 20 seconds for text to appear, for text such as "Loading" to disappear, or for the URL to contain a string, and says what was missing when it times out. It replaces guessed `browser_wait` delays after a search, a submit or a navigation.
+- **`browser_fill_form`** fills up to 40 fields in one step: text by native typing, selects by option value or visible label, checkboxes, radios and switches only when their state differs, and date, time, colour and range inputs. Each field reports its own result, password values are never repeated back, and one bad field does not stop the rest.
+- **WebMCP.** `browser_webmcp_tools` lists the tools a page offers to agents, from Chrome's `document.modelContext` and from forms marked with `toolname`, and `browser_webmcp_call` runs one. A form tool is submitted only when the site marks it `toolautosubmit`. A tool the site marks consequential always asks for approval, even in Auto-approve, and results a site marks untrusted are flagged. Snapshots mention when a page offers such tools.
+- **Loop guard.** When the model calls the same tool with the same arguments and gets the same result or error three times in a turn, Rove tells it to change approach, and again more firmly if it keeps going. The trace records a `repeated_action` notice.
+- **Prompt-injection tripwire.** Tool results whose page text looks written to instruct an AI agent ("ignore your previous instructions", "note to AI agents", "do not tell the user", requests to send keys or passwords) get a `securityWarning` beside them with the matching excerpts, and the trace records a `prompt_injection` notice. Nothing is removed from the page text.
+- **`docs/COMPARISON.md`** compares Rove with browser-use, Stagehand, Skyvern, Nanobrowser, BrowserOS, Playwright MCP, Chrome DevTools MCP, Magnitude and agent-browser, and lists what to build next.
+
 ## 2.13.2 - 2026-12-08
 
 ### Changed

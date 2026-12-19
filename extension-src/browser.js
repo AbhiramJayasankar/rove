@@ -671,7 +671,14 @@ function snapshotInPage(prefix, options) {
     (document.body?.innerText || document.documentElement?.innerText || "") +
     "\n" +
     textChunks.join("\n");
+  // WebMCP: say so when the page offers tools to agents, so the model knows to list them.
+  const toolForms = document.querySelectorAll("form[toolname]").length;
+  const siteTools =
+    toolForms || "modelContext" in document
+      ? { siteTools: `This page may offer tools to AI agents (WebMCP${toolForms ? `, ${toolForms} form tool${toolForms === 1 ? "" : "s"}` : ""}). List them with browser_webmcp_tools; a site tool is usually more reliable than clicking.` }
+      : {};
   return {
+    ...siteTools,
     url: location.href,
     title: document.title,
     viewport: {
@@ -737,12 +744,32 @@ async function snapshot(tabId, frameId, args = {}) {
     })),
   };
 }
-async function pointForRef(tabId, frameId, ref) {
+// Runs in the page (isolated world) for a pointer action on a ref. With args.check (clicks), it
+// refuses a disabled element and hit-tests the target: a click that would land on a cookie banner,
+// modal or sticky bar fails with the element that covers it instead of silently clicking that.
+// Points inside the element (centre first) are tried so a partly covered element still works.
+const REF_POINT = `el.scrollIntoView({block:'center',inline:'center'});await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));const b=el.getBoundingClientRect();if(!b.width||!b.height)throw new Error('Element is not visible');
+if(!args.check)return {x:b.x+b.width/2,y:b.y+b.height/2};
+if(el.disabled||el.getAttribute('aria-disabled')==='true'||el.closest('fieldset[disabled]'))throw new Error('Element is disabled. Complete what the page still needs (or wait for it to become enabled), then take a fresh snapshot.');
+const up=n=>n.parentNode||n.host;
+const within=(n,of)=>{for(;n;n=up(n))if(n===of)return true;return false;};
+const deep=(x,y)=>{let root=document,hit=null;for(let i=0;i<20;i++){const h=root.elementFromPoint(x,y);if(!h||h===hit)break;hit=h;if(!h.shadowRoot)break;root=h.shadowRoot;}return hit;};
+const fits=h=>!!h&&(within(h,el)||within(el,h)||(h.closest&&h.closest('label')?.control===el));
+const left=Math.max(b.left,0),top=Math.max(b.top,0),right=Math.min(b.right,innerWidth),bottom=Math.min(b.bottom,innerHeight);
+if(right<=left||bottom<=top)throw new Error('Element is outside the viewport after scrolling. Scroll it into view or take a fresh snapshot.');
+const w=right-left,h=bottom-top;
+for(const [fx,fy] of [[.5,.5],[.25,.5],[.75,.5],[.5,.25],[.5,.75],[.2,.2],[.8,.8],[.2,.8],[.8,.2]]){const x=left+w*fx,y=top+h*fy;if(fits(deep(x,y)))return {x,y};}
+const cover=deep(left+w/2,top+h/2);
+const label=cover?(cover.tagName.toLowerCase()+(cover.id?'#'+cover.id:'')+(typeof cover.className==='string'&&cover.className.trim()?'.'+cover.className.trim().split(/\\s+/)[0]:'')):'nothing';
+const words=cover?(cover.getAttribute('aria-label')||cover.innerText||'').replace(/\\s+/g,' ').trim().slice(0,80):'';
+throw new Error('Element is covered by <'+label+'>'+(words?' ("'+words+'")':'')+', so the click would land on that instead. Dismiss or close it (a cookie banner, dialog or overlay), or scroll, then take a fresh snapshot. Click the covering element only if that is what the task needs.');`;
+async function pointForRef(tabId, frameId, ref, check = false) {
   const { frame, result } = await elementOperation(
     tabId,
     frameId,
     ref,
-    "el.scrollIntoView({block:'center',inline:'center'});await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));const b=el.getBoundingClientRect();if(!b.width||!b.height)throw new Error('Element is not visible');return {x:b.x+b.width/2,y:b.y+b.height/2};",
+    REF_POINT,
+    { check },
   );
   // Dispatch native mouse input through the tab root. Box models are relative
   // to their owning target viewport; add each out-of-process target's embedding
@@ -796,9 +823,10 @@ async function pointFromArgs(
   xKey = "x",
   yKey = "y",
   frameId = args.frameId,
+  check = false,
 ) {
   const point = args[refKey]
-    ? await pointForRef(tabId, frameId, args[refKey])
+    ? await pointForRef(tabId, frameId, args[refKey], check)
     : { x: args[xKey], y: args[yKey] };
   if (!Number.isFinite(point.x) || !Number.isFinite(point.y))
     throw new Error(
@@ -1052,7 +1080,7 @@ export async function perform(action, args = {}, claimTab = (_tabId, _info) => {
       };
     }
     case "browser_click": {
-      const point = await pointFromArgs(tabId, args);
+      const point = await pointFromArgs(tabId, args, "ref", "x", "y", args.frameId, true);
       const button = args.button || "left";
       if (!["left", "right", "middle"].includes(button))
         throw new Error("Button must be left, right, or middle.");
@@ -1209,6 +1237,19 @@ export async function perform(action, args = {}, claimTab = (_tabId, _info) => {
       );
       return { selected: result, tabId };
     }
+    case "browser_wait_for":
+      return waitForCondition(tabId, args);
+    case "browser_fill_form":
+      return fillForm(tabId, args);
+    case "browser_webmcp_tools":
+      return { tabId, ...(await webMcp(tabId, args.frameId, "list")) };
+    case "browser_webmcp_call": {
+      if (typeof args.name !== "string" || !args.name)
+        throw new Error("name must be the name of a tool from browser_webmcp_tools.");
+      const result = await webMcp(tabId, args.frameId, "call", args.name, args.input ?? {});
+      await settle();
+      return { tabId, ...result };
+    }
     case "browser_close_tab":
       await detachSession(tabId);
       await chrome.tabs.remove(tabId);
@@ -1308,6 +1349,221 @@ async function capture(tabId, params, background, hidden) {
     }
   }
   throw new Error(`Chrome did not render this tab in the background: ${errorMessage(failure)} Turn off "Work in the background" in Settings to let Rove switch to the tab for screenshots. The action was not replayed.`);
+}
+// browser_wait_for: poll the page until text appears, text disappears or the URL contains a string.
+// It never throws on a page that is navigating: the next poll reads the new document.
+async function waitForCondition(tabId, args) {
+  const timeout = args.timeout ?? 10000;
+  if (!Number.isInteger(timeout) || timeout < 0 || timeout > 20000)
+    throw new Error("timeout must be a whole number of milliseconds from 0 to 20000.");
+  const wanted = {
+    text: typeof args.text === "string" && args.text.trim() ? args.text.trim() : undefined,
+    textGone: typeof args.textGone === "string" && args.textGone.trim() ? args.textGone.trim() : undefined,
+    url: typeof args.url === "string" && args.url ? args.url : undefined,
+  };
+  if (!wanted.text && !wanted.textGone && !wanted.url)
+    throw new Error("browser_wait_for needs text, textGone or url.");
+  const probe = `(()=>{const w=${JSON.stringify(wanted)};const norm=s=>String(s||'').replace(/\\s+/g,' ').toLowerCase();const body=norm((document.body||document.documentElement)?.innerText);return {url:location.href,text:w.text?body.includes(norm(w.text)):true,gone:w.textGone?!body.includes(norm(w.textGone)):true,urlOk:w.url?location.href.includes(w.url):true,ready:document.readyState};})()`;
+  const start = Date.now();
+  let last;
+  for (;;) {
+    try {
+      const frame = await frameContext(tabId, args.frameId);
+      last = await evaluate(tabId, frame, probe);
+      if (last.text && last.gone && last.urlOk)
+        return { matched: true, waited: Date.now() - start, url: last.url, tabId };
+    } catch (error) {
+      // A navigation or a frame reload between polls: keep waiting, but a lost tab ends the wait.
+      if (/No tab with id|Browser session ended|cannot inspect or control/i.test(errorMessage(error))) throw error;
+    }
+    if (Date.now() - start >= timeout) break;
+    await sleep(Math.min(250, Math.max(0, timeout - (Date.now() - start))));
+  }
+  const parts = [
+    wanted.text && `text "${wanted.text}" to appear`,
+    wanted.textGone && `text "${wanted.textGone}" to disappear`,
+    wanted.url && `the URL to contain "${wanted.url}"`,
+  ].filter(Boolean);
+  throw new Error(`Timed out after ${timeout} ms waiting for ${parts.join(" and ")}.${last?.url ? ` The tab is at ${last.url}.` : ""} Take a snapshot to see what the page shows before deciding what to do.`);
+}
+
+// browser_fill_form: several fields in one step. Text goes in through native input (like browser_type);
+// selects match an option's value or its visible label; checkboxes, radios and switches are clicked
+// natively only when their state differs. Each field reports its own outcome; one failure does not
+// stop the rest.
+const FIELD_INFO = "const role=el.getAttribute('role')||'';const tag=el.tagName.toLowerCase();const type=(el.type||'').toLowerCase();const toggle=type==='checkbox'||type==='radio'||['checkbox','radio','switch','menuitemcheckbox'].includes(role);return {tag,type,role,toggle,checked:toggle?(type==='checkbox'||type==='radio'?el.checked:el.getAttribute('aria-checked')==='true'):undefined,editable:el.isContentEditable,disabled:!!el.disabled||el.getAttribute('aria-disabled')==='true',readOnly:!!el.readOnly};";
+const NATIVE_VALUE_TYPES = new Set(["date", "time", "datetime-local", "month", "week", "color", "range"]);
+async function fillForm(tabId, args) {
+  if (!Array.isArray(args.fields) || !args.fields.length || args.fields.length > 40)
+    throw new Error("fields must be a list of 1 to 40 {ref, value} entries.");
+  const results = [];
+  for (const field of args.fields) {
+    const ref = field?.ref;
+    try {
+      if (typeof ref !== "string" || !ref) throw new Error("Each field needs a ref from the latest snapshot.");
+      const value = field.value;
+      if (typeof value !== "string" && typeof value !== "boolean" && typeof value !== "number")
+        throw new Error("value must be text, a number, or true/false for a checkbox.");
+      const { frame, result: info } = await elementOperation(tabId, args.frameId, ref, FIELD_INFO);
+      if (info.disabled) throw new Error("Field is disabled.");
+      if (info.readOnly) throw new Error("Field is read-only.");
+      if (info.toggle) {
+        const want = value === true || /^(true|yes|on|checked|1)$/i.test(String(value));
+        if (info.type === "radio" && !want) {
+          results.push({ ref, ok: true, checked: info.checked, note: "A radio button is cleared by choosing another one." });
+          continue;
+        }
+        if (info.checked !== want) {
+          const point = await pointForRef(tabId, args.frameId, ref, true);
+          for (const type of ["mouseMoved", "mousePressed", "mouseReleased"])
+            await cdp(tabId, "Input.dispatchMouseEvent", { type, ...(type === "mouseMoved" ? {} : { button: "left", clickCount: 1 }), x: point.x, y: point.y });
+          await settle();
+        }
+        const after = (await elementOperation(tabId, args.frameId, ref, FIELD_INFO)).result;
+        if (after.checked !== want) throw new Error(`Clicking did not ${want ? "check" : "uncheck"} it; the page may handle it differently. Inspect it with a snapshot.`);
+        results.push({ ref, ok: true, checked: after.checked });
+        continue;
+      }
+      if (info.tag === "select") {
+        const { result } = await elementOperation(tabId, args.frameId, ref,
+          "const want=String(args.value).trim().toLowerCase();const option=[...el.options].find(o=>o.value===args.value)||[...el.options].find(o=>o.label.trim().toLowerCase()===want||o.text.trim().toLowerCase()===want);if(!option)throw new Error('No option matches '+JSON.stringify(args.value)+'. Options: '+[...el.options].slice(0,30).map(o=>o.label||o.value).join(', '));el.focus();el.value=option.value;el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));return option.label||option.value;",
+          { value: String(value) });
+        results.push({ ref, ok: true, selected: result });
+        continue;
+      }
+      const text = String(value);
+      if (info.tag === "input" && NATIVE_VALUE_TYPES.has(info.type)) {
+        const { result } = await elementOperation(tabId, args.frameId, ref,
+          "el.focus();const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;setter.call(el,args.value);el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));if(el.value!==args.value)throw new Error('The field did not accept '+JSON.stringify(args.value)+' (it reads '+JSON.stringify(el.value)+'). Use its expected format.');return el.value;",
+          { value: text });
+        results.push({ ref, ok: true, value: result });
+        continue;
+      }
+      if (!["input", "textarea"].includes(info.tag) && !info.editable && !["textbox", "searchbox", "combobox"].includes(info.role))
+        throw new Error(`A ${info.role || info.tag} is not a text field. Use browser_click or browser_select for it.`);
+      await elementOperation(tabId, args.frameId, ref, "el.scrollIntoView({block:'center'});el.focus();if(typeof el.select==='function')el.select();else{const r=document.createRange();r.selectNodeContents(el);const s=getSelection();s.removeAllRanges();s.addRange(r);}return true;");
+      const sessionId = frame.sessionId;
+      // Select-all again with the keyboard: some editors ignore the programmatic selection.
+      const platform = await chrome.runtime.getPlatformInfo();
+      await pressKey(tabId, platform.os === "mac" ? "Meta+A" : "Control+A", sessionId);
+      await pressKey(tabId, "Backspace", sessionId);
+      if (text) await cdp(tabId, "Input.insertText", { text }, sessionId);
+      const { result } = await elementOperation(tabId, args.frameId, ref, "return el.type==='password'?null:String('value' in el&&el.tagName!=='DIV'?el.value:el.innerText).slice(0,300);");
+      results.push({ ref, ok: true, ...(result === null ? { characters: text.length } : { value: result }) });
+    } catch (error) {
+      results.push({ ref, ok: false, error: errorMessage(error) });
+    }
+  }
+  const failed = results.filter((item) => !item.ok).length;
+  return {
+    filled: results.length - failed,
+    failed,
+    fields: results,
+    tabId,
+    ...(failed ? { note: "Some fields failed: fix those, then check the form with a snapshot before submitting." } : {}),
+  };
+}
+
+// WebMCP: tools a page offers to agents, through document.modelContext (Chrome's WebMCP API, behind
+// a flag or origin trial) or declaratively as <form toolname="..."> (which needs no browser support:
+// Rove reads and fills the form itself). Runs in the page's main world because the API lives there.
+function webMcpInPage(mode, name, input) {
+  const context = document.modelContext || navigator.modelContext;
+  const forms = [...document.querySelectorAll("form[toolname]")];
+  const typeOf = (el) => (el.type === "number" || el.type === "range" ? "number" : el.type === "checkbox" ? "boolean" : "string");
+  const formTool = (form) => {
+    const properties = {}, required = [];
+    for (const el of form.elements) {
+      if (!el.name || el.disabled || ["submit", "button", "reset", "hidden", "file", "image"].includes(el.type)) continue;
+      const label = el.getAttribute("toolparamdescription") || el.labels?.[0]?.textContent?.trim() || el.getAttribute("aria-label") || el.placeholder || "";
+      const schema = { type: typeOf(el), ...(label ? { description: label.replace(/\s+/g, " ").slice(0, 300) } : {}) };
+      if (el.tagName === "SELECT") schema.enum = [...el.options].map((o) => o.value);
+      if (el.type === "radio") {
+        const prior = properties[el.name];
+        schema.enum = [...(prior?.enum || []), el.value];
+      }
+      properties[el.name] = schema;
+      if (el.required && !required.includes(el.name)) required.push(el.name);
+    }
+    return {
+      name: form.getAttribute("toolname"),
+      description: (form.getAttribute("tooldescription") || "").slice(0, 1000),
+      inputSchema: { type: "object", properties, ...(required.length ? { required } : {}) },
+      source: "form",
+      autoSubmit: form.hasAttribute("toolautosubmit"),
+    };
+  };
+  const listed = async () => {
+    let registered = [];
+    if (context?.getTools) {
+      try { registered = await context.getTools(); } catch { registered = []; }
+    }
+    return registered;
+  };
+  return (async () => {
+    if (mode === "list") {
+      const registered = await listed();
+      const tools = [
+        ...registered.map((tool) => ({
+          name: tool.name,
+          description: String(tool.description || "").slice(0, 1000),
+          inputSchema: tool.inputSchema,
+          annotations: tool.annotations ? { ...tool.annotations } : undefined,
+          source: "modelContext",
+        })),
+        ...forms.map(formTool),
+      ].filter((tool) => tool.name);
+      return { supported: !!context, tools, count: tools.length };
+    }
+    const registered = (await listed()).find((tool) => tool.name === name);
+    if (registered) {
+      let output;
+      try {
+        output = await context.executeTool(registered, input);
+      } catch (error) {
+        // Chrome before 155 wants the input as a JSON string.
+        if (!/Failed to parse input/i.test(String(error?.message))) throw error;
+        output = await context.executeTool(registered, JSON.stringify(input));
+      }
+      let parsed = output;
+      if (typeof output === "string") { try { parsed = JSON.parse(output); } catch { parsed = output; } }
+      return {
+        tool: name,
+        source: "modelContext",
+        result: parsed,
+        ...(registered.annotations?.untrustedContentHint ? { untrustedContent: true } : {}),
+      };
+    }
+    const form = forms.find((item) => item.getAttribute("toolname") === name);
+    if (!form) throw new Error(`This page offers no WebMCP tool named ${JSON.stringify(name)}. List them with browser_webmcp_tools.`);
+    const tool = formTool(form);
+    const unknown = Object.keys(input).filter((key) => !(key in tool.inputSchema.properties));
+    if (unknown.length) throw new Error(`Unknown inputs for ${name}: ${unknown.join(", ")}.`);
+    const missing = (tool.inputSchema.required || []).filter((key) => input[key] === undefined || input[key] === "");
+    if (missing.length) throw new Error(`Missing required inputs for ${name}: ${missing.join(", ")}.`);
+    for (const [key, value] of Object.entries(input)) {
+      for (const el of [...form.elements].filter((item) => item.name === key)) {
+        if (el.type === "checkbox") el.checked = value === true || value === "true";
+        else if (el.type === "radio") el.checked = el.value === String(value);
+        else {
+          const proto = el.tagName === "SELECT" ? HTMLSelectElement : el.tagName === "TEXTAREA" ? HTMLTextAreaElement : HTMLInputElement;
+          Object.getOwnPropertyDescriptor(proto.prototype, "value").set.call(el, String(value));
+        }
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    }
+    if (!tool.autoSubmit)
+      return { tool: name, source: "form", filled: Object.keys(input), submitted: false, note: "The site wants a person to submit this form, so Rove filled it without submitting. Check it with a snapshot; click its submit button only if the task calls for it." };
+    form.requestSubmit();
+    return { tool: name, source: "form", filled: Object.keys(input), submitted: true };
+  })();
+}
+async function webMcp(tabId, frameId, mode, name, input) {
+  if (input !== undefined && (typeof input !== "object" || input === null || Array.isArray(input)))
+    throw new Error("input must be an object of the tool's parameters.");
+  const frame = await frameContext(tabId, frameId, true);
+  return evaluate(tabId, frame, `(${webMcpInPage.toString()})(${JSON.stringify(mode)},${JSON.stringify(name ?? null)},${JSON.stringify(input ?? {})})`);
 }
 function settle() {
   return new Promise((resolve) => setTimeout(resolve, 200));

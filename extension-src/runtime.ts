@@ -188,7 +188,7 @@ type RecentAction = { runId: string; windowId?: number; started: number; until: 
 const recentActions = new Map<number, RecentAction>();
 const OPENED_TAB_WINDOW_MS = 2000;
 // Actions through which a page can open a tab. Reads, screenshots and navigation of the tab itself cannot.
-const OPENS_TABS = new Set(["browser_click", "browser_press_key", "browser_type", "browser_select", "browser_drag", "browser_evaluate", "browser_cdp", "browser_dialog", "browser_upload"]);
+const OPENS_TABS = new Set(["browser_click", "browser_press_key", "browser_type", "browser_select", "browser_drag", "browser_evaluate", "browser_cdp", "browser_dialog", "browser_upload", "browser_fill_form", "browser_webmcp_call"]);
 const openedTabs = new Map<number, number[]>();
 function openerOf(tab: chrome.tabs.Tab): number | undefined {
   const now = Date.now();
@@ -305,7 +305,8 @@ function transportForRun(runId?: string): BrowserTransport {
         }
         return result;
       };
-      return action === "browser_wait" ? job() : enqueue(job);
+      // Waits hold no command slot: browser_wait_for polls its own leased tab between short reads.
+      return action === "browser_wait" || action === "browser_wait_for" ? job() : enqueue(job);
     },
   };
 }
@@ -464,7 +465,7 @@ function mcpTools() {
 }
 /** How long a live task may go without any event before it counts as stuck, by what it is waiting on.
  *  A model may stay silent (a reasoning model thinking) until Rove's own model timeout aborts it, so
- *  allow that plus a minute; browser commands time out after 15 s and browser_wait lasts at most 10 s. */
+ *  allow that plus a minute; browser commands time out after 15 s, browser_wait lasts at most 10 s and browser_wait_for at most 20 s. */
 function stallSeconds(runId: string) {
   return engine.activity(runId)?.doing === "model_request" ? store.settings.modelTimeoutSeconds + 60 : 120;
 }

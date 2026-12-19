@@ -15,6 +15,7 @@ import {
 import { effectiveSettings } from "./catalogue";
 import { attachmentParts, conversationHistory, messageDelta } from "./conversation";
 import { BUILTIN_TOOLS, executeTool, getTools, isToolRisky } from "./tools";
+import { injectionWarning, ProgressTracker } from "./guards";
 import { hostOf, ruleFor } from "../shared/siteRules";
 import { MAX_STEP_LIMIT } from "../shared/defaults";
 import type { RunActivity } from "./report";
@@ -61,6 +62,8 @@ type Active = {
   compactRequest?: { instructions?: string };
   /** The newest picture the model was given in this turn. */
   lastImage?: { data: string; tabId?: number; eventId: number };
+  /** WebMCP tools the page marked consequential (annotations.consequentialHint): always asked first. */
+  consequentialTools?: Set<string>;
 };
 type ContextPolicy = { inputBudget?: number; tokenRatio?: number; maxInputTokens?: number };
 type Options = {
@@ -813,6 +816,8 @@ export class AgentEngine {
       let recovered = false;
       let learnedImageLimit: number | undefined;
       let emptyAnswers = 0;
+      // Notices the model repeating an action that keeps giving the same outcome.
+      const progress = new ProgressTracker();
       const firstStep = active.carriedSteps + 1;
       // What the previous request of this turn sent, so the next one records only what changed.
       let recorded: { id: number; messages: any[] } | undefined;
@@ -1090,7 +1095,10 @@ export class AgentEngine {
                   isToolRisky(name, settings));
               // The user's site rules override the general approval mode for that site.
               const forced = rule?.action === "ask";
-              if (forced) needsApproval = true;
+              // A WebMCP tool the site itself marks consequential is always confirmed, whatever the mode.
+              const consequential =
+                name === "browser_webmcp_call" && !!active.consequentialTools?.has(String(args.name));
+              if (forced || consequential) needsApproval = true;
               else if (
                 rule?.action === "allow" &&
                 BUILTIN_TOOLS.find((tool) => tool.name === name)?.risk !== "danger"
@@ -1110,9 +1118,9 @@ export class AgentEngine {
                   {
                     tool: name,
                     args: structuredClone(args),
-                    ...(forced ? { site: host, reason: "site rule" } : {}),
+                    ...(forced ? { site: host, reason: "site rule" } : consequential ? { site: host, reason: "the site marks this action consequential" } : {}),
                   },
-                  forced,
+                  forced || consequential,
                 ))
               )
                 result = {
@@ -1145,7 +1153,27 @@ export class AgentEngine {
                   source: "tool",
                 })
               : undefined;
-            const textualResult = withoutImage(result);
+            let textualResult = withoutImage(result);
+            if (name === "browser_webmcp_tools" && Array.isArray(result?.tools)) {
+              active.consequentialTools = new Set(
+                result.tools.filter((tool: any) => tool?.annotations?.consequentialHint).map((tool: any) => String(tool.name)),
+              );
+            }
+            // Page text written to steer an AI agent gets a visible warning beside it (never removed).
+            if (actionExecuted && textualResult && typeof textualResult === "object" && !Array.isArray(textualResult)) {
+              const warning = injectionWarning(textualResult);
+              if (warning) {
+                textualResult = { ...textualResult, securityWarning: warning };
+                this.event(active, "notice", { kind: "prompt_injection", callId: call.id, excerpts: warning.excerpts });
+              }
+            }
+            if (actionExecuted) {
+              const repeat = progress.record(name, args, textualResult);
+              if (repeat) {
+                this.event(active, "notice", { kind: "repeated_action", callId: call.id, count: repeat.count });
+                observations.push({ role: "user", content: repeat.message });
+              }
+            }
             this.event(active, "tool_result", {
               callId: call.id,
               name,
@@ -1175,6 +1203,7 @@ export class AgentEngine {
               ![
                 "browser_tabs",
                 "browser_wait",
+                "browser_webmcp_tools",
                 "browser_screenshot",
                 "ask_user",
                 "web_search",
@@ -1266,6 +1295,11 @@ export class AgentEngine {
               tool_call_id: call.id,
               content: JSON.stringify({ error: errorMessage }),
             });
+            const repeat = progress.record(name, args, { error: errorMessage });
+            if (repeat) {
+              this.event(active, "notice", { kind: "repeated_action", callId: call.id, count: repeat.count });
+              observations.push({ role: "user", content: repeat.message });
+            }
           }
         }
         messages.push(...observations);
