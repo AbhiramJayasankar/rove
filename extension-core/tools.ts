@@ -256,6 +256,24 @@ export const BUILTIN_TOOLS: ToolDefinition[] = [
     ["query"],
   ),
   tool(
+    "update_plan",
+    "Keep a short checklist for a task with several steps: call it first with the steps, then again as steps finish or the plan changes (send the whole list each time). Rove shows the current plan to you on every step, also after the chat is compacted, and to the user in the activity log.",
+    {
+      steps: {
+        type: "array",
+        minItems: 1,
+        maxItems: 12,
+        items: {
+          type: "object",
+          properties: { step: { type: "string", minLength: 1, maxLength: 200 }, status: { enum: ["pending", "in_progress", "done"] } },
+          required: ["step", "status"],
+          additionalProperties: false,
+        },
+      },
+    },
+    ["steps"],
+  ),
+  tool(
     "ask_user",
     "Pause and ask the user a question, or request manual login/CAPTCHA interaction. Resume after their reply.",
     { question: str },
@@ -323,8 +341,8 @@ export async function executeTool(
     throw new Error(
       `Invalid arguments for ${name}: ${validation.errors.map((error) => `${error.instanceLocation || "/"} ${error.error}`).join("; ")}`,
     );
-  if (name === "ask_user")
-    throw new Error("ask_user must be handled by the agent.");
+  if (name === "ask_user" || name === "update_plan")
+    throw new Error(`${name} must be handled by the agent.`);
   if (
     name === "browser_click" &&
     !(

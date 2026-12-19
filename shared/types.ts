@@ -77,6 +77,8 @@ export interface Settings {
   keepGoingOnBarClose: boolean;
   /** Summarize a long chat with the model when it nears the context limit. */
   autoCompact: boolean;
+  /** Before a task that acted on pages is reported done, check the answer against the evidence with one short request. */
+  checkAnswers: boolean;
   /** Which search API the web_search tool uses; "off" hides the tool. Keys are stored separately. */
   webSearch: "off" | "exa" | "tavily" | "parallel";
   /** Let MCP clients (Claude Code and others) connect through Rove's MCP server. Off by default. */

@@ -20,6 +20,8 @@ export type Schedule = {
   /** When it runs next; absent when it will not run again (a past one-off, or turned off). */
   nextAt?: number;
   lastRun?: { runId?: string; at: number; outcome: ScheduleOutcome; note?: string };
+  /** The newest run that completed, whose steps guide the next run. */
+  lastSuccess?: { runId: string; at: number };
 };
 
 export const MAX_SCHEDULES = 50;

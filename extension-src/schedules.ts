@@ -12,6 +12,8 @@ const LATE_LIMIT_MS = 12 * 60 * 60_000;
 
 export type SchedulerDeps = {
   startRun(prompt: string): Promise<{ id: string }>;
+  /** Notes on the steps a finished run took, added to the next run's prompt. */
+  guideFor?(runId: string): Promise<string | undefined>;
   canStart(): boolean;
   changed(schedules: Schedule[]): void;
   notify(schedule: Schedule, title: string, message: string, runId?: string): void;
@@ -139,7 +141,9 @@ export class Scheduler {
   private async start(schedule: Schedule, now: number, advance: boolean) {
     let runId: string | undefined;
     try {
-      runId = (await this.deps.startRun(schedule.prompt)).id;
+      // The last successful run's steps go in as a guide, so a repeat run does not explore from scratch.
+      const guide = schedule.lastSuccess ? await this.deps.guideFor?.(schedule.lastSuccess.runId).catch(() => undefined) : undefined;
+      runId = (await this.deps.startRun(guide ? `${schedule.prompt}\n\n${guide}` : schedule.prompt)).id;
       this.runs.set(runId, schedule.id);
       schedule.lastRun = { runId, at: now, outcome: "running" };
     } catch (error) {
@@ -173,6 +177,7 @@ export class Scheduler {
     if (schedule.lastRun.outcome === outcome) return;
     schedule.lastRun = { ...schedule.lastRun, outcome, ...(summary ? { note: summary } : {}) };
     const name = scheduleName(schedule);
+    if (outcome === "completed") schedule.lastSuccess = { runId, at: schedule.lastRun.at };
     if (outcome === "completed") this.deps.notify(schedule, `Done: ${name}`, summary || "The scheduled task finished.", runId);
     else if (outcome === "failed") this.deps.notify(schedule, `Failed: ${name}`, summary || "The scheduled task failed.", runId);
     else if (outcome === "awaiting_approval") this.deps.notify(schedule, `Waiting for you: ${name}`, "The scheduled task needs your approval to continue.", runId);

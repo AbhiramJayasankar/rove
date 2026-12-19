@@ -298,7 +298,7 @@ describe("agent execution loop", () => {
       .mockResolvedValueOnce(response("Recovered and verified."));
     vi.stubGlobal("fetch", fetchMock);
     const learn = vi.fn();
-    const ctx = setup({}, "", { learnContextBudget: learn });
+    const ctx = setup({ checkAnswers: false }, "", { learnContextBudget: learn });
     ctx.execute.mockResolvedValue({
       text: "Page data. ".repeat(1800),
       elements: [{ ref: "r1", name: "Button" }],

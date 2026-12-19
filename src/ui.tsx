@@ -126,6 +126,7 @@ export function toolTitle(
     browser_close_tab: "Close tab",
     browser_wait: "Wait",
     browser_wait_for: "Wait for page",
+    update_plan: "Update plan",
     browser_fill_form: "Fill form",
     browser_webmcp_tools: "List site tools",
     browser_webmcp_call: "Use site tool",

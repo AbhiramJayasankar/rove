@@ -23,6 +23,7 @@ export const DEFAULT_SETTINGS: Settings = {
   groupTabs: true,
   keepGoingOnBarClose: true,
   autoCompact: true,
+  checkAnswers: true,
   webSearch: "off",
   mcpEnabled: false,
   mcpBrowserTools: true,

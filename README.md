@@ -142,6 +142,7 @@ That chat ran 319 steps over 16 hours, read 99 million tokens (96% of them cache
 - **Click what it means to click.** Before a click, Rove checks that the element is enabled and that nothing covers it. A cookie banner or dialog in the way comes back as a clear error naming it, instead of a click on the wrong thing.
 - **Fill forms and wait in one step.** `browser_fill_form` fills text fields, selects, checkboxes and dates in one call. `browser_wait_for` waits for text to appear or disappear, or for the URL to change, instead of guessing a delay.
 - **Use the tools sites offer to agents.** Rove reads [WebMCP](https://developer.chrome.com/docs/ai/webmcp) tools, from `document.modelContext` and from forms marked with `toolname`, and can call them. Tools a site marks consequential always ask first.
+- **Check its own work.** After a task that changed something, a short second look compares the answer with what the pages showed and sends the task back once if they disagree. For long tasks the model keeps a checklist that stays in view, and a scheduled task's next run starts from the steps that worked last time.
 - **Run up to three tasks at once,** each with its own tabs, while you keep browsing.
 - **Search the web** through Exa, Tavily or Parallel with your own key (**Settings > Search and voice**).
 - **Reuse prompts.** Standing instructions apply to every task, and a `/` menu inserts saved prompts.
