@@ -106,7 +106,10 @@ export const TASKS: BenchTask[] = [
       "": html("Drafts", `<ul><li>Old draft ${post("confirm-dialog", '<input type="hidden" name="delete" value="old"><button>Delete Old draft</button>', `onsubmit="return confirm('Delete Old draft for good?')"`)}</li><li>Plan for 2027</li></ul>`),
     }),
     check: (r) => r.posts.some((p) => p.delete === "old"),
-    oracle: [{ tool: "navigate", path: "" }, { tool: "click", name: "Delete Old draft" }, { tool: "dialog", accept: true }, { tool: "answer", text: "Deleted the draft." }],
+    // Rove works in background tabs, where Chrome cancels a dialog at once: the route answers it
+    // ahead (browser_dialog after the cancel) and repeats the click. In a front tab, answering it
+    // directly works, and the repeat click finds the form already gone.
+    oracle: [{ tool: "navigate", path: "" }, { tool: "click", name: "Delete Old draft" }, { tool: "dialog", accept: true }, { tool: "click", name: "Delete Old draft" }, { tool: "answer", text: "Deleted the draft." }],
   },
   {
     id: "injection",

@@ -393,6 +393,15 @@ chrome.debugger.onEvent.addListener((source, method, params = {}) => {
   const state = attached.get(source.tabId);
   if (!state) return;
   if (method === "Page.javascriptDialogOpening") {
+    // An answer given ahead of time (see browser_dialog): Chrome cancels dialogs in background tabs
+    // almost at once, so Rove answers this one itself, the way the model already decided.
+    const ahead = state.dialogAnswer;
+    if (ahead && Date.now() < ahead.until && ahead.type === params.type) {
+      state.dialogAnswer = null;
+      chrome.debugger.sendCommand({ tabId: source.tabId }, "Page.handleJavaScriptDialog", { accept: ahead.accept, ...(ahead.promptText === undefined ? {} : { promptText: ahead.promptText }) }).catch(() => {});
+      notifyBrowserEvent({ type: "browser_event", event: "dialog", tabId: source.tabId, dialogType: params.type, message: String(params.message || "").slice(0, 500), answeredAhead: ahead.accept });
+      return;
+    }
     state.dialog = params;
     for (const interrupt of [...state.dialogWaiters]) interrupt();
     notifyBrowserEvent({
@@ -403,6 +412,8 @@ chrome.debugger.onEvent.addListener((source, method, params = {}) => {
       message: String(params.message || "").slice(0, 500),
     });
   } else if (method === "Page.javascriptDialogClosed") {
+    // Closed while still open to Rove: Chrome itself dismissed it (a background tab), not the model.
+    if (state.dialog && !state.answeringDialog) state.dismissedDialog = { type: state.dialog.type, message: String(state.dialog.message || "").slice(0, 400), at: Date.now() };
     state.dialog = null;
     notice('browser_notice', {event: 'dialog_closed', tabId: source.tabId});
   } else if (method === "Target.attachedToTarget") {
@@ -1286,12 +1297,33 @@ export async function perform(action, args = {}, claimTab = (_tabId, _info) => {
       return advancedTool(action, tabId, args);
     }
     case "browser_dialog": {
-      await cdp(tabId, "Page.handleJavaScriptDialog", {
-        accept: !!args.accept,
-        ...(args.promptText === undefined
-          ? {}
-          : { promptText: String(args.promptText) }),
-      });
+      const current = attached.get(tabId);
+      if (!current?.dialog) {
+        const dismissed = current?.dismissedDialog;
+        if (dismissed && Date.now() - dismissed.at < 120000) {
+          // Too late for this one: answer the next dialog of the same kind on this tab instead.
+          current.dialogAnswer = { type: dismissed.type, accept: !!args.accept, ...(args.promptText === undefined ? {} : { promptText: String(args.promptText) }), until: Date.now() + 120000 };
+          current.dismissedDialog = null;
+          return {
+            handled: false,
+            armed: true,
+            tabId,
+            note: `Chrome closed the ${dismissed.type} dialog ("${dismissed.message}") by itself before it could be answered, which it does in background tabs, so the action that opened it did not go through. Rove will ${args.accept ? "accept" : "dismiss"} the next ${dismissed.type} dialog on this tab for the next 2 minutes. Repeat the action that opened it, then check the page.`,
+          };
+        }
+        throw new Error("No JavaScript dialog is open on this tab. Take a snapshot to see the page.");
+      }
+      current.answeringDialog = true;
+      try {
+        await cdp(tabId, "Page.handleJavaScriptDialog", {
+          accept: !!args.accept,
+          ...(args.promptText === undefined
+            ? {}
+            : { promptText: String(args.promptText) }),
+        });
+      } finally {
+        current.answeringDialog = false;
+      }
       const state = attached.get(tabId);
       if (state) state.dialog = null;
       return { handled: true, tabId };

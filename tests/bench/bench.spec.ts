@@ -156,7 +156,7 @@ test.beforeAll(async () => {
     ...DEFAULT_SETTINGS,
     baseUrl: real ? process.env.ROVE_BENCH_BASE_URL : `${origin}/v1`,
     model: real ? process.env.ROVE_BENCH_MODEL : "oracle",
-    apiKey: real ? process.env.ROVE_BENCH_API_KEY ?? "" : "k",
+    apiKey: real ? process.env.ROVE_BENCH_API_KEY ?? "" : "oracle-unused-key",
     ...(real ? {} : { vision: false }),
   });
 });
