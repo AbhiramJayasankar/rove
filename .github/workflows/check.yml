@@ -14,6 +14,8 @@ jobs:
       - run: npm test
       - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e
+      # The benchmark's oracle route: every task must be solvable through Rove's tools and judged correctly.
+      - run: npm run bench
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

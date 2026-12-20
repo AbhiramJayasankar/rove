@@ -94,7 +94,7 @@ const ALL_SECTIONS = SECTIONS.flat();
 const SECTION_KEYS: Partial<Record<SettingsSection, (keyof Settings)[]>> = {
   model: ["baseUrl", "model", "reasoningEffort", "contextWindow", "maxOutputTokens", "maxImages", "vision", "stream", "modelTimeoutSeconds"],
   instructions: ["systemPrompt", "memory"],
-  browsing: ["maxSteps", "autoCompact", "backgroundTabs", "groupTabs", "keepGoingOnBarClose"],
+  browsing: ["maxSteps", "autoCompact", "checkAnswers", "backgroundTabs", "groupTabs", "keepGoingOnBarClose"],
   tools: ["disabledTools", "siteRules"],
   search: ["webSearch"],
   apps: ["mcpEnabled", "mcpBrowserTools", "mcpRunTasks"],
@@ -451,6 +451,7 @@ export default function Configuration({
             <h2 className="settings-title">{t("Long chats")}</h2>
             <div className="panel behavior-panel">
               {toggleRows([
+                ["checkAnswers", t("Check answers before finishing"), t("When a task has acted on pages, Rove asks the model once more, in a short request, whether the answer matches what the pages showed. If it finds a problem, the task carries on to fix it. Costs one small request per task.")],
                 ["autoCompact", t("Compact automatically"), t("When a chat nears the model's context limit, the model summarizes the earlier part and Rove carries on from the summary. Turn this off to drop the oldest steps instead. You can always compact a chat yourself: type /compact, or use the context ring.")],
               ] as const)}
             </div>

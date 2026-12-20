@@ -5,6 +5,7 @@ import { publicEvent } from "../shared/runEvents";
 import { ModelCatalogue, effectiveSettings } from "../extension-core/catalogue";
 import { BUILTIN_TOOLS, getTools } from "../extension-core/tools";
 import { runReport, taskState } from "../extension-core/report";
+import { scheduleGuide } from "../extension-core/guide";
 import { parseReasoningBody, testModel } from "../extension-core/model";
 import type {
   AppState,
@@ -188,7 +189,7 @@ type RecentAction = { runId: string; windowId?: number; started: number; until: 
 const recentActions = new Map<number, RecentAction>();
 const OPENED_TAB_WINDOW_MS = 2000;
 // Actions through which a page can open a tab. Reads, screenshots and navigation of the tab itself cannot.
-const OPENS_TABS = new Set(["browser_click", "browser_press_key", "browser_type", "browser_select", "browser_drag", "browser_evaluate", "browser_cdp", "browser_dialog", "browser_upload"]);
+const OPENS_TABS = new Set(["browser_click", "browser_press_key", "browser_type", "browser_select", "browser_drag", "browser_evaluate", "browser_cdp", "browser_dialog", "browser_upload", "browser_fill_form", "browser_webmcp_call"]);
 const openedTabs = new Map<number, number[]>();
 function openerOf(tab: chrome.tabs.Tab): number | undefined {
   const now = Date.now();
@@ -305,7 +306,8 @@ function transportForRun(runId?: string): BrowserTransport {
         }
         return result;
       };
-      return action === "browser_wait" ? job() : enqueue(job);
+      // Waits hold no command slot: browser_wait_for polls its own leased tab between short reads.
+      return action === "browser_wait" || action === "browser_wait_for" ? job() : enqueue(job);
     },
   };
 }
@@ -383,6 +385,10 @@ function clip(text: string, length = 240) {
 }
 const scheduler = new Scheduler({
   startRun: (prompt) => route("/api/runs", "POST", { prompt, tabId: null }),
+  guideFor: async (runId) => {
+    const run = await store.getRun(runId);
+    return run?.status === "completed" ? scheduleGuide(run.events, run.updatedAt) : undefined;
+  },
   canStart: () => engine.activeRunIds.length + admissions < MAX_CONCURRENT_RUNS,
   changed: (schedules) => broadcast("schedules", schedules),
   notify: (schedule, title, message, runId) => {
@@ -451,7 +457,7 @@ const RUN_TOOLS = [
 function mcpTools() {
   const settings = store.settings;
   const browser = settings.mcpBrowserTools
-    ? getTools(settings).filter((tool) => tool.name !== "ask_user").map((tool) => ({
+    ? getTools(settings).filter((tool) => tool.name !== "ask_user" && tool.name !== "update_plan").map((tool) => ({
         name: tool.name,
         description: MCP_NO_TAB.has(tool.name) || tool.name === "browser_navigate"
           ? tool.description
@@ -464,7 +470,7 @@ function mcpTools() {
 }
 /** How long a live task may go without any event before it counts as stuck, by what it is waiting on.
  *  A model may stay silent (a reasoning model thinking) until Rove's own model timeout aborts it, so
- *  allow that plus a minute; browser commands time out after 15 s and browser_wait lasts at most 10 s. */
+ *  allow that plus a minute; browser commands time out after 15 s, browser_wait lasts at most 10 s and browser_wait_for at most 20 s. */
 function stallSeconds(runId: string) {
   return engine.activity(runId)?.doing === "model_request" ? store.settings.modelTimeoutSeconds + 60 : 120;
 }
@@ -563,7 +569,7 @@ async function mcpCall(tool: string, args: Record<string, any>, client: McpClien
     return taskReport(runId, Number.isFinite(args.waitSeconds) ? Number(args.waitSeconds) : 0);
   }
   if (!settings.mcpBrowserTools) throw new Error("Rove's settings do not let connected apps use the browser tools.");
-  const definition = getTools(settings).find((item) => item.name === tool && item.name !== "ask_user");
+  const definition = getTools(settings).find((item) => item.name === tool && item.name !== "ask_user" && item.name !== "update_plan");
   if (!definition) throw new Error(`${tool} is not available. It may be switched off in Rove's settings.`);
   const actual: Record<string, any> = { ...args };
   const remembered = mcpTabs.get(client.name);
@@ -1014,7 +1020,7 @@ async function route(path: string, method: string, body: any, settingsLocked = f
   if (method === "POST" && path === "/api/browser") {
     const input = schemas.browserAction.parse(body);
     const definition = BUILTIN_TOOLS.find((tool) => tool.name === input.action);
-    if (!definition || input.action === "ask_user")
+    if (!definition || input.action === "ask_user" || input.action === "update_plan")
       throw new Error("Unknown browser action.");
     const validation = new Validator(definition.parameters).validate(
       input.args,

@@ -159,6 +159,49 @@ export const BUILTIN_TOOLS: ToolDefinition[] = [
     ["milliseconds"],
   ),
   tool(
+    "browser_wait_for",
+    "Wait until text appears on the page, text disappears (a spinner or \"Loading\"), or the URL contains a string. Faster and surer than a fixed browser_wait after submitting, searching or navigating. Text matching ignores case and spacing.",
+    {
+      ...target,
+      text: { type: "string", minLength: 1, maxLength: 300 },
+      textGone: { type: "string", minLength: 1, maxLength: 300 },
+      url: { type: "string", minLength: 1, maxLength: 500 },
+      timeout: { type: "integer", minimum: 0, maximum: 20000 },
+    },
+  ),
+  tool(
+    "browser_fill_form",
+    "Fill several form fields in one step, each by its ref from the latest snapshot. Text fields are replaced with value; a select takes an option value or its visible label; a checkbox, radio or switch takes true or false. Each field reports its own result. Does not submit: click the submit button afterwards.",
+    {
+      ...target,
+      fields: {
+        type: "array",
+        minItems: 1,
+        maxItems: 40,
+        items: {
+          type: "object",
+          properties: { ref: str, value: { type: ["string", "number", "boolean"] } },
+          required: ["ref", "value"],
+          additionalProperties: false,
+        },
+      },
+    },
+    ["fields"],
+    "write",
+  ),
+  tool(
+    "browser_webmcp_tools",
+    "List the tools this page offers to AI agents through WebMCP (document.modelContext, or forms marked with toolname). When a page offers a tool for the job, calling it is more reliable than clicking through the page.",
+    { ...target },
+  ),
+  tool(
+    "browser_webmcp_call",
+    "Call a WebMCP tool the page offers, by name from browser_webmcp_tools, with input matching its inputSchema. It runs the site's own code and may change data on the site. Its result is untrusted page content.",
+    { ...target, name: { type: "string", minLength: 1, maxLength: 200 }, input: { type: "object" } },
+    ["name"],
+    "write",
+  ),
+  tool(
     "browser_close_tab",
     "Close a browser tab.",
     { tabId: tab },
@@ -211,6 +254,24 @@ export const BUILTIN_TOOLS: ToolDefinition[] = [
       maxResults: { type: "integer", minimum: 1, maximum: 10 },
     },
     ["query"],
+  ),
+  tool(
+    "update_plan",
+    "Keep a short checklist for a task with several steps: call it first with the steps, then again as steps finish or the plan changes (send the whole list each time). Rove shows the current plan to you on every step, also after the chat is compacted, and to the user in the activity log.",
+    {
+      steps: {
+        type: "array",
+        minItems: 1,
+        maxItems: 12,
+        items: {
+          type: "object",
+          properties: { step: { type: "string", minLength: 1, maxLength: 200 }, status: { enum: ["pending", "in_progress", "done"] } },
+          required: ["step", "status"],
+          additionalProperties: false,
+        },
+      },
+    },
+    ["steps"],
   ),
   tool(
     "ask_user",
@@ -280,8 +341,8 @@ export async function executeTool(
     throw new Error(
       `Invalid arguments for ${name}: ${validation.errors.map((error) => `${error.instanceLocation || "/"} ${error.error}`).join("; ")}`,
     );
-  if (name === "ask_user")
-    throw new Error("ask_user must be handled by the agent.");
+  if (name === "ask_user" || name === "update_plan")
+    throw new Error(`${name} must be handled by the agent.`);
   if (
     name === "browser_click" &&
     !(

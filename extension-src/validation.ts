@@ -56,6 +56,7 @@ export const settingsSchema = z.pipe(
     groupTabs: z._default(z.boolean(), DEFAULT_SETTINGS.groupTabs),
     keepGoingOnBarClose: z._default(z.boolean(), DEFAULT_SETTINGS.keepGoingOnBarClose),
     autoCompact: z._default(z.boolean(), DEFAULT_SETTINGS.autoCompact),
+    checkAnswers: z._default(z.boolean(), DEFAULT_SETTINGS.checkAnswers),
     webSearch: z._default(z.enum(["off", "exa", "tavily", "parallel"]), "off"),
     mcpEnabled: z._default(z.boolean(), DEFAULT_SETTINGS.mcpEnabled),
     mcpBrowserTools: z._default(z.boolean(), DEFAULT_SETTINGS.mcpBrowserTools),
