@@ -34,6 +34,6 @@ Without `ROVE_BENCH_BASE_URL`, a scripted model follows each task's ideal route 
 
 | Date | Rove | Model | Score | Notes |
 |---|---|---|---|---|
-| 2026-12-19 | 2.14.0 | oracle route | 10/10 | Harness self-check on GitHub Actions, not a model score |
+| 2026-12-20 | 2.14.0 | oracle route | 10/10 | Harness self-check on GitHub Actions, not a model score |
 
 No real-model score is recorded yet: the environment that built this suite had no model endpoint or key. Add a row when you run it, with the model, its endpoint and the date. The tasks are small and local on purpose, so a score here is not comparable with WebVoyager or Online-Mind2Web numbers. A public Online-Mind2Web subset would be the next step for that kind of comparison.
