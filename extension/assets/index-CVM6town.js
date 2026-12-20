@@ -48,7 +48,10 @@ Observe before interacting. Use browser_snapshot to obtain current element refs,
 
 Rove follows [semantic versioning](https://semver.org). The version lives in \`package.json\`; the build copies it into the extension manifest and the app.
 
-## 2.14.0 - 2026-12-19
+## 2.14.0 - 2026-12-20
+
+### Fixed
+- **A confirm or alert in a background tab no longer silently cancels the action.** Chrome closes a dialog in a background tab almost at once, so answering it failed with "No dialog is showing" and the click quietly did nothing. Rove now notices a dialog Chrome closed by itself. \`browser_dialog\` then tells the model what happened and answers the next dialog of the same kind on that tab, for two minutes, the way the model chose, so repeating the action goes through. The new benchmark found this.
 
 ### Added
 - **Clicks check their target.** A click on a snapshot ref refuses a disabled element and hit-tests the point it is about to click. When a cookie banner, dialog or sticky bar covers the element, Rove tries other points on its visible part, and if none reaches it the click fails with the element in the way (\`Element is covered by <div#cookie-banner> ("We use cookies…")\`) instead of clicking that. Partly covered elements are clicked on the part that shows.
