@@ -5,7 +5,8 @@
  * under an "untrusted" heading, so page content cannot pass for the lines Rove writes above it.
  */
 const BUDGET = 64000;
-const TEXT_LIMIT = 8000;
+/** As much as one read may ask for (browser_snapshot's textLimit); the default read is 6,000. */
+const TEXT_LIMIT = 18000;
 const OPTION_LIMIT = 30;
 
 type Data = Record<string, any>;
@@ -13,11 +14,15 @@ export const isSnapshot = (value: unknown): value is Data =>
   !!value && typeof value === "object" && !Array.isArray(value) &&
   Array.isArray((value as Data).elements) && typeof (value as Data).text === "string";
 
+// Anything a reader could take for a line break: white space, control characters, NEL.
+const BREAKS = /[\s\u0000-\u001f\u007f-\u009f]+/g;
 const quote = (value: unknown, limit: number) => {
-  const text = String(value ?? "").replace(/\s+/g, " ").trim();
+  const text = String(value ?? "").replace(BREAKS, " ").trim();
   return JSON.stringify(text.length > limit ? `${text.slice(0, limit - 1)}…` : text);
 };
-const oneLine = (value: unknown, limit: number) => String(value ?? "").replace(/\s+/g, "%20").slice(0, limit);
+const oneLine = (value: unknown, limit: number) => String(value ?? "").replace(BREAKS, "%20").slice(0, limit);
+/** A role or tag name is printed bare, so it must be one: the page writes the role attribute. */
+const word = (value: unknown) => /^[a-z][a-z0-9-]{0,30}$/i.exec(String(value ?? "").trim().split(BREAKS)[0])?.[0];
 
 function link(href: unknown, base: string) {
   const full = oneLine(href, 400);
@@ -28,7 +33,7 @@ function link(href: unknown, base: string) {
   return full;
 }
 function elementLine(element: Data, url: string, detail: "full" | "short" | "bare") {
-  const parts = [`[${element.ref}]`, element.role || element.tag || "element", quote(element.name, detail === "full" ? 240 : 100)];
+  const parts = [`[${element.ref}]`, word(element.role) || word(element.tag) || "element", quote(element.name, detail === "full" ? 240 : 100)];
   if (element.disabled) parts.push("disabled");
   if (element.checked !== undefined && ["checkbox", "radio", "switch"].includes(element.role)) parts.push(element.checked ? "checked" : "unchecked");
   if (detail === "bare") return parts.join(" ");
@@ -48,7 +53,7 @@ function elementLine(element: Data, url: string, detail: "full" | "short" | "bar
 }
 
 /** A page snapshot as compact text, never longer than the budget. */
-export function formatSnapshot(source: Data, textMax = TEXT_LIMIT): string {
+export function formatSnapshot(source: Data): string {
   const url = String(source.url || "");
   const textOffset = Number(source.textOffset) || 0;
   const elementOffset = Number(source.elementOffset) || 0;
@@ -88,7 +93,7 @@ export function formatSnapshot(source: Data, textMax = TEXT_LIMIT): string {
   };
 
   let count = source.elements.length;
-  let output = render(count, "full", textMax, 40);
+  let output = render(count, "full", TEXT_LIMIT, 40);
   if (output.length > BUDGET) output = render(count, "short", 2000, 40);
   if (output.length > BUDGET) output = render(count, "bare", 2000, 20);
   while (output.length > BUDGET && count > 1) {

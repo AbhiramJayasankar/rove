@@ -659,8 +659,9 @@ function snapshotInPage(prefix, options) {
       if (!ref) known.set(el, (ref = globalThis.__rovePrefix + ":" + ++globalThis.__roveCount));
       refs.set(ref, el);
       shown.set(el, { turn, name: label, row: row(el) });
+      // The page writes this attribute: only its first word, and only if it looks like a role.
       const role =
-        el.getAttribute("role") ||
+        /^[a-z]{1,30}$/i.exec((el.getAttribute("role") || "").trim().split(/\s+/)[0])?.[0] ||
         {
           a: "link",
           button: "button",
@@ -1461,7 +1462,7 @@ async function waitForCondition(tabId, args) {
     wanted.textGone && `text "${wanted.textGone}" to disappear`,
     wanted.url && `the URL to contain "${wanted.url}"`,
   ].filter(Boolean);
-  throw new Error(`Timed out after ${timeout} ms waiting for ${parts.join(" and ")}.${last?.url ? ` The tab is at ${last.url}.` : ""} Take a snapshot to see what the page shows before deciding what to do.`);
+  throw new Error(`Timed out after ${timeout} ms waiting for ${parts.join(" and ")}. Take a snapshot to see where the tab is and what the page shows before deciding what to do.`);
 }
 
 // browser_fill_form: several fields in one step. Text goes in through native input (like browser_type);
@@ -1686,9 +1687,16 @@ async function withPageChange(tabId, frameId, act) {
   if (!after || (before && after.url !== before.url)) {
     // A navigation: let the new page load before reading it.
     await waitForLoad(tabId);
+    after = await digest(tabId, frameId);
+  }
+  // An action in a frame is judged by that frame. Only when the frame is gone (its link replaced the
+  // whole page) is the tab's own page the answer; one that is merely not readable yet stays unknown.
+  let inFrame = !!frameId;
+  if (frameId && !after && !(await framesFor(tabId)).some((frame) => frame.id === frameId)) {
+    inFrame = false;
     after = await digest(tabId);
   }
-  return { ...result, pageChange: describePageChange(before, after) };
+  return { ...result, ...(inFrame ? { frameId } : {}), pageChange: describePageChange(before, after) };
 }
 function settle() {
   return new Promise((resolve) => setTimeout(resolve, 200));

@@ -160,6 +160,26 @@ describe("guards in the agent loop", () => {
     await until(() => !ctx.engine.activeRunId);
     expect(execute.mock.calls.some((c) => c[0] === "browser_webmcp_call")).toBe(false);
   });
+  it.each([
+    ["the page after it cannot be read", { navigatedTo: "https://bank.example/", title: "Bank", addedText: ["Balance 500"] }],
+    ["the page before it could not be read", { url: "https://bank.example/", note: "Rove could not compare the page before and after this action." }],
+  ])("withholds a click that ends on a blocked site when %s", async (_how, pageChange) => {
+    const fetchMock = vi.fn().mockImplementation(async () => response("Done."));
+    fetchMock.mockResolvedValueOnce(response(null, [call("c", "browser_click", { tabId: 7, ref: "a:1" })]));
+    vi.stubGlobal("fetch", fetchMock);
+    const execute = vi.fn(async (name: string) => {
+      if (name === "browser_click") return { clicked: true, tabId: 7, pageChange };
+      if (name === "browser_screenshot") return { tabId: 7, dataUrl: "data:image/png;base64,YQ==" };
+      throw new Error("Debugger busy");
+    });
+    const ctx = setup({ vision: true, siteRules: [{ pattern: "bank.example", action: "block" }] }, execute as any);
+    ctx.engine.start("Go.", 7);
+    await until(() => !ctx.engine.activeRunId);
+    for (const [, init] of fetchMock.mock.calls) {
+      const sent = JSON.stringify(await bodyJson(init.body));
+      expect(sent).not.toMatch(/Balance|https:\/\/bank|image_url/);
+    }
+  });
   it("asks when it cannot read whether a WebMCP tool is consequential", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(response(null, [call("p", "browser_webmcp", { tabId: 7, name: "x" })])).mockResolvedValueOnce(response("Stopped.")));
     const ctx = setup({ approvalMode: "never" }, vi.fn().mockRejectedValue(new Error("Page not ready")));
@@ -191,6 +211,19 @@ describe("guards in the agent loop", () => {
         expect(sent).not.toContain("image_url");
       }
       expect(JSON.stringify(await bodyJson(fetchMock.mock.calls[1][1].body))).toContain("the user will be asked");
+    });
+    it("asks before reading a frame that turned out to show such a site", async () => {
+      const fetchMock = vi.fn().mockImplementation(async () => response("Done."));
+      const read = () => response(null, [call("s", "browser_snapshot", { tabId: 7, frameId: "f1" })]);
+      fetchMock.mockResolvedValueOnce(read()).mockResolvedValueOnce(read());
+      vi.stubGlobal("fetch", fetchMock);
+      const ctx = setup({ approvalMode: "never", siteRules }, vi.fn().mockResolvedValue({ ...bank, frameId: "f1" }));
+      const run = ctx.engine.start("Go.", 7);
+      await until(() => run.status === "awaiting_approval");
+      expect(JSON.stringify(await bodyJson(fetchMock.mock.calls[1][1].body))).not.toContain("Balance");
+      ctx.engine.approve(run.id, eventsOf(run).findLast((event) => event.type === "approval_required")!.data.id, true);
+      await until(() => !ctx.engine.activeRunId);
+      expect(JSON.stringify(await bodyJson(fetchMock.mock.calls[2][1].body))).toContain("Balance");
     });
     it("still reads the page a click opened on any other site", async () => {
       const fetchMock = vi.fn().mockImplementation(async () => response("Done."));

@@ -64,6 +64,8 @@ type Active = {
   /** Compact before the next step (asked for while the task runs). */
   compactRequest?: { instructions?: string };
   /** The newest picture the model was given in this turn. */
+  /** Frames found to show a site the user wants to be asked about: the tab's own address does not say so. */
+  heldFrames?: Map<string, string>;
   /** The newest picture the model was sent. */
   lastImage?: { data: string; tabId?: number; eventId: number };
   /** The newest picture taken, sent or not: the answer check looks at it. */
@@ -171,20 +173,23 @@ function withoutImage(result: any): any {
 }
 
 /** The blocked host a browser result reports being on, if any. */
-function blockedLanding(settings: Settings, result: any): string | undefined {
-  if (!result || typeof result !== "object" || typeof result.url !== "string") return undefined;
-  const host = hostOf(result.url);
-  return ruleFor(settings.siteRules ?? [], host)?.action === "block" ? host : undefined;
+export function blockedLanding(settings: Pick<Settings, "siteRules">, result: any): string | undefined {
+  return landings(result).find((host) => ruleFor(settings.siteRules ?? [], host)?.action === "block");
+}
+/** Every site a result carries something from: the page it read, and where the action ended up. */
+function landings(result: any): string[] {
+  if (!result || typeof result !== "object") return [];
+  return [result.pageChange?.navigatedTo, result.pageChange?.url, result.url, result.page?.url]
+    .flatMap((url) => (typeof url === "string" ? hostOf(url) ?? [] : []));
 }
 
 /** The site an action ended on, when the user's rules say to ask before anything there and this action
  *  was not approved for that rule (a redirect, or a link that leads to it). */
 export function askLanding(settings: Pick<Settings, "siteRules">, result: any, approvedPattern?: string): string | undefined {
-  const url = result?.pageChange?.navigatedTo ?? result?.url;
-  if (typeof url !== "string") return undefined;
-  const host = hostOf(url);
-  const rule = ruleFor(settings.siteRules ?? [], host);
-  return rule?.action === "ask" && rule.pattern !== approvedPattern ? host : undefined;
+  return landings(result).find((host) => {
+    const rule = ruleFor(settings.siteRules ?? [], host);
+    return rule?.action === "ask" && rule.pattern !== approvedPattern;
+  });
 }
 /** What is left of a result once the page it ended on is held back. */
 export function withheld(result: any, site: string) {
@@ -192,7 +197,7 @@ export function withheld(result: any, site: string) {
     ...(Number.isInteger(result?.tabId) ? { tabId: result.tabId } : {}),
     done: true,
     site,
-    message: `The action worked and the tab is now on ${site}. The user's site rules say to ask before acting on or reading that site, so its content is held back. If the task needs it, call the tool you need there and the user will be asked.`,
+    message: `The action worked and ended on ${site}. The user's site rules say to ask before acting on or reading that site, so its content is held back. If the task needs it, call the tool you need there and the user will be asked.`,
   };
 }
 
@@ -423,6 +428,8 @@ export class AgentEngine {
   private targetHost(active: Active, name: string, args: Record<string, any>): string | undefined {
     if (NO_TAB_TOOLS.includes(name)) return undefined;
     if (name === "browser_navigate") return hostOf(String(args.url ?? ""));
+    const held = args.frameId && active.heldFrames?.get(String(args.frameId));
+    if (held) return held;
     const tabId = args.tabId ?? active.selectedTab;
     const tab = this.options.transport.status().tabs.find((item) => item.id === tabId);
     return tab ? hostOf(tab.url) : undefined;
@@ -1112,9 +1119,13 @@ export class AgentEngine {
                 const landing = askLanding(settings, result, rule?.pattern);
                 if (landing) {
                   unseen = true;
+                  const frameId = result?.frameId ?? args.frameId;
+                  if (frameId) (active.heldFrames ??= new Map()).set(String(frameId), landing);
                   result = withheld(result, landing);
+                } else if (result?.blocked) {
+                  unseen = true; // A picture of the tab could show what was just withheld.
                 } else if (result?.pageChange?.navigatedTo && !result.blocked && settings.approvalMode !== "always" && !settings.disabledTools.includes("browser_snapshot")) {
-                  const page = await transport.execute("browser_snapshot", { tabId: result.tabId ?? active.selectedTab }, signal)
+                  const page = await transport.execute("browser_snapshot", { tabId: result.tabId ?? active.selectedTab, ...(result.frameId ? { frameId: result.frameId } : {}) }, signal)
                     .catch((error) => {
                       if (signal.aborted || error instanceof CheckpointError) throw error;
                       return undefined; // The action itself worked; the model can still take a snapshot.
@@ -1178,6 +1189,8 @@ export class AgentEngine {
                   { type: "image_url", image_url: { url: picture } },
                 ],
               });
+            // The last picture is no longer the page after the last action, so the answer check goes without.
+            if (unseen) active.newestImage = undefined;
             const shouldCapture =
               actionExecuted &&
               !unseen &&

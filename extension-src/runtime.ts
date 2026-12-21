@@ -1,5 +1,5 @@
 import { Validator } from "@cfworker/json-schema";
-import { AgentEngine, MAX_CONCURRENT_RUNS, askLanding, contextBaseline, withheld } from "../extension-core/agent";
+import { AgentEngine, MAX_CONCURRENT_RUNS, askLanding, blockedLanding, contextBaseline, withheld } from "../extension-core/agent";
 import { conversationHistory, expandedRequests, historyBeforeEdit } from "../extension-core/conversation";
 import { publicEvent } from "../shared/runEvents";
 import { ModelCatalogue, effectiveSettings } from "../extension-core/catalogue";
@@ -474,7 +474,7 @@ function forConnectedApp(tool: string, result: any, wantsSnapshot: boolean) {
       ...(result.siteTools ? { siteTools: result.siteTools } : {}),
       ...(warning ? { securityWarning: warning } : {}),
     };
-  return formatSnapshot(warning ? { ...result, securityWarning: warning } : result, 18000);
+  return formatSnapshot(warning ? { ...result, securityWarning: warning } : result);
 }
 /** Where a tool answers a connected app differently from Rove's own agent, its description says so. */
 function describeForApp(name: string, description: string) {
@@ -636,12 +636,12 @@ async function mcpCall(tool: string, args: Record<string, any>, client: McpClien
     else if (Number.isInteger(actual.tabId)) mcpTabs.set(client.name, actual.tabId);
     if (tool === "browser_tabs") tabs = result;
     // A redirect or a click can land on a site other than the one the rule was checked for.
-    const landed = tool === "browser_tabs" ? undefined : hostOf(String(result?.pageChange?.navigatedTo ?? result?.url ?? ""));
-    if (ruleFor(settings.siteRules ?? [], landed)?.action === "block")
+    const landed = tool === "browser_tabs" ? undefined : blockedLanding(settings, result);
+    if (landed)
       throw new Error(`This action ended on ${landed}, which the user's site rules in Rove block, so its content was withheld. Do not retry it or look for another way to reach this site.`);
     const unasked = tool === "browser_tabs" ? undefined : askLanding(settings, result);
     if (unasked)
-      return { ...withheld(result, unasked), message: `The action worked and the tab is now on ${unasked}. The user's site rules in Rove say to ask before acting on or reading that site, so its content is held back. Ask the user to allow ${unasked} in Rove (Settings > Tools > Sites) first.` };
+      return { ...withheld(result, unasked), message: `The action worked and ended on ${unasked}. The user's site rules in Rove say to ask before acting on or reading that site, so its content is held back. Ask the user to allow ${unasked} in Rove (Settings > Tools > Sites) first.` };
     return forConnectedApp(tool, result, wantsSnapshot);
   } finally {
     mcpLastAction = Date.now();
