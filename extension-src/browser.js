@@ -360,7 +360,6 @@ async function attach(tabId, verify = false, recover = false) {
     sessions: new Map(),
     contexts: new Map(),
     epoch: Date.now(),
-    counter: 0,
     dialog: null,
     dialogWaiters: new Set(),
     controller: new AbortController(),
@@ -559,7 +558,14 @@ async function elementOperation(tabId, frameId, ref, body, extra = {}) {
   return { frame, result: await evaluate(tabId, frame, expression) };
 }
 function snapshotInPage(prefix, options) {
-  globalThis.__roveRefs = new Map();
+  // A ref belongs to its element for as long as the element stays in this document, so a second
+  // snapshot (a query, the next page of elements) leaves the refs already handed out working.
+  // The prefix is new for every document: a ref from an earlier page can never match here.
+  const refs = (globalThis.__roveRefs ??= new Map());
+  const known = (globalThis.__roveKnown ??= new WeakMap());
+  globalThis.__rovePrefix ??= prefix;
+  globalThis.__roveCount ??= 0;
+  for (const [ref, el] of refs) if (!el.isConnected) refs.delete(ref);
   const elements = [],
     textChunks = [],
     seen = new Set();
@@ -574,6 +580,15 @@ function snapshotInPage(prefix, options) {
       s.display !== "none"
     );
   };
+  // A label that wraps its field also holds the field's own text (every option of a select).
+  const labelText = (el) => {
+    const label = el.labels?.[0];
+    if (!label) return "";
+    if (!label.contains(el)) return label.textContent;
+    const copy = label.cloneNode(true);
+    for (const control of copy.querySelectorAll("select,textarea,input,button,script,style")) control.remove();
+    return copy.textContent.trim();
+  };
   const name = (el) => {
     const labelled = (el.getAttribute("aria-labelledby") || "")
       .split(/\s+/)
@@ -583,7 +598,7 @@ function snapshotInPage(prefix, options) {
     return (
       el.getAttribute("aria-label") ||
       labelled ||
-      el.labels?.[0]?.textContent ||
+      labelText(el) ||
       el.getAttribute("alt") ||
       el.getAttribute("title") ||
       el.getAttribute("placeholder") ||
@@ -632,8 +647,9 @@ function snapshotInPage(prefix, options) {
         elements.length >= options.elementLimit
       )
         continue;
-      const ref = prefix + ":" + (index + 1);
-      globalThis.__roveRefs.set(ref, el);
+      let ref = known.get(el);
+      if (!ref) known.set(el, (ref = globalThis.__rovePrefix + ":" + ++globalThis.__roveCount));
+      refs.set(ref, el);
       const role =
         el.getAttribute("role") ||
         {
@@ -712,6 +728,12 @@ function snapshotInPage(prefix, options) {
       options.elementOffset + options.elementLimit < totalElements,
   };
 }
+// Short, and new each time: seconds since 1970 in base 36, always moving forward within a worker.
+let lastPrefix = 0;
+function documentPrefix() {
+  lastPrefix = Math.max(lastPrefix + 1, Math.floor(Date.now() / 1000));
+  return (lastPrefix % 36 ** 4).toString(36);
+}
 async function snapshot(tabId, frameId, args = {}) {
   const options = {
     textOffset: args.textOffset ?? 0,
@@ -723,9 +745,9 @@ async function snapshot(tabId, frameId, args = {}) {
   };
   for (const [key, min, max] of [
     ["textOffset", 0, Number.MAX_SAFE_INTEGER],
-    ["textLimit", 100, 18000],
+    ["textLimit", 0, 18000],
     ["elementOffset", 0, Number.MAX_SAFE_INTEGER],
-    ["elementLimit", 1, 200],
+    ["elementLimit", 0, 200],
   ]) {
     if (
       !Number.isSafeInteger(options[key]) ||
@@ -735,12 +757,11 @@ async function snapshot(tabId, frameId, args = {}) {
       throw new Error(`${key} must be an integer from ${min} to ${max}.`);
   }
   const tab = await ensureTab(tabId),
-    frame = await frameContext(tab.id, frameId),
-    state = attached.get(tab.id);
+    frame = await frameContext(tab.id, frameId);
   const data = await evaluate(
     tab.id,
     frame,
-    `(${snapshotInPage.toString()})(${JSON.stringify(`${state.epoch}-${++state.counter}`)},${JSON.stringify(options)})`,
+    `(${snapshotInPage.toString()})(${JSON.stringify(documentPrefix())},${JSON.stringify(options)})`,
   );
   const frames = await framesFor(tab.id);
   return {

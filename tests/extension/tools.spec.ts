@@ -79,7 +79,7 @@ test('cross-origin iframe snapshots route refs and native input into the correct
   await expect(target.frameLocator('iframe').locator('#frame-result')).toHaveText('Frame clicked');
 });
 
-test('snapshot pagination reports complete totals and invalidates previous frame references', async () => {
+test('snapshot pagination reports complete totals; a ref lasts until its page goes', async () => {
   await openFixture('/long');
   const first = await action('browser_snapshot', { textLimit: 1000, elementLimit: 20 });
   expect(first.text.length).toBe(1000);
@@ -93,15 +93,26 @@ test('snapshot pagination reports complete totals and invalidates previous frame
   expect(next.elementOffset).toBe(20);
   expect(next.elements[0].name).toBe('Action 20');
   expect(next.text).not.toBe(first.text);
-  const stale = await rawApi('/api/browser', 'POST', { action: 'browser_click', args: { tabId, ref: first.elements[0].ref } });
-  expect(stale.ok).toBe(false);
-  expect(stale.error).toMatch(/stale|another frame/i);
+  // A ref from the first snapshot still works after the second, and the same element keeps it.
+  const again = await action('browser_snapshot', { textLimit: 0, elementLimit: 20 });
+  expect(again.elements.map((el: any) => el.ref)).toEqual(first.elements.map((el: any) => el.ref));
+  expect(again.text).toBe('');
+  expect((await action('browser_snapshot', { elementLimit: 0 })).elements).toEqual([]);
+  await action('browser_click', { ref: first.elements[0].ref });
+  await expect(target.locator('body')).toHaveAttribute('data-clicked', '0');
   await action('browser_click', { ref: next.elements[0].ref });
   await expect(target.locator('body')).toHaveAttribute('data-clicked', '20');
   const last = await action('browser_snapshot', { elementOffset: 100, elementLimit: 20, textOffset: first.textLength, textLimit: 100 });
   expect(last.elements).toHaveLength(10);
   expect(last.hasMoreElements).toBe(false);
   expect(last.text).toBe('');
+  // After a reload the same positions hold new elements: old refs are refused, never reused.
+  await action('browser_history', { direction: 'reload' });
+  const fresh = await action('browser_snapshot', { elementLimit: 20 });
+  expect(fresh.elements.some((el: any) => el.ref === first.elements[0].ref)).toBe(false);
+  const stale = await rawApi('/api/browser', 'POST', { action: 'browser_click', args: { tabId, ref: first.elements[0].ref } });
+  expect(stale.ok).toBe(false);
+  expect(stale.error).toMatch(/stale|another frame/i);
   expect(last.hasMoreText).toBe(false);
 });
 

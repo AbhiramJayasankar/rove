@@ -3,6 +3,7 @@ import http from "node:http";
 import path from "node:path";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { DEFAULT_SETTINGS } from "../../shared/defaults";
+import { readResult } from "../snapshot-text";
 import { TASKS, type BenchTask, type Recorded, type Step } from "./tasks";
 
 // Runs every task in tasks.ts through the real unpacked extension.
@@ -40,7 +41,7 @@ function toolResults(messages: any[]): any[] {
     .filter((message) => message.role === "tool")
     .map((message) => {
       try {
-        return JSON.parse(message.content);
+        return readResult(message.content);
       } catch {
         return {};
       }

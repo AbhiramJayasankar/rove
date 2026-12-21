@@ -1,3 +1,4 @@
+import { readResult } from "../snapshot-text";
 import {
   test,
   expect,
@@ -165,7 +166,7 @@ test.beforeAll(async () => {
           : call("browser_snapshot", {});
       else if (!results.length) message = call("browser_snapshot", {});
       else if (results.length === 1) {
-        const s = JSON.parse(results[0].content);
+        const s = readResult(results[0].content);
         message = call("browser_type", {
           ref: s.elements.find((e: any) => e.name === "Your name").ref,
           text: "Native Rove",
@@ -173,7 +174,7 @@ test.beforeAll(async () => {
         });
       } else if (results.length === 2) message = call("browser_snapshot", {});
       else if (results.length === 3) {
-        const s = JSON.parse(results[2].content);
+        const s = readResult(results[2].content);
         message = call("browser_click", {
           ref: s.elements.find((e: any) => e.name === "Save greeting").ref,
         });

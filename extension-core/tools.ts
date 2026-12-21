@@ -43,20 +43,20 @@ export const BUILTIN_TOOLS: ToolDefinition[] = [
   tool("browser_tabs", "List Chrome tabs and their IDs."),
   tool(
     "browser_navigate",
-    "Navigate a tab to an HTTP(S) URL, or open a new tab. Observe the result before interacting.",
+    "Navigate a tab to an HTTP(S) URL, or open a new tab. Returns a snapshot of the page, so no separate browser_snapshot is needed.",
     { url: str, tabId: tab, newTab: { type: "boolean" } },
     ["url"],
     "write",
   ),
   tool(
     "browser_snapshot",
-    "Read page text and actionable element refs. Use query to find matching labels/links, viewportOnly for visible controls, or nextElementOffset to paginate. Prefer refs over coordinate guesses. Refs expire after fresh snapshots or page changes.",
+    "Read page text and actionable element refs. Use query to find matching labels/links, viewportOnly for visible controls, elementOffset and textOffset for more, elementLimit 0 for text only, or textLimit 0 for controls only. Prefer refs over coordinate guesses. A ref works until its element leaves the page or the page changes.",
     {
       ...target,
       textOffset: { type: "integer", minimum: 0 },
-      textLimit: { type: "integer", minimum: 100, maximum: 18000 },
+      textLimit: { type: "integer", minimum: 0, maximum: 18000 },
       elementOffset: { type: "integer", minimum: 0 },
-      elementLimit: { type: "integer", minimum: 1, maximum: 200 },
+      elementLimit: { type: "integer", minimum: 0, maximum: 200 },
       query: { type: "string", maxLength: 200 },
       viewportOnly: { type: "boolean" },
     },
@@ -68,7 +68,7 @@ export const BUILTIN_TOOLS: ToolDefinition[] = [
   ),
   tool(
     "browser_click",
-    "Click a current snapshot ref or viewport x/y coordinates. This may submit forms or perform external actions.",
+    "Click a current snapshot ref or viewport x/y coordinates. This may submit forms or perform external actions. If it opens another page, the result includes that page's snapshot.",
     {
       ...target,
       ref: str,

@@ -112,6 +112,10 @@ test("Claude Code-style client: tools appear once Rove connects, and browser too
   expect(textOf(await client.call("browser_snapshot"))).toMatch(/No tab yet/);
   const opened = JSON.parse(textOf(await client.call("browser_navigate", { url: origin + "/one", newTab: true })));
   expect(opened.tabId).toBeGreaterThan(0);
+  // Opening a page costs an app little: what it is, not everything on it, unless asked.
+  expect(opened).toMatchObject({ url: origin + "/one", textStart: expect.stringContaining("Hello from /one") });
+  expect(Array.isArray(opened.elements)).toBe(false);
+  expect(textOf(await client.call("browser_navigate", { url: origin + "/one", tabId: opened.tabId, snapshot: true }))).toMatch(/^tabId: \d+\nurl: /);
   const group = await ui.evaluate(async (id) => {
     const tab = await chrome.tabs.get(id);
     return tab.groupId >= 0 ? (await chrome.tabGroups.get(tab.groupId)).title : null;

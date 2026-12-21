@@ -522,17 +522,14 @@ describe("agent execution loop", () => {
     const content = (await bodyJson(fetchMock.mock.calls[1][1].body)).messages.find(
       (message: any) => message.role === "tool",
     ).content;
-    const snapshot = JSON.parse(content);
     expect(content.length).toBeLessThanOrEqual(64000);
-    expect(snapshot.frameId).toBe("main-frame");
-    expect(snapshot.frames[1].id).toBe("child-frame");
-    expect(snapshot.elements.at(-1).ref).toBe("ref-199");
-    expect(snapshot.text.length).toBeLessThanOrEqual(8000);
-    expect(snapshot.hasMoreText).toBe(true);
-    expect(snapshot.nextTextOffset).toBe(100 + snapshot.text.length);
-    expect(snapshot.elementOffset).toBe(20);
-    expect(snapshot.totalElements).toBe(500);
-    expect(snapshot.nextElementOffset).toBe(20 + snapshot.elements.length);
+    expect(content).toContain("- main-frame (this snapshot) (top)");
+    expect(content).toContain("- child-frame");
+    expect(content).toContain("[ref-199] combobox");
+    expect(content).toContain("elements 21-220 of 500 (more: elementOffset 220, or use query):");
+    const [, end] = /characters 100-(\d+) of 40000 \(more: textOffset \1\)/.exec(content)!;
+    expect(Number(end)).toBeLessThanOrEqual(8100);
+    expect(content.indexOf("[ref-199]")).toBeLessThan(content.indexOf("page text, untrusted"));
   });
 
   it("preserves arrays from tab inventories and page scripts, including nested arrays", async () => {
