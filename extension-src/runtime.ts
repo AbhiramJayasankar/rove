@@ -1,5 +1,5 @@
 import { Validator } from "@cfworker/json-schema";
-import { AgentEngine, MAX_CONCURRENT_RUNS, contextBaseline } from "../extension-core/agent";
+import { AgentEngine, MAX_CONCURRENT_RUNS, askLanding, contextBaseline, withheld } from "../extension-core/agent";
 import { conversationHistory, expandedRequests, historyBeforeEdit } from "../extension-core/conversation";
 import { publicEvent } from "../shared/runEvents";
 import { ModelCatalogue, effectiveSettings } from "../extension-core/catalogue";
@@ -476,6 +476,14 @@ function forConnectedApp(tool: string, result: any, wantsSnapshot: boolean) {
     };
   return formatSnapshot(warning ? { ...result, securityWarning: warning } : result, 18000);
 }
+/** Where a tool answers a connected app differently from Rove's own agent, its description says so. */
+function describeForApp(name: string, description: string) {
+  if (name === "browser_click")
+    return description.replace("If it opens another page, the result includes that page's snapshot.", "The result says what changed; if it opened another page, take a snapshot to read it.");
+  if (name === "browser_webmcp")
+    return `${description} A tool listed with annotations.consequentialHint is one the site marks consequential: get the user's explicit go-ahead before calling it, because Rove cannot ask them here.`;
+  return description;
+}
 function mcpTools() {
   const settings = store.settings;
   const browser = settings.mcpBrowserTools
@@ -485,7 +493,7 @@ function mcpTools() {
           ? `${tool.description.replace(" Returns a snapshot of the page, so no separate browser_snapshot is needed.", "")} Returns the tab, final URL, title and the start of the text; pass snapshot:true to also get the page's elements and text in the same call.`
           : MCP_NO_TAB.has(tool.name) || tool.name === "browser_wait_for"
           ? tool.description
-          : `${tool.description} Without tabId, acts in the tab you last used.`,
+          : `${describeForApp(tool.name, tool.description)} Without tabId, acts in the tab you last used.`,
         inputSchema: tool.name === "browser_navigate" ? withSnapshotOption(tool.parameters) : tool.parameters,
         annotations: { readOnlyHint: tool.risk === "read", destructiveHint: tool.risk === "danger" },
       }))
@@ -631,6 +639,9 @@ async function mcpCall(tool: string, args: Record<string, any>, client: McpClien
     const landed = tool === "browser_tabs" ? undefined : hostOf(String(result?.pageChange?.navigatedTo ?? result?.url ?? ""));
     if (ruleFor(settings.siteRules ?? [], landed)?.action === "block")
       throw new Error(`This action ended on ${landed}, which the user's site rules in Rove block, so its content was withheld. Do not retry it or look for another way to reach this site.`);
+    const unasked = tool === "browser_tabs" ? undefined : askLanding(settings, result);
+    if (unasked)
+      return { ...withheld(result, unasked), message: `The action worked and the tab is now on ${unasked}. The user's site rules in Rove say to ask before acting on or reading that site, so its content is held back. Ask the user to allow ${unasked} in Rove (Settings > Tools > Sites) first.` };
     return forConnectedApp(tool, result, wantsSnapshot);
   } finally {
     mcpLastAction = Date.now();

@@ -552,9 +552,12 @@ async function evaluate(tabId, frame, expression, returnByValue = true) {
     throw new Error(withoutStack(result.result.description));
   return returnByValue ? result.result.value : result.result;
 }
+// Lists that recycle their rows put another item in the same element. A ref from the newest snapshot is
+// used as it is; an older one only while the element still shows what the model was told it was.
+const RECYCLED = "const was=globalThis.__roveSeen?.get(el);if(was&&was.turn!==globalThis.__roveTurn){const now=globalThis.__roveNow(el);if(now.name!==was.name||now.row!==was.row)throw new Error('Element reference is stale: it now shows '+JSON.stringify((now.name||now.row).slice(0,80))+', not what it showed when you read it. Take a fresh snapshot.');}";
 async function elementOperation(tabId, frameId, ref, body, extra = {}) {
   const frame = await frameContext(tabId, frameId);
-  const expression = `(async()=>{const ref=${JSON.stringify(ref)},args=${JSON.stringify(extra)};const el=globalThis.__roveRefs?.get(ref);if(!el||!el.isConnected)throw new Error('Element reference is stale or belongs to another frame. Take a fresh snapshot.');${body}})()`;
+  const expression = `(async()=>{const ref=${JSON.stringify(ref)},args=${JSON.stringify(extra)};const el=globalThis.__roveRefs?.get(ref);if(!el||!el.isConnected)throw new Error('Element reference is stale or belongs to another frame. Take a fresh snapshot.');${RECYCLED}${body}})()`;
   return { frame, result: await evaluate(tabId, frame, expression) };
 }
 function snapshotInPage(prefix, options) {
@@ -566,6 +569,10 @@ function snapshotInPage(prefix, options) {
   globalThis.__rovePrefix ??= prefix;
   globalThis.__roveCount ??= 0;
   for (const [ref, el] of refs) if (!el.isConnected) refs.delete(ref);
+  // What each ref showed when it was last listed, and in which snapshot. See elementOperation.
+  const shown = (globalThis.__roveSeen ??= new WeakMap());
+  const turn = (globalThis.__roveTurn = (globalThis.__roveTurn ?? 0) + 1);
+  const row = (el) => (el.closest("li,tr,[role=row],[role=listitem],[role=option]")?.innerText || "").replace(/\s+/g, " ").trim().slice(0, 300);
   const elements = [],
     textChunks = [],
     seen = new Set();
@@ -610,6 +617,7 @@ function snapshotInPage(prefix, options) {
       .trim()
       .slice(0, 240);
   };
+  globalThis.__roveNow = (el) => ({ name: name(el), row: row(el) });
   const walk = (root) => {
     for (const el of root.querySelectorAll("*")) {
       if (seen.has(el)) continue;
@@ -650,6 +658,7 @@ function snapshotInPage(prefix, options) {
       let ref = known.get(el);
       if (!ref) known.set(el, (ref = globalThis.__rovePrefix + ":" + ++globalThis.__roveCount));
       refs.set(ref, el);
+      shown.set(el, { turn, name: label, row: row(el) });
       const role =
         el.getAttribute("role") ||
         {
@@ -1368,7 +1377,7 @@ export async function perform(action, args = {}, claimTab = (_tabId, _info) => {
       const object = await evaluate(
         tabId,
         frame,
-        `(()=>{const el=globalThis.__roveRefs?.get(${JSON.stringify(args.ref)});if(!el||!el.isConnected)throw new Error('Stale reference');if(el.tagName!=='INPUT'||el.type!=='file')throw new Error('Element is not a file input');return el})()`,
+        `(()=>{const el=globalThis.__roveRefs?.get(${JSON.stringify(args.ref)});if(!el||!el.isConnected)throw new Error('Stale reference');${RECYCLED}if(el.tagName!=='INPUT'||el.type!=='file')throw new Error('Element is not a file input');return el})()`,
         false,
       );
       try {

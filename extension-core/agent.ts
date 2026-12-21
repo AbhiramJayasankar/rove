@@ -68,8 +68,6 @@ type Active = {
   lastImage?: { data: string; tabId?: number; eventId: number };
   /** The newest picture taken, sent or not: the answer check looks at it. */
   newestImage?: { data: string; tabId?: number; eventId: number };
-  /** WebMCP tools the page marked consequential (annotations.consequentialHint): always asked first. */
-  consequentialTools?: Set<string>;
   /** The model's checklist from update_plan, shown to it on every step of this turn. */
   plan?: { step: string; status: string }[];
 };
@@ -177,6 +175,25 @@ function blockedLanding(settings: Settings, result: any): string | undefined {
   if (!result || typeof result !== "object" || typeof result.url !== "string") return undefined;
   const host = hostOf(result.url);
   return ruleFor(settings.siteRules ?? [], host)?.action === "block" ? host : undefined;
+}
+
+/** The site an action ended on, when the user's rules say to ask before anything there and this action
+ *  was not approved for that rule (a redirect, or a link that leads to it). */
+export function askLanding(settings: Pick<Settings, "siteRules">, result: any, approvedPattern?: string): string | undefined {
+  const url = result?.pageChange?.navigatedTo ?? result?.url;
+  if (typeof url !== "string") return undefined;
+  const host = hostOf(url);
+  const rule = ruleFor(settings.siteRules ?? [], host);
+  return rule?.action === "ask" && rule.pattern !== approvedPattern ? host : undefined;
+}
+/** What is left of a result once the page it ended on is held back. */
+export function withheld(result: any, site: string) {
+  return {
+    ...(Number.isInteger(result?.tabId) ? { tabId: result.tabId } : {}),
+    done: true,
+    site,
+    message: `The action worked and the tab is now on ${site}. The user's site rules say to ask before acting on or reading that site, so its content is held back. If the task needs it, call the tool you need there and the user will be asked.`,
+  };
 }
 
 /** The system message every request starts with. */
@@ -535,6 +552,19 @@ export class AgentEngine {
     this.setStatus(active, status, message);
   }
   /** One short request that checks the final answer against the newest evidence. Never fails the run. */
+  /** Why a WebMCP call must be confirmed, or undefined when the page does not mark it consequential. */
+  private async isConsequential(transport: BrowserTransport, args: Record<string, any>, signal: AbortSignal): Promise<string | undefined> {
+    try {
+      const listed = await transport.execute("browser_webmcp_tools", { tabId: args.tabId, ...(args.frameId ? { frameId: args.frameId } : {}) }, signal);
+      if (!Array.isArray(listed?.tools)) return "Rove could not check whether the site marks this action consequential";
+      return listed.tools.some((tool: any) => String(tool?.name) === String(args.name) && tool?.annotations?.consequentialHint)
+        ? "the site marks this action consequential"
+        : undefined;
+    } catch (error) {
+      if (signal.aborted || error instanceof CheckpointError) throw error;
+      return "Rove could not check whether the site marks this action consequential";
+    }
+  }
   private async checkAnswer(active: Active, settings: Settings, modelInfo: ModelInfo | null, messages: any[], answer: string) {
     const signal = active.controller.signal;
     const started = Date.now();
@@ -1002,6 +1032,7 @@ export class AgentEngine {
             });
             let result: any;
             let actionExecuted = false;
+            let unseen = false; // The action ended on a site the user wants to be asked about first.
             if (name === "update_plan") {
               const steps = (Array.isArray(args.steps) ? args.steps : [])
                 .filter((item: any) => item && typeof item.step === "string" && item.step.trim())
@@ -1030,8 +1061,10 @@ export class AgentEngine {
               // The user's site rules override the general approval mode for that site.
               const forced = rule?.action === "ask";
               // A WebMCP tool the site itself marks consequential is always confirmed, whatever the mode.
+              // Read from the page now, not from an earlier listing the model may have skipped or made elsewhere.
               const consequential =
-                name === "browser_webmcp_call" && !!active.consequentialTools?.has(String(args.name));
+                name === "browser_webmcp_call" && !forced && rule?.action !== "block" &&
+                (await this.isConsequential(transport, args, signal));
               if (forced || consequential) needsApproval = true;
               else if (
                 rule?.action === "allow" &&
@@ -1052,9 +1085,9 @@ export class AgentEngine {
                   {
                     tool: name,
                     args: structuredClone(args),
-                    ...(forced ? { site: host, reason: "site rule" } : consequential ? { site: host, reason: "the site marks this action consequential" } : {}),
+                    ...(forced ? { site: host, reason: "site rule" } : consequential ? { site: host, reason: consequential } : {}),
                   },
-                  forced || consequential,
+                  forced || !!consequential,
                 ))
               )
                 result = {
@@ -1076,7 +1109,11 @@ export class AgentEngine {
                 if (isToolRisky(name, settings)) acted = true;
                 // The action opened another page: read it now. The model would otherwise spend its
                 // whole next request asking for exactly this snapshot.
-                if (result?.pageChange?.navigatedTo && !result.blocked) {
+                const landing = askLanding(settings, result, rule?.pattern);
+                if (landing) {
+                  unseen = true;
+                  result = withheld(result, landing);
+                } else if (result?.pageChange?.navigatedTo && !result.blocked && settings.approvalMode !== "always" && !settings.disabledTools.includes("browser_snapshot")) {
                   const page = await transport.execute("browser_snapshot", { tabId: result.tabId ?? active.selectedTab }, signal)
                     .catch((error) => {
                       if (signal.aborted || error instanceof CheckpointError) throw error;
@@ -1103,11 +1140,6 @@ export class AgentEngine {
                 })
               : undefined;
             let textualResult = withoutImage(result);
-            if (name === "browser_webmcp_tools" && Array.isArray(result?.tools)) {
-              active.consequentialTools = new Set(
-                result.tools.filter((tool: any) => tool?.annotations?.consequentialHint).map((tool: any) => String(tool.name)),
-              );
-            }
             // Page text written to steer an AI agent gets a visible warning beside it (never removed).
             if (actionExecuted && textualResult && typeof textualResult === "object" && !Array.isArray(textualResult)) {
               const warning = injectionWarning(textualResult);
@@ -1148,6 +1180,7 @@ export class AgentEngine {
               });
             const shouldCapture =
               actionExecuted &&
+              !unseen &&
               settings.vision &&
               BUILTIN_TOOLS.some((t) => t.name === name) &&
               ![

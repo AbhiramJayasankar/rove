@@ -175,7 +175,8 @@ describe("resolved actions in the agent loop", () => {
     expect(approvals).toMatchObject(resolved);
     expect(actions.map(({ name, args }) => ({ tool: name, args }))).toEqual(resolved);
     expect(results.every((r) => r.result.denied)).toBe(true);
-    expect(execute).not.toHaveBeenCalled();
+    // The only thing Rove does by itself is read whether the site marks the WebMCP tool consequential.
+    expect(execute.mock.calls.map(([name]) => name)).toEqual(["browser_webmcp_tools"]);
   });
 
   it("uses the tab's site for close, WebMCP, history and select", async () => {
@@ -192,7 +193,8 @@ describe("resolved actions in the agent loop", () => {
       ["browser_webmcp", {}], ["browser_webmcp", { name: "order" }],
     ], { approvalMode: "never", siteRules: [{ pattern: "shop.test", action: "allow" }] });
     expect(approvals).toMatchObject([{ tool: "browser_webmcp_call", reason: "the site marks this action consequential" }]);
-    expect(execute.mock.calls.map(([name]) => name)).toEqual(["browser_webmcp_tools"]);
+    // The model's own listing, then Rove's check before the call. Never the call itself.
+    expect(execute.mock.calls.map(([name]) => name)).toEqual(["browser_webmcp_tools", "browser_webmcp_tools"]);
   });
 
   it("lists and waits without risky approvals or automatic screenshots, then dispatches a legacy call", async () => {
@@ -211,7 +213,7 @@ describe("resolved actions in the agent loop", () => {
       ["browser_webmcp_call", { name: "save" }],
       ["browser_webmcp", { name: "save" }],
     ], { vision: true });
-    expect(execute.mock.calls.map(([name]) => name)).toEqual(Array(3).fill(["browser_webmcp_call", "browser_screenshot"]).flat());
+    expect(execute.mock.calls.map(([name]) => name)).toEqual(Array(3).fill(["browser_webmcp_tools", "browser_webmcp_call", "browser_screenshot"]).flat());
     expect(notices).toContainEqual(expect.objectContaining({ kind: "repeated_action", count: 3 }));
   });
 

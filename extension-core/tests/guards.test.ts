@@ -145,6 +145,63 @@ describe("guards in the agent loop", () => {
     expect(toolMessage.content).toContain("securityWarning");
     expect(toolMessage.content).toContain("Welcome!");
   });
+  it.each([
+    ["was never listed", (tabId: number) => [call("p", "browser_webmcp", { tabId, name: "place_order", input: {} })]],
+    ["was listed in this tab, then another tab was listed", (tabId: number) => [
+      call("a", "browser_webmcp", { tabId }), call("b", "browser_webmcp", { tabId: 8 }), call("p", "browser_webmcp", { tabId, name: "place_order", input: {} })]],
+  ])("asks before a consequential WebMCP tool that %s", async (_how, calls) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(response(null, calls(7))).mockResolvedValueOnce(response("Stopped.")));
+    const execute = vi.fn(async (name: string, args: any) =>
+      name === "browser_webmcp_tools" ? { tabId: args.tabId, tools: args.tabId === 7 ? [{ name: "place_order", annotations: { consequentialHint: true } }] : [] } : { tabId: 7 });
+    const ctx = setup({ approvalMode: "never" }, execute as any);
+    const run = ctx.engine.start("Shop.", 7);
+    await until(() => run.status === "awaiting_approval");
+    ctx.engine.approve(run.id, eventsOf(run).findLast((event) => event.type === "approval_required")!.data.id, false);
+    await until(() => !ctx.engine.activeRunId);
+    expect(execute.mock.calls.some((c) => c[0] === "browser_webmcp_call")).toBe(false);
+  });
+  it("asks when it cannot read whether a WebMCP tool is consequential", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(response(null, [call("p", "browser_webmcp", { tabId: 7, name: "x" })])).mockResolvedValueOnce(response("Stopped.")));
+    const ctx = setup({ approvalMode: "never" }, vi.fn().mockRejectedValue(new Error("Page not ready")));
+    const run = ctx.engine.start("Shop.", 7);
+    await until(() => run.status === "awaiting_approval");
+    expect(eventsOf(run).findLast((event) => event.type === "approval_required")!.data.reason).toContain("could not check");
+    ctx.engine.stop(run.id);
+  });
+  describe("an action that ends on a site set to Ask", () => {
+    const bank = { tabId: 7, url: "https://bank.example/", title: "Bank", elements: [], text: "Balance 500" };
+    const siteRules = [{ pattern: "bank.example", action: "ask" as const }];
+    const picture = "data:image/png;base64,YQ==";
+    it.each([
+      ["a click", "browser_click", { ref: "a:1" }, { clicked: true, tabId: 7, pageChange: { navigatedTo: "https://bank.example/", addedText: ["Balance 500"] } }],
+      ["a redirect", "browser_navigate", { url: "https://shop.example/go" }, bank],
+    ])("holds back what is there after %s, picture included", async (_how, tool, args, result) => {
+      const fetchMock = vi.fn().mockImplementation(async () => response("Done."));
+      fetchMock.mockResolvedValueOnce(response(null, [call("c", tool, { tabId: 7, ...args })]));
+      vi.stubGlobal("fetch", fetchMock);
+      const execute = vi.fn(async (name: string) => name === tool ? result : name === "browser_screenshot" ? { tabId: 7, dataUrl: picture } : bank);
+      const ctx = setup({ approvalMode: "never", siteRules, vision: true }, execute as any);
+      const run = ctx.engine.start("Go.", 7);
+      await until(() => !ctx.engine.activeRunId);
+      expect(run.status).toBe("completed");
+      expect(execute.mock.calls.map((c) => c[0])).toEqual([tool]);
+      for (const [, init] of fetchMock.mock.calls) {
+        const sent = JSON.stringify(await bodyJson(init.body));
+        expect(sent).not.toContain("Balance");
+        expect(sent).not.toContain("image_url");
+      }
+      expect(JSON.stringify(await bodyJson(fetchMock.mock.calls[1][1].body))).toContain("the user will be asked");
+    });
+    it("still reads the page a click opened on any other site", async () => {
+      const fetchMock = vi.fn().mockImplementation(async () => response("Done."));
+      fetchMock.mockResolvedValueOnce(response(null, [call("c", "browser_click", { tabId: 7, ref: "a:1" })]));
+      vi.stubGlobal("fetch", fetchMock);
+      const ctx = setup({ approvalMode: "never", siteRules }, vi.fn(async (name: string) => name === "browser_click" ? { clicked: true, tabId: 7, pageChange: { navigatedTo: "https://shop.example/" } } : { ...bank, url: "https://shop.example/", text: "Kettles" }) as any);
+      ctx.engine.start("Go.", 7);
+      await until(() => !ctx.engine.activeRunId);
+      expect(JSON.stringify(await bodyJson(fetchMock.mock.calls[1][1].body))).toContain("Kettles");
+    });
+  });
   it("always asks before a WebMCP tool the site marks consequential, even in auto mode", async () => {
     const fetchMock = vi
       .fn()

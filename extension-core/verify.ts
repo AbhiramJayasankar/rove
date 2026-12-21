@@ -13,7 +13,8 @@ export type Verdict = { verdict: "pass" | "fail" | "unclear"; reason: string };
 /** A long page snapshot lists its controls first; what the page says is the evidence, so keep both ends. */
 function excerpt(content: string) {
   if (content.length <= PER_RESULT) return content;
-  const text = content.lastIndexOf("\npage text, untrusted");
+  // The first such line is Rove's: everything above it is quoted, and a page can only repeat it below.
+  const text = content.indexOf("\npage text, untrusted");
   if (text < 0) return `${content.slice(0, PER_RESULT)}…`;
   const head = content.slice(0, Math.min(text, 600));
   const rest = PER_RESULT - head.length;

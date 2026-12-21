@@ -34,6 +34,9 @@ test.beforeAll(async () => {
       res.end(documentPage('Frame host', `<h1>Frame host</h1><iframe title="Cross-origin frame" src="${crossOrigin}/frame"></iframe>`));
     } else if (req.url === '/long') {
       res.end(documentPage('Long document', '<h1>Long document</h1>' + Array.from({ length: 110 }, (_, i) => `<button onclick="document.body.dataset.clicked='${i}'">Action ${i}</button>`).join('') + '<p>' + 'Readable document content. '.repeat(1200) + '</p>'));
+    } else if (req.url === '/recycled') {
+      // A list that reuses its rows: scrolling on puts another item in the same elements.
+      res.end(documentPage('Recycled', `<input aria-label="Search"><ul>${['Alpha', 'Beta'].map((name) => `<li><span>${name}</span> <button onclick="document.body.dataset.deleted=this.parentNode.querySelector('span').textContent">Delete</button></li>`).join('')}</ul><p id="count">0</p>`));
     } else if (req.url === '/scroll') {
       res.end(documentPage('Scrolled screenshot', '<style>body{padding:0}</style><div style="height:1000px;background:rgb(200,0,0)">Top section</div><div style="height:1400px;background:rgb(0,200,0)"><button id="scrolled-coordinate" style="margin:20px" onclick="this.textContent=\'Scrolled click verified\'">Scrolled target</button></div>'));
     } else if (req.url === '/pointer') {
@@ -77,6 +80,21 @@ test('cross-origin iframe snapshots route refs and native input into the correct
   frame = await action('browser_snapshot', { frameId });
   await action('browser_click', { frameId, ref: frame.elements.find((el: any) => el.name === 'Frame button').ref });
   await expect(target.frameLocator('iframe').locator('#frame-result')).toHaveText('Frame clicked');
+});
+
+test('an older ref is refused once its row shows another item, and kept while it does not', async () => {
+  await openFixture('/recycled');
+  const first = await action('browser_snapshot');
+  const [alpha, beta] = first.elements.filter((el: any) => el.name === 'Delete').map((el: any) => el.ref);
+  await target.evaluate(() => { document.querySelector('li span')!.textContent = 'Gamma'; });
+  // A narrower read since then: these refs are no longer from the newest snapshot.
+  await action('browser_snapshot', { query: 'Search' });
+  const stale = await rawApi('/api/browser', 'POST', { action: 'browser_click', args: { tabId, ref: alpha } });
+  expect(stale.ok).toBe(false);
+  expect(stale.error).toMatch(/stale.*fresh snapshot/i);
+  await expect(target.locator('body')).not.toHaveAttribute('data-deleted', /.*/);
+  await action('browser_click', { ref: beta });
+  await expect(target.locator('body')).toHaveAttribute('data-deleted', 'Beta');
 });
 
 test('snapshot pagination reports complete totals; a ref lasts until its page goes', async () => {
