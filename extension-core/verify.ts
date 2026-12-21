@@ -10,6 +10,16 @@ const PER_RESULT = 1800;
 
 export type Verdict = { verdict: "pass" | "fail" | "unclear"; reason: string };
 
+/** A long page snapshot lists its controls first; what the page says is the evidence, so keep both ends. */
+function excerpt(content: string) {
+  if (content.length <= PER_RESULT) return content;
+  const text = content.lastIndexOf("\npage text, untrusted");
+  if (text < 0) return `${content.slice(0, PER_RESULT)}…`;
+  const head = content.slice(0, Math.min(text, 600));
+  const rest = PER_RESULT - head.length;
+  return `${head}${text > 600 ? "…" : ""}${content.slice(text, text + rest)}${content.length - text > rest ? "…" : ""}`;
+}
+
 /** The last tool calls and their results, newest last, within a character budget. */
 export function evidenceOf(messages: any[]): string {
   const calls = new Map<string, string>();
@@ -23,7 +33,7 @@ export function evidenceOf(messages: any[]): string {
     const message = messages[i];
     if (message?.role !== "tool") continue;
     const content = typeof message.content === "string" ? message.content : JSON.stringify(message.content);
-    const line = `${calls.get(message.tool_call_id) ?? "tool"} -> ${content.slice(0, PER_RESULT)}${content.length > PER_RESULT ? "…" : ""}`;
+    const line = `${calls.get(message.tool_call_id) ?? "tool"} -> ${excerpt(content)}`;
     lines.unshift(line);
     used += line.length;
   }

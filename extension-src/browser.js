@@ -694,6 +694,14 @@ function snapshotInPage(prefix, options) {
     }
   };
   walk(document);
+  // Mostly pictures (a map, a chart, a game, a photo): the text alone would mislead.
+  let drawn = 0;
+  for (const el of document.querySelectorAll("canvas,video,img,svg,embed,object")) {
+    const r = el.getBoundingClientRect();
+    const w = Math.min(r.right, innerWidth) - Math.max(r.left, 0), h = Math.min(r.bottom, innerHeight) - Math.max(r.top, 0);
+    if (w > 0 && h > 0 && visible(el)) drawn = Math.max(drawn, w * h);
+  }
+  const visual = drawn > innerWidth * innerHeight * 0.3;
   const text =
     (document.body?.innerText || document.documentElement?.innerText || "") +
     "\n" +
@@ -706,6 +714,7 @@ function snapshotInPage(prefix, options) {
       : {};
   return {
     ...siteTools,
+    ...(visual ? { visual } : {}),
     url: location.href,
     title: document.title,
     viewport: {

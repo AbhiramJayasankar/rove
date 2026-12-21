@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatResult, formatSnapshot, screenshotNote } from "../observation";
+import { formatResult, formatSnapshot, needsPicture, screenshotNote } from "../observation";
 import { injectionWarning } from "../guards";
 import { readResult } from "../../tests/snapshot-text";
 
@@ -68,5 +68,25 @@ describe("page snapshots as text", () => {
   it("gives the exact factors from picture to page", () => {
     expect(screenshotNote({ tabId: 7, url: "https://shop.example/", imageSize: { width: 1000, height: 500 }, captureBounds: { x: 0, y: 0, width: 1500, height: 750 } }))
       .toContain("x = imageX * 1.5, y = imageY * 1.5");
+  });
+});
+
+describe("when the model is sent the automatic screenshot", () => {
+  const changed = { clicked: true, pageChange: { addedText: ["Added to cart"] } };
+  it("is spared it when the text tells the whole story", () => {
+    expect(needsPicture("browser_navigate", { url: "x" }, page())).toBe(false);
+    expect(needsPicture("browser_click", { ref: "ab12:6" }, changed)).toBe(false);
+    expect(needsPicture("browser_click", { ref: "ab12:4" }, { clicked: true, pageChange: { navigatedTo: "x" }, page: page() })).toBe(false);
+    expect(needsPicture("browser_fill_form", { fields: [] }, { filled: 2, failed: 0 })).toBe(false);
+  });
+  it("gets it when the text leaves something out", () => {
+    expect(needsPicture("browser_navigate", { url: "x" }, page({ visual: true }))).toBe(true);
+    expect(needsPicture("browser_navigate", { url: "x" }, page({ text: "", textLength: 0, elements: [], totalElements: 0 }))).toBe(true);
+    expect(needsPicture("browser_click", { x: 10, y: 20 }, changed)).toBe(true);
+    expect(needsPicture("browser_click", { ref: "ab12:6" }, { clicked: true, pageChange: { note: "No change" } })).toBe(true);
+    expect(needsPicture("browser_scroll", { deltaY: 500 }, { scrolled: true })).toBe(true);
+  });
+  it("is not sent one for a narrowed read", () => {
+    expect(needsPicture("browser_snapshot", { query: "zzz" }, page({ text: "", textLength: 0, elements: [], totalElements: 0 }))).toBe(false);
   });
 });

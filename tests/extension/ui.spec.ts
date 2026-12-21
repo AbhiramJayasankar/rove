@@ -301,13 +301,14 @@ test("composer exposes model names, custom reasoning controls, approvals, trace,
     max_completion_tokens: 8192,
     reasoning_effort: "high",
   });
+  // A page the text describes in full: its screenshot goes to the activity log, not to the model.
   expect(
     inputs[1].messages.some(
       (message: any) =>
         Array.isArray(message.content) &&
         message.content.some((part: any) => part.type === "image_url"),
     ),
-  ).toBe(true);
+  ).toBe(false);
   const ring = ui.getByRole("button", { name: "Chat usage", exact: true });
   await ring.click();
   const usage = ui.getByRole("dialog", { name: "Chat usage", exact: true });
@@ -459,7 +460,7 @@ test("chat follow-ups survive settings, page reload and keep one history entry",
               part.image_url.url.startsWith("data:image/"),
           ),
       ),
-  ).toBe(true);
+  ).toBe(false);
   await ui.reload();
   await expect(
     ui.getByText("Follow-up kept the original heading.", { exact: true }),
