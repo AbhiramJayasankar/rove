@@ -4,6 +4,7 @@ import { conversationHistory, expandedRequests, historyBeforeEdit } from "../ext
 import { publicEvent } from "../shared/runEvents";
 import { ModelCatalogue, effectiveSettings } from "../extension-core/catalogue";
 import { BUILTIN_TOOLS, getTools } from "../extension-core/tools";
+import { getModelTools, resolveCall } from "../extension-core/surface";
 import { runReport, taskState } from "../extension-core/report";
 import { scheduleGuide } from "../extension-core/guide";
 import { parseReasoningBody, testModel } from "../extension-core/model";
@@ -457,9 +458,9 @@ const RUN_TOOLS = [
 function mcpTools() {
   const settings = store.settings;
   const browser = settings.mcpBrowserTools
-    ? getTools(settings).filter((tool) => tool.name !== "ask_user" && tool.name !== "update_plan").map((tool) => ({
+    ? getModelTools(settings).filter((tool) => tool.name !== "ask_user" && tool.name !== "update_plan").map((tool) => ({
         name: tool.name,
-        description: MCP_NO_TAB.has(tool.name) || tool.name === "browser_navigate"
+        description: MCP_NO_TAB.has(tool.name) || tool.name === "browser_navigate" || tool.name === "browser_wait_for"
           ? tool.description
           : `${tool.description} Without tabId, acts in the tab you last used.`,
         inputSchema: tool.parameters,
@@ -569,6 +570,7 @@ async function mcpCall(tool: string, args: Record<string, any>, client: McpClien
     return taskReport(runId, Number.isFinite(args.waitSeconds) ? Number(args.waitSeconds) : 0);
   }
   if (!settings.mcpBrowserTools) throw new Error("Rove's settings do not let connected apps use the browser tools.");
+  ({ name: tool, args } = resolveCall(tool, args));
   const definition = getTools(settings).find((item) => item.name === tool && item.name !== "ask_user" && item.name !== "update_plan");
   if (!definition) throw new Error(`${tool} is not available. It may be switched off in Rove's settings.`);
   const actual: Record<string, any> = { ...args };

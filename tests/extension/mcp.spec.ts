@@ -104,11 +104,17 @@ test("Claude Code-style client: tools appear once Rove connects, and browser too
   expect(init.capabilities.tools.listChanged).toBe(true);
   await expect.poll(() => client.tools(), { timeout: 30000 }).toContain("browser_navigate");
   const names = await client.tools();
-  expect(names).toEqual(expect.arrayContaining(["rove_run_task", "rove_task_status", "browser_snapshot", "browser_click"]));
-  expect(names).not.toContain("ask_user");
+  expect(names).toEqual(expect.arrayContaining(["rove_run_task", "rove_task_status", "browser_snapshot", "browser_click", "browser_webmcp"]));
+  for (const hidden of ["ask_user", "update_plan", "browser_close_tab", "browser_history", "browser_select", "browser_wait", "browser_webmcp_tools", "browser_webmcp_call"])
+    expect(names).not.toContain(hidden);
+  const listed = (await client.request("tools/list")).result.tools;
+  for (const name of ["browser_tabs", "browser_navigate", "browser_fill_form", "browser_webmcp"])
+    expect(listed.find((tool: any) => tool.name === name).annotations.readOnlyHint).toBe(false);
+  expect(listed.find((tool: any) => tool.name === "browser_wait_for").annotations.readOnlyHint).toBe(true);
   await expect.poll(async () => (await rpc("/api/state")).mcp).toMatchObject({ connected: true, clients: ["claude-code"] });
 
   // Without a tab, the app is told how to get one.
+  expect((await client.call("browser_wait_for", { milliseconds: 0 })).isError).toBeFalsy();
   expect(textOf(await client.call("browser_snapshot"))).toMatch(/No tab yet/);
   const opened = JSON.parse(textOf(await client.call("browser_navigate", { url: origin + "/one", newTab: true })));
   expect(opened.tabId).toBeGreaterThan(0);
@@ -123,6 +129,9 @@ test("Claude Code-style client: tools appear once Rove connects, and browser too
   const shot = await client.call("browser_screenshot");
   expect(shot.content.some((part: any) => part.type === "image" && part.mimeType.startsWith("image/") && part.data.length > 100)).toBe(true);
   await expect.poll(async () => (await rpc("/api/state")).mcp.activity.map((entry: any) => entry.tool)).toContain("browser_screenshot");
+  expect(textOf(await client.call("browser_tabs", { action: "close" }))).toContain("tabId");
+  expect((await client.call("browser_tabs", { action: "close", tabId: opened.tabId })).isError).toBeFalsy();
+  await expect.poll(() => ui.evaluate(async (id) => (await chrome.tabs.query({})).some((tab) => tab.id === id), opened.tabId)).toBe(false);
 });
 
 test("site rules apply: a blocked site is refused, an Ask site asks the user first", async () => {
@@ -134,9 +143,18 @@ test("site rules apply: a blocked site is refused, an Ask site asks the user fir
   const blocked = await client.call("browser_navigate", { url: origin + "/two", newTab: true });
   expect(blocked.isError).toBe(true);
   expect(textOf(blocked)).toMatch(/block 127\.0\.0\.1/);
+  await rpc("/api/settings", "PUT", { ...settings, siteRules: [] });
+  const { tabId } = JSON.parse(textOf(await client.call("browser_navigate", { url: origin + "/two", newTab: true })));
   await rpc("/api/settings", "PUT", { ...settings, siteRules: [{ pattern: "127.0.0.1", action: "ask" }] });
   expect(textOf(await client.call("browser_navigate", { url: origin + "/two", newTab: true }))).toMatch(/ask before acting/);
+  expect(textOf(await client.call("browser_tabs", { action: "close", tabId }))).toMatch(/ask before acting/);
+  expect(textOf(await client.call("browser_navigate", { direction: "reload" }))).toMatch(/ask before acting/);
+  expect(textOf(await client.call("browser_webmcp", { name: "submit" }))).toMatch(/ask before acting/);
+  await rpc("/api/settings", "PUT", { ...settings, siteRules: [], disabledTools: [...settings.disabledTools, "browser_close_tab"] });
+  await expect.poll(async () => (await client.request("tools/list")).result.tools.find((tool: any) => tool.name === "browser_tabs").annotations.readOnlyHint).toBe(true);
+  expect(textOf(await client.call("browser_tabs", { action: "close", tabId }))).toMatch(/not available/);
   await rpc("/api/settings", "PUT", { ...settings, siteRules: [] });
+  expect((await client.call("browser_close_tab", { tabId })).isError).toBeFalsy();
 });
 
 test("rove_run_task hands a task to Rove's model and returns its answer; a wrong token never connects", async () => {

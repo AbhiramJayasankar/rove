@@ -15,6 +15,7 @@ import {
 import { effectiveSettings } from "./catalogue";
 import { attachmentParts, conversationHistory, messageDelta } from "./conversation";
 import { BUILTIN_TOOLS, executeTool, getTools, isToolRisky } from "./tools";
+import { getModelTools, resolveCall } from "./surface";
 import { injectionWarning, ProgressTracker } from "./guards";
 import { checkFeedback, checkRequest, evidenceOf, parseVerdict } from "./verify";
 import { hostOf, ruleFor } from "../shared/siteRules";
@@ -320,7 +321,7 @@ export function systemMessage(settings: Settings) {
 }
 /** What a new chat already uses before its first message: the system message and the tool definitions. */
 export function contextBaseline(settings: Settings): number {
-  return estimateTokens([[systemMessage(settings)], getTools(settings)]);
+  return estimateTokens([[systemMessage(settings)], getModelTools(settings)]);
 }
 /** Provider token count / Rove's estimate, learned from the newest response that reported usage.
  * Lets a follow-up start with the calibration the chat already earned. */
@@ -831,7 +832,8 @@ export class AgentEngine {
         selectedTabId: active.selectedTab,
         apiKeyConfigured: !!key,
       });
-      const tools = getTools(settings);
+      const tools = getModelTools(settings);
+      const actions = new Set(getTools(settings).map((tool) => tool.name));
       if (active.compactOnly) {
         await this.compactHistory(active, messages, settings, modelInfo, tools, {
           inputBudget: modelInfo?.workingInputBudget,
@@ -1111,7 +1113,7 @@ export class AgentEngine {
         // All calls are executed in order. Cancellation is checked before every call.
         for (const call of message.tool_calls) {
           signal.throwIfAborted();
-          const name = call.function.name;
+          let name = call.function.name;
           let args: Record<string, any> = {};
           try {
             if (call.function.arguments.length > 100000)
@@ -1119,8 +1121,11 @@ export class AgentEngine {
             args = JSON.parse(call.function.arguments);
             if (!args || typeof args !== "object" || Array.isArray(args))
               throw new Error("Tool arguments must be a JSON object.");
-            const definition = tools.find((t) => t.name === name);
-            if (!definition)
+            if (!actions.has(name) && !tools.some((tool) => tool.name === name))
+              throw new Error(`Tool unavailable or disabled: ${name}`);
+            // Keep the assistant's original call in history. All policy and dispatch use the action.
+            ({ name, args } = resolveCall(name, args));
+            if (!actions.has(name))
               throw new Error(`Tool unavailable or disabled: ${name}`);
             args = this.toolArguments(active, name, args);
             this.event(active, "tool_call", {

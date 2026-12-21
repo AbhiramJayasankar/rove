@@ -2,7 +2,7 @@ import { bodyJson } from "./body";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentEngine } from "../agent";
 import { actionSignature, injectionMatches, injectionWarning, ProgressTracker } from "../guards";
-import { getTools } from "../tools";
+import { getModelTools } from "../surface";
 import { DEFAULT_SETTINGS } from "../../shared/defaults";
 import type { BrowserTransport, RunEvent, RunRecord, Settings } from "../../shared/types";
 
@@ -100,8 +100,8 @@ function setup(overrides: Partial<Settings> = {}, execute = vi.fn().mockResolved
 
 describe("guards in the agent loop", () => {
   it("offers the new browser tools", () => {
-    const names = getTools({ ...structuredClone(DEFAULT_SETTINGS) }).map((tool) => tool.name);
-    expect(names).toEqual(expect.arrayContaining(["browser_wait_for", "browser_fill_form", "browser_webmcp_tools", "browser_webmcp_call"]));
+    const names = getModelTools(DEFAULT_SETTINGS).map((tool) => tool.name);
+    expect(names).toEqual(expect.arrayContaining(["browser_wait_for", "browser_fill_form", "browser_webmcp"]));
   });
   it("tells the model to change approach after three identical clicks", async () => {
     const click = (id: string) => response(null, [call(id, "browser_click", { ref: "1-1:3", tabId: 7 })]);
