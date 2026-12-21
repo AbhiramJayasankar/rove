@@ -61,6 +61,7 @@ const textOf = (result: any) => result.content.find((part: any) => part.type ===
 
 test.beforeAll(async () => {
   server = http.createServer(async (request, response) => {
+    if (request.url?.startsWith("/redirect?to=")) return void response.writeHead(302, { location: decodeURIComponent(request.url.slice(13)) }).end();
     if (request.url === "/v1/chat/completions") {
       let raw = "";
       for await (const chunk of request) raw += chunk;
@@ -157,6 +158,14 @@ test("site rules apply: a blocked site is refused, an Ask site asks the user fir
   await rpc("/api/settings", "PUT", { ...settings, siteRules: [], disabledTools: [...settings.disabledTools, "browser_close_tab"] });
   await expect.poll(async () => (await client.request("tools/list")).result.tools.find((tool: any) => tool.name === "browser_tabs").annotations.readOnlyHint).toBe(true);
   expect(textOf(await client.call("browser_tabs", { action: "close", tabId }))).toMatch(/not available/);
+  // A page on an allowed site that redirects to an Ask or a blocked one: the content stays back.
+  const port = new URL(origin).port;
+  for (const [action, expected] of [["ask", /held back/], ["block", /withheld/]] as const) {
+    await rpc("/api/settings", "PUT", { ...settings, siteRules: [{ pattern: "localhost", action }] });
+    const landed = textOf(await client.call("browser_navigate", { url: `${origin}/redirect?to=http://localhost:${port}/one`, newTab: true, snapshot: true }));
+    expect(landed).toMatch(expected);
+    expect(landed).not.toContain("Hello from");
+  }
   await rpc("/api/settings", "PUT", { ...settings, siteRules: [] });
   expect((await client.call("browser_close_tab", { tabId })).isError).toBeFalsy();
 });
