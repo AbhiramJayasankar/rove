@@ -7,7 +7,7 @@ Everything needed to list Rove in the Chrome Web Store: the package, the images,
 1. **Developer account.** At https://chrome.google.com/webstore/devconsole, sign in with the Google account that will own Rove (its email cannot be changed later), accept the developer agreement and pay the one-time registration fee (US$5).
 2. **Account settings.** Turn on 2-Step Verification for that Google account (required to publish), set a publisher name, and verify the contact email.
 3. **Trader declaration.** Choose trader or non-trader. A free extension with no business behind it is usually non-trader; a trader must show an address and phone number to EU users.
-4. **New item.** Upload `release/rove-2.13.0-webstore.zip` (from the GitHub release, or `npm run package:store`).
+4. **New item.** Upload `release/rove-<version>-webstore.zip` (from the GitHub release, or `npm run package:store`).
 5. **Store listing tab.** Paste the text below and upload the images from this folder.
 6. **Privacy practices tab.** Paste the single purpose and each permission justification, answer "No" to remote code, tick the data types listed below, tick the three certifications, and paste the privacy policy URL.
 7. **Distribution tab.** Free, Public, all regions.

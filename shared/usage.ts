@@ -65,8 +65,9 @@ export function chatUsage(events: RunEvent[], fallback?: ModelInfo | null, basel
     costReports = 0;
   for (const event of events) {
     if (event.type === "model_metadata") model = event.data.model || null;
-    // A compaction's summary is a model call too.
-    if (event.type !== "model_response" && event.type !== "context_compacted") continue;
+    // A compaction's summary and the answer check are model calls too. A check that failed to run has
+    // no response to count, like a failed model request.
+    if (event.type === "answer_check" ? event.data.verdict === "error" : event.type !== "model_response" && event.type !== "context_compacted") continue;
     responses++;
     const usage = event.data.usage;
     const inTokens = number(usage?.prompt_tokens ?? usage?.input_tokens),

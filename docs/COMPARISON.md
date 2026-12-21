@@ -1,6 +1,6 @@
 # How Rove compares with other open-source browser agents
 
-December 2026. This compares Rove 2.14 with the open-source browser agents people most often pick. Facts about the other projects come from their READMEs, docs and posts (linked below), read on 19 December 2026. Star counts are approximate. Benchmark numbers come from different benchmarks, task subsets and judges, and many are self-reported, so they cannot be ranked against each other. Rove has no published benchmark score yet.
+December 2026. This compares Rove 2.14 with the open-source browser agents people most often pick. Facts about the other projects come from their READMEs, docs and posts (linked below), read on 19 December 2026. Star counts are approximate. Benchmark numbers come from different benchmarks, task subsets and judges, and many are self-reported, so they cannot be ranked against each other. Rove has no score on a public benchmark yet.
 
 ## Kinds of tool
 
@@ -56,7 +56,7 @@ Others worth knowing about: **Magnitude** (pure vision with a grounded model, 94
 3. **Replaying actions.** Stagehand caches resolved actions and replays them without the model. Rove 2.14 gives a scheduled run the route of its last success as guidance, which saves exploring, but every step still costs a model call.
 4. **Secrets.** Rove has no placeholder that gets typed into the page but is never shown to the model.
 5. **Page reading.** The snapshot is built from the DOM, not a full accessibility tree, and screenshots have no numbered marks. Since 2.14, actions report what changed in the page text (`pageChange`), but there is no structural diff of the element list.
-6. **Proof.** 2.14 adds a ten-task local benchmark (`docs/BENCHMARK.md`) whose harness checks itself on every push, but there is no real-model score yet, and nothing comparable with WebVoyager or Online-Mind2Web.
+6. **Proof.** 2.14 adds a ten-task local benchmark (`docs/BENCHMARK.md`) whose harness checks itself on every push, and one free model scores 10/10 on it, but the tasks are small and there is nothing comparable with WebVoyager or Online-Mind2Web.
 
 ## Roadmap
 

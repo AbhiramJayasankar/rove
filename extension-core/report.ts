@@ -15,6 +15,8 @@ export type RunReport = {
   failedToolCalls: number;
   tokens: { input: number; output: number; cached: number; reasoning: number; complete: boolean };
   costUsd?: number;
+  /** What Rove's check of the final answer found, when it ran. */
+  answerCheck?: { verdict: string; reason?: string };
   pages: { tabId?: number; url: string; title?: string }[];
 };
 
@@ -77,6 +79,8 @@ export function runReport(run: RunRecord, live = true): RunReport {
     }
   }
   const usage = chatUsage(events);
+  const check = events.findLast((event) => event.type === "answer_check")?.data;
+  const checkReason = check?.reason || check?.message;
   let provider: string | undefined;
   try {
     provider = configuration?.settings?.baseUrl ? new URL(configuration.settings.baseUrl).host : undefined;
@@ -100,6 +104,7 @@ export function runReport(run: RunRecord, live = true): RunReport {
       complete: usage.inputReports === usage.requests && usage.outputReports === usage.requests,
     },
     ...(usage.cost != null && usage.requests > 0 ? { costUsd: Math.round(usage.cost * 1e6) / 1e6 } : {}),
+    ...(check ? { answerCheck: { verdict: String(check.verdict), ...(checkReason ? { reason: String(checkReason) } : {}) } } : {}),
     // The last few pages, latest last.
     pages: [...pages.values()].slice(-8),
   };

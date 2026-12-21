@@ -2,6 +2,15 @@
 
 Rove follows [semantic versioning](https://semver.org). The version lives in `package.json`; the build copies it into the extension manifest and the app.
 
+## 2.14.1 - 2026-12-22
+
+### Added
+- **The task report says what the answer check found.** When another app hands Rove a task over MCP, the report now has `answerCheck` with the verdict and the reason.
+- **First real-model benchmark scores** in `docs/BENCHMARK.md`: with a free DeepSeek model, 2.13.2 and 2.14.0 both pass 10/10, and 2.14.0 needs 48 steps instead of 66.
+
+### Fixed
+- **The answer check's tokens and cost are counted.** 2.14.0 left that request out of the usage ring and the task report, so a chat looked slightly cheaper than it was.
+
 ## 2.14.0 - 2026-12-20
 
 ### Fixed

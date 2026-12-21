@@ -39,6 +39,23 @@ describe("run report for connected apps", () => {
       pages: [{ tabId: 5, url: "https://en.wikipedia.org/wiki/Red_fox", title: "Red fox" }],
     });
   });
+  it("counts the answer check's request and says what it found", () => {
+    const time = "2026-12-22T00:00:00.000Z";
+    const run = (check: Record<string, any>): RunRecord => ({
+      id: "r3", prompt: "Subscribe", status: "completed", createdAt: time, updatedAt: time,
+      events: [
+        event(1, time, "model_metadata", { model: { id: "m", pricing: { prompt: 0.000001, completion: 0.000002 } } }),
+        event(2, time, "model_response", { usage: { prompt_tokens: 1000, completion_tokens: 100 } }),
+        event(3, time, "answer_check", check),
+        event(4, time, "status", { status: "completed" }),
+      ],
+    });
+    const passed = runReport(run({ verdict: "pass", reason: "Fits.", usage: { prompt_tokens: 500, completion_tokens: 20 } }));
+    expect(passed).toMatchObject({ modelRequests: 2, tokens: { input: 1500, output: 120, complete: true }, answerCheck: { verdict: "pass", reason: "Fits." } });
+    expect(passed.costUsd).toBeCloseTo(0.00174);
+    const errored = runReport(run({ verdict: "error", message: "HTTP 500" }));
+    expect(errored).toMatchObject({ modelRequests: 1, tokens: { input: 1000, output: 100, complete: true }, answerCheck: { verdict: "error", reason: "HTTP 500" } });
+  });
   it("leaves out what the run does not record", () => {
     const report = runReport({ id: "r2", prompt: "x", status: "running", createdAt: new Date(Date.now() - 5000).toISOString(), updatedAt: "", events: [] });
     expect(report.finishedAt).toBeUndefined();

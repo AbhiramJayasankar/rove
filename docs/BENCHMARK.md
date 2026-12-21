@@ -35,5 +35,9 @@ Without `ROVE_BENCH_BASE_URL`, a scripted model follows each task's ideal route 
 | Date | Rove | Model | Score | Notes |
 |---|---|---|---|---|
 | 2026-12-20 | 2.14.0 | oracle route | 10/10 | Harness self-check on GitHub Actions, not a model score |
+| 2026-12-22 | 2.13.2 | deepseek-v4.1-flash:free (tokenharbor.ai) | 10/10 | Over MCP; 66 steps; `confirm-dialog` on its second try |
+| 2026-12-22 | 2.14.0 | deepseek-v4.1-flash:free (tokenharbor.ai) | 10/10 | Over MCP; 48 steps |
 
-No real-model score is recorded yet: the environment that built this suite had no model endpoint or key. Add a row when you run it, with the model, its endpoint and the date. The tasks are small and local on purpose, so a score here is not comparable with WebVoyager or Online-Mind2Web numbers. A public Online-Mind2Web subset would be the next step for that kind of comparison.
+The DeepSeek rows are one run each, on 22 December 2026, in a normal Chrome: the same prompts and sites, handed to Rove over MCP (`rove_run_task`) and judged by the same checks, not by `npm run bench`. Both versions passed everything, so the difference is effort: 48 steps against 66, and about 334,000 input tokens against 642,000. Most of it is `signup-form` (8 steps against 25), where `browser_fill_form` replaced typing the date key by key. The 2.14.0 tokens leave out the answer checks, which that version did not count. On 2.13.2, a first try at `confirm-dialog` stopped early for an unknown reason and was run again; on 2.14.0, a first try at `cookie-wall` was run again because its tab was closed by hand. With one run each, small differences mean nothing.
+
+Add a row when you run it, with the model, its endpoint and the date. The tasks are small and local on purpose, so a score here is not comparable with WebVoyager or Online-Mind2Web numbers. A public Online-Mind2Web subset would be the next step for that kind of comparison.

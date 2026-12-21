@@ -181,7 +181,7 @@ async function runTask(task: BenchTask): Promise<Outcome> {
   const events: any[] = saved.events ?? [];
   const answer = String(events.findLast((event) => event.type === "assistant")?.data.content ?? "");
   const tokens = events
-    .filter((event) => event.type === "model_response")
+    .filter((event) => event.type === "model_response" || event.type === "answer_check")
     .reduce((sum, event) => sum + (Number(event.data.usage?.prompt_tokens) || 0) + (Number(event.data.usage?.completion_tokens) || 0), 0);
   // A form the last action submitted (after a dialog, say) may reach the site a moment after the
   // run ends, so the check gets up to 3 seconds to see it.
