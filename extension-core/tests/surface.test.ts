@@ -89,22 +89,27 @@ describe("tool surface", () => {
     expect(resolveCall("browser_webmcp", args)).toEqual({ name: "browser_webmcp_call", args });
   });
 
+  it("drops arguments a mode does not use instead of refusing them, and never turns them into an action", () => {
+    expect(resolveCall("browser_tabs", { action: "list", tabId: 1 })).toEqual({ name: "browser_tabs", args: {} });
+    expect(resolveCall("browser_navigate", { url: "https://a.example", direction: "", newTab: false })).toEqual({ name: "browser_navigate", args: { url: "https://a.example", newTab: false } });
+    expect(resolveCall("browser_navigate", { url: null, direction: "back", newTab: false })).toEqual({ name: "browser_history", args: { direction: "back" } });
+    expect(resolveCall("browser_wait_for", { text: "x", milliseconds: 1500 })).toEqual({ name: "browser_wait_for", args: { text: "x", timeout: 1500 } });
+    expect(resolveCall("browser_wait_for", { milliseconds: 1, tabId: 7, text: "" })).toEqual({ name: "browser_wait", args: { milliseconds: 1 } });
+    expect(resolveCall("browser_webmcp", { name: "", input: {} })).toEqual({ name: "browser_webmcp_tools", args: {} });
+  });
+
   it.each([
     ["browser_tabs", { action: "close" }, /tabId/],
     ["browser_tabs", { action: "other" }, /list or close/],
-    ["browser_tabs", { action: "list", tabId: 1 }, /tabId/],
     ["browser_navigate", {}, /exactly one/],
     ["browser_navigate", { url: "x", direction: "back" }, /exactly one/],
     ["browser_navigate", { direction: "reload", newTab: true }, /newTab/],
     ["browser_navigate", { direction: "left" }, /direction/],
     ["browser_wait_for", { timeout: 1 }, /text/],
-    ["browser_wait_for", { milliseconds: 1, text: "x" }, /alone/],
-    ["browser_wait_for", { milliseconds: 1, tabId: 7 }, /alone/],
+    ["browser_webmcp", { input: { a: 1 } }, /name/],
     ["browser_fill_form", { fields: [single, multiple] }, /field alone/],
     ["browser_fill_form", { fields: [{ ref: "a", value: [1] }] }, /strings/],
     ["browser_fill_form", { fields: [{ ...multiple, extra: 1 }] }, /ref and value/],
-    ["browser_webmcp", { input: {} }, /name/],
-    ["browser_webmcp", { name: "" }, /name/],
   ] as const)("rejects invalid %s arguments %j", (name, args, message) => {
     expect(() => resolveCall(name, args)).toThrow(message);
   });

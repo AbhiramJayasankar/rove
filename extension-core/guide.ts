@@ -75,8 +75,9 @@ export function runSteps(events: RunEvent[]): string[] {
     if (event.type === "tool_call") calls.set(event.data.callId, { name: event.data.name, args: event.data.args ?? {} });
     if (event.type !== "tool_result" || event.data.error) continue;
     const result = event.data.result;
-    if (Array.isArray(result?.elements))
-      for (const element of result.elements) if (element?.ref) refs.set(String(element.ref), { role: element.role, name: element.name });
+    const seen = result?.elements ?? result?.page?.elements;
+    if (Array.isArray(seen))
+      for (const element of seen) if (element?.ref) refs.set(String(element.ref), { role: element.role, name: element.name });
     const call = calls.get(event.data.callId);
     if (!call || SKIP.has(call.name) || result?.denied || result?.blocked) continue;
     const line = describe(call.name, call.args, refs, result);

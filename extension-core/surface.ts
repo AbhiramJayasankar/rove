@@ -49,7 +49,7 @@ export function getModelTools(settings: Settings): ToolDefinition[] {
   }));
   group("browser_navigate", "browser_navigate", "browser_history", (navigate, history) => ({
     description: navigate && history
-      ? "Use exactly one of url (HTTP(S), optionally newTab) or direction (back, forward, reload). Observe the result before interacting."
+      ? "Use exactly one of url (HTTP(S), optionally newTab) or direction (back, forward, reload). Returns a snapshot of the page, so no separate browser_snapshot is needed."
       : (navigate ?? history)!.description,
   }));
   group("browser_wait_for", "browser_wait_for", "browser_wait", (condition, delay) => ({
@@ -88,8 +88,13 @@ export function getModelTools(settings: Settings): ToolDefinition[] {
   return [...tools.values()];
 }
 
-/** Translate only the public syntax. Callers check availability and validate the resolved action. */
+const blank = (value: unknown) => value === undefined || value === null || value === "";
+
+/** Translate only the public syntax. Callers check availability and validate the resolved action.
+ *  Models often send a mode's unused arguments as "", null or false: those are dropped, not refused. */
 export function resolveCall(name: string, args: Record<string, any>): { name: string; args: Record<string, any> } {
+  if (["browser_navigate", "browser_wait_for", "browser_webmcp"].includes(name))
+    args = Object.fromEntries(Object.entries(args).filter(([, value]) => !blank(value)));
   switch (name) {
     case "browser_tabs": {
       const { action = "list", ...rest } = args;
@@ -99,28 +104,28 @@ export function resolveCall(name: string, args: Record<string, any>): { name: st
         return { name: "browser_close_tab", args: rest };
       }
       if (action !== "list") throw new Error("browser_tabs action must be list or close.");
-      if ("tabId" in args) throw new Error("Use tabId only with action close.");
-      return { name, args: rest };
+      return { name, args: {} };
     }
     case "browser_navigate":
       if (("url" in args) === ("direction" in args))
         throw new Error("Provide exactly one of url or direction.");
       if ("direction" in args) {
-        if ("newTab" in args) throw new Error("Use newTab only with url.");
+        if (args.newTab === true) throw new Error("Use newTab only with url.");
         if (!["back", "forward", "reload"].includes(args.direction))
           throw new Error("direction must be back, forward or reload.");
-        return { name: "browser_history", args };
+        const { newTab: _, ...rest } = args;
+        return { name: "browser_history", args: rest };
       }
       break;
     case "browser_wait_for":
-      if ("milliseconds" in args) {
-        if (Object.keys(args).length !== 1)
-          throw new Error("Use milliseconds alone for a fixed delay, or timeout with a condition.");
-        return { name: "browser_wait", args };
+      {
+        // With a condition, a stray milliseconds can only mean how long to wait for it.
+        const { milliseconds, ...rest } = args;
+        if ("text" in args || "textGone" in args || "url" in args)
+          return { name, args: milliseconds === undefined || "timeout" in args ? rest : { ...rest, timeout: milliseconds } };
+        if (milliseconds === undefined) throw new Error("Provide text, textGone, url or milliseconds.");
+        return { name: "browser_wait", args: { milliseconds } };
       }
-      if (!("text" in args || "textGone" in args || "url" in args))
-        throw new Error("Provide text, textGone, url or milliseconds.");
-      break;
     case "browser_fill_form": {
       const { fields, ...target } = args;
       if (!Array.isArray(fields) || !fields.some((field) => Array.isArray(field?.value))) break;
@@ -139,8 +144,11 @@ export function resolveCall(name: string, args: Record<string, any>): { name: st
           throw new Error("Provide a non-empty WebMCP tool name or omit name to list tools.");
         return { name: "browser_webmcp_call", args };
       }
-      if ("input" in args) throw new Error("WebMCP input requires a tool name.");
-      return { name: "browser_webmcp_tools", args };
+      if (Object.keys(args.input ?? {}).length) throw new Error("WebMCP input requires a tool name.");
+      {
+        const { input: _, ...rest } = args;
+        return { name: "browser_webmcp_tools", args: rest };
+      }
   }
   return { name, args };
 }

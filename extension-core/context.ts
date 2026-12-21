@@ -167,7 +167,9 @@ export function compactContext(
           const v = JSON.parse(m.content);
           checkpoint += `${JSON.stringify(v.reply ? { userAnswer: v.reply } : v.denied ? v : { url: v.url, title: v.title, error: v.error, result: v.elements ? `${v.elements.length} elements read` : v }).slice(0, 700)}\n`;
         } catch {
-          checkpoint += `Result: ${String(m.content).slice(0, 300)}\n`;
+          // A page snapshot is text: its first lines say which page it was, the rest is out of date.
+          const seen = /^url: .*(?:\ntitle: .*)?/m.exec(String(m.content))?.[0].replace("\n", " ");
+          checkpoint += seen ? `Read ${seen.slice(0, 600)}\n` : `Result: ${String(m.content).slice(0, 300)}\n`;
         }
       } else if (m.role === "user") {
         const text =

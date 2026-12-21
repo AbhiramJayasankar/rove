@@ -68,7 +68,11 @@ const MODELS = [
 ];
 function findRef(messages, text) {
   for (const message of [...messages].reverse()) {
-    if (message.role !== "tool" || !String(message.content).includes('"ref"')) continue;
+    if (message.role !== "tool") continue;
+    // Page snapshots are text, one line per element: [ref] role "name" ...
+    const line = String(message.content).split("\n").find((entry) => /^\[\S+\] /.test(entry) && entry.includes(text));
+    if (line) return /^\[(\S+)\]/.exec(line)[1];
+    if (!String(message.content).includes('"ref"')) continue;
     let found;
     (function walk(node) {
       if (found || !node || typeof node !== "object") return;

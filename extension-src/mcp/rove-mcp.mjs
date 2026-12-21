@@ -102,7 +102,7 @@ function toContent(answer) {
     return value;
   };
   const body = strip(answer.result);
-  content.unshift({ type: "text", text: typeof body === "string" ? body : JSON.stringify(body, null, 1) });
+  content.unshift({ type: "text", text: typeof body === "string" ? body : JSON.stringify(body) });
   return { content };
 }
 

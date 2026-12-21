@@ -1,5 +1,5 @@
 import * as z from "zod/mini";
-import { DEFAULT_PROMPT, DEFAULT_SETTINGS, MAX_STEP_LIMIT } from "../shared/defaults";
+import { DEFAULT_PROMPT, DEFAULT_SETTINGS, MAX_STEP_LIMIT, PREVIOUS_PROMPTS } from "../shared/defaults";
 import type { Settings } from "../shared/types";
 const automaticSettings = {
   contextMode: "auto",
@@ -69,7 +69,7 @@ export function normalizeSettings(value: unknown): Settings {
   const saved: Record<string, unknown> =
     value && typeof value === "object" && !Array.isArray(value) ? { ...value } : {};
   // The app was renamed from Relay to Rove. An untouched saved default prompt follows the rename.
-  if (saved.systemPrompt === DEFAULT_PROMPT.replaceAll("Rove", "Relay"))
+  if ([DEFAULT_PROMPT, ...PREVIOUS_PROMPTS].some((prompt) => saved.systemPrompt === prompt || saved.systemPrompt === prompt.replaceAll("Rove", "Relay")))
     saved.systemPrompt = DEFAULT_PROMPT;
   return settingsSchema.parse({
     ...structuredClone(DEFAULT_SETTINGS),

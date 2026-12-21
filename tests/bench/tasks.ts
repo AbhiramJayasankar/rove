@@ -142,4 +142,36 @@ export const TASKS: BenchTask[] = [
     check: (r) => r.posts.some((p) => p.people === "2" && p.time === "19:00"),
     oracle: [{ tool: "navigate", path: "" }, { tool: "webmcp", name: "book_table", input: { people: 2, time: "19:00" } }, { tool: "answer", text: "Booked a table for 2 at 19:00." }],
   },
+  {
+    id: "long-catalogue",
+    tests: "the target is far down a long page of links and buttons",
+    prompt: (o) => `On ${o}/t/long-catalogue/ add the Copper pour-over kettle to the cart.`,
+    pages: () => ({
+      "": html("Kettles", `<h1>Kettles</h1>${Array.from({ length: 150 }, (_, i) => {
+        const name = i === 96 ? "Copper pour-over kettle" : `${["Steel", "Glass", "Travel", "Enamel", "Copper"][i % 5]} kettle no. ${i + 1}`;
+        return post("long-catalogue", `<a href="/t/long-catalogue/item-${i + 1}">${name}</a> Rs ${500 + i * 37} <input type="hidden" name="item" value="${i + 1}"><button>Add to cart</button>`);
+      }).join("")}`),
+      "item-97": html("Copper pour-over kettle", `<h1>Copper pour-over kettle</h1><p>Rs 4,052</p>${post("long-catalogue", '<input type="hidden" name="item" value="97"><button>Add to cart</button>')}`),
+    }),
+    check: (r) => r.posts.length === 1 && r.posts[0].item === "97",
+    oracle: [{ tool: "navigate", path: "item-97" }, { tool: "click", name: "Add to cart" }, { tool: "answer", text: "Added." }],
+  },
+  {
+    id: "deep-links",
+    tests: "the answer is several link clicks away",
+    prompt: (o) => `Starting at ${o}/t/deep-links/, follow the site's own links to find how long the warranty on the Model B heater is.`,
+    pages: () => {
+      const menu = Array.from({ length: 40 }, (_, i) => `<a href="/t/deep-links/other">Topic ${i + 1}</a>`).join(" ");
+      const page = (title: string, body: string) => html(title, `<nav>${menu}</nav><h1>${title}</h1>${body}`);
+      return {
+        "": page("Hearth & Co", '<a href="/t/deep-links/support">Customer support</a>'),
+        support: page("Customer support", '<a href="/t/deep-links/heaters">Heaters</a> <a href="/t/deep-links/other">Fans</a>'),
+        heaters: page("Heater support", '<a href="/t/deep-links/other">Model A</a> <a href="/t/deep-links/model-b">Model B</a>'),
+        "model-b": page("Model B heater", "<p>Power: 1,800 W.</p><p>Warranty: 7 years on the element, no cover for the casing.</p>"),
+        other: page("Nothing here", "<p>This topic is empty.</p>"),
+      };
+    },
+    check: (r, answer) => r.hits.includes("model-b") && /\b(7|seven)\b/i.test(answer),
+    oracle: [{ tool: "navigate", path: "" }, { tool: "click", name: "Customer support" }, { tool: "snapshot" }, { tool: "click", name: "Heaters" }, { tool: "snapshot" }, { tool: "click", name: "Model B" }, { tool: "answer", text: "The warranty is 7 years." }],
+  },
 ];

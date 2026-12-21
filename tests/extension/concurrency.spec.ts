@@ -1,3 +1,4 @@
+import { readResult } from "../snapshot-text";
 import { test, expect, chromium, type BrowserContext, type Page } from "@playwright/test";
 import http from "node:http";
 import path from "node:path";
@@ -54,7 +55,7 @@ async function tool(prompt: string, name: string, args = {}) {
   await waiting(prompt);
   answer(prompt, toolCall(name, args));
   const next = await waiting(prompt);
-  return JSON.parse(next.body.messages.findLast((message: any) => message.role === "tool").content);
+  return readResult(next.body.messages.findLast((message: any) => message.role === "tool").content);
 }
 
 test.beforeAll(async () => {

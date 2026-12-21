@@ -5,6 +5,8 @@ import { publicEvent } from "../shared/runEvents";
 import { ModelCatalogue, effectiveSettings } from "../extension-core/catalogue";
 import { BUILTIN_TOOLS, getTools } from "../extension-core/tools";
 import { getModelTools, resolveCall } from "../extension-core/surface";
+import { formatSnapshot, isSnapshot } from "../extension-core/observation";
+import { injectionWarning } from "../extension-core/guards";
 import { runReport, taskState } from "../extension-core/report";
 import { scheduleGuide } from "../extension-core/guide";
 import { parseReasoningBody, testModel } from "../extension-core/model";
@@ -455,15 +457,36 @@ const RUN_TOOLS = [
     inputSchema: { type: "object", properties: { runId: { type: "string" } }, required: ["runId"], additionalProperties: false },
   },
 ];
+/** Connected apps pay for every character they are sent, so opening a page returns only what it is
+ *  unless the app asks to read it too. Rove's own agent always gets the snapshot. */
+const withSnapshotOption = (parameters: Record<string, any>) => ({
+  ...parameters,
+  properties: { ...parameters.properties, snapshot: { type: "boolean" } },
+});
+function forConnectedApp(tool: string, result: any, wantsSnapshot: boolean) {
+  if (!isSnapshot(result)) return result;
+  const warning = injectionWarning(result);
+  if (["browser_navigate", "browser_history"].includes(tool) && !wantsSnapshot)
+    return {
+      tabId: result.tabId, url: result.url, title: result.title,
+      elements: result.totalElements, textLength: result.textLength,
+      textStart: result.text.replace(/\s+/g, " ").trim().slice(0, 300),
+      ...(result.siteTools ? { siteTools: result.siteTools } : {}),
+      ...(warning ? { securityWarning: warning } : {}),
+    };
+  return formatSnapshot(warning ? { ...result, securityWarning: warning } : result, 18000);
+}
 function mcpTools() {
   const settings = store.settings;
   const browser = settings.mcpBrowserTools
     ? getModelTools(settings).filter((tool) => tool.name !== "ask_user" && tool.name !== "update_plan").map((tool) => ({
         name: tool.name,
-        description: MCP_NO_TAB.has(tool.name) || tool.name === "browser_navigate" || tool.name === "browser_wait_for"
+        description: tool.name === "browser_navigate"
+          ? `${tool.description.replace(" Returns a snapshot of the page, so no separate browser_snapshot is needed.", "")} Returns the tab, final URL, title and the start of the text; pass snapshot:true to also get the page's elements and text in the same call.`
+          : MCP_NO_TAB.has(tool.name) || tool.name === "browser_wait_for"
           ? tool.description
           : `${tool.description} Without tabId, acts in the tab you last used.`,
-        inputSchema: tool.parameters,
+        inputSchema: tool.name === "browser_navigate" ? withSnapshotOption(tool.parameters) : tool.parameters,
         annotations: { readOnlyHint: tool.risk === "read", destructiveHint: tool.risk === "danger" },
       }))
     : [];
@@ -570,7 +593,10 @@ async function mcpCall(tool: string, args: Record<string, any>, client: McpClien
     return taskReport(runId, Number.isFinite(args.waitSeconds) ? Number(args.waitSeconds) : 0);
   }
   if (!settings.mcpBrowserTools) throw new Error("Rove's settings do not let connected apps use the browser tools.");
-  ({ name: tool, args } = resolveCall(tool, args));
+  // An option of this server, not of the browser action: taken out before the action is checked.
+  const { snapshot: wanted, ...rest } = args;
+  const wantsSnapshot = wanted === true;
+  ({ name: tool, args } = resolveCall(tool, tool === "browser_navigate" && typeof wanted === "boolean" ? rest : args));
   const definition = getTools(settings).find((item) => item.name === tool && item.name !== "ask_user" && item.name !== "update_plan");
   if (!definition) throw new Error(`${tool} is not available. It may be switched off in Rove's settings.`);
   const actual: Record<string, any> = { ...args };
@@ -601,7 +627,11 @@ async function mcpCall(tool: string, args: Record<string, any>, client: McpClien
     if (result && typeof result === "object" && Number.isInteger(result.tabId)) mcpTabs.set(client.name, result.tabId);
     else if (Number.isInteger(actual.tabId)) mcpTabs.set(client.name, actual.tabId);
     if (tool === "browser_tabs") tabs = result;
-    return result;
+    // A redirect or a click can land on a site other than the one the rule was checked for.
+    const landed = tool === "browser_tabs" ? undefined : hostOf(String(result?.pageChange?.navigatedTo ?? result?.url ?? ""));
+    if (ruleFor(settings.siteRules ?? [], landed)?.action === "block")
+      throw new Error(`This action ended on ${landed}, which the user's site rules in Rove block, so its content was withheld. Do not retry it or look for another way to reach this site.`);
+    return forConnectedApp(tool, result, wantsSnapshot);
   } finally {
     mcpLastAction = Date.now();
     // Keep the debugger attached between an app's actions; let go a minute after the last one.

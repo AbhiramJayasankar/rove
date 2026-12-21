@@ -1,3 +1,4 @@
+import { formatResult } from "./observation";
 import type { RunEvent, RunRecord } from "../shared/types";
 
 /** File contents are data, not instructions. Use a fence the file cannot close. */
@@ -191,7 +192,7 @@ export function conversationHistory(run: RunRecord, used?: Set<number>): any[] {
             message:
               "This tool did not record a confirmed result. An action may already have happened. Inspect the current page; do not replay the action automatically.",
           };
-      const text = JSON.stringify(value) ?? "null";
+      const text = formatResult(value, 64000);
       messages.push({
         role: "tool",
         tool_call_id: call.id,

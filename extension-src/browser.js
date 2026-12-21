@@ -360,7 +360,6 @@ async function attach(tabId, verify = false, recover = false) {
     sessions: new Map(),
     contexts: new Map(),
     epoch: Date.now(),
-    counter: 0,
     dialog: null,
     dialogWaiters: new Set(),
     controller: new AbortController(),
@@ -559,7 +558,14 @@ async function elementOperation(tabId, frameId, ref, body, extra = {}) {
   return { frame, result: await evaluate(tabId, frame, expression) };
 }
 function snapshotInPage(prefix, options) {
-  globalThis.__roveRefs = new Map();
+  // A ref belongs to its element for as long as the element stays in this document, so a second
+  // snapshot (a query, the next page of elements) leaves the refs already handed out working.
+  // The prefix is new for every document: a ref from an earlier page can never match here.
+  const refs = (globalThis.__roveRefs ??= new Map());
+  const known = (globalThis.__roveKnown ??= new WeakMap());
+  globalThis.__rovePrefix ??= prefix;
+  globalThis.__roveCount ??= 0;
+  for (const [ref, el] of refs) if (!el.isConnected) refs.delete(ref);
   const elements = [],
     textChunks = [],
     seen = new Set();
@@ -574,6 +580,15 @@ function snapshotInPage(prefix, options) {
       s.display !== "none"
     );
   };
+  // A label that wraps its field also holds the field's own text (every option of a select).
+  const labelText = (el) => {
+    const label = el.labels?.[0];
+    if (!label) return "";
+    if (!label.contains(el)) return label.textContent;
+    const copy = label.cloneNode(true);
+    for (const control of copy.querySelectorAll("select,textarea,input,button,script,style")) control.remove();
+    return copy.textContent.trim();
+  };
   const name = (el) => {
     const labelled = (el.getAttribute("aria-labelledby") || "")
       .split(/\s+/)
@@ -583,7 +598,7 @@ function snapshotInPage(prefix, options) {
     return (
       el.getAttribute("aria-label") ||
       labelled ||
-      el.labels?.[0]?.textContent ||
+      labelText(el) ||
       el.getAttribute("alt") ||
       el.getAttribute("title") ||
       el.getAttribute("placeholder") ||
@@ -632,8 +647,9 @@ function snapshotInPage(prefix, options) {
         elements.length >= options.elementLimit
       )
         continue;
-      const ref = prefix + ":" + (index + 1);
-      globalThis.__roveRefs.set(ref, el);
+      let ref = known.get(el);
+      if (!ref) known.set(el, (ref = globalThis.__rovePrefix + ":" + ++globalThis.__roveCount));
+      refs.set(ref, el);
       const role =
         el.getAttribute("role") ||
         {
@@ -686,7 +702,7 @@ function snapshotInPage(prefix, options) {
   const toolForms = document.querySelectorAll("form[toolname]").length;
   const siteTools =
     toolForms || "modelContext" in document
-      ? { siteTools: `This page may offer tools to AI agents (WebMCP${toolForms ? `, ${toolForms} form tool${toolForms === 1 ? "" : "s"}` : ""}). List them with browser_webmcp_tools; a site tool is usually more reliable than clicking.` }
+      ? { siteTools: `This page may offer tools to AI agents (WebMCP${toolForms ? `, ${toolForms} form tool${toolForms === 1 ? "" : "s"}` : ""}). List them with browser_webmcp; a site tool is usually more reliable than clicking.` }
       : {};
   return {
     ...siteTools,
@@ -712,6 +728,12 @@ function snapshotInPage(prefix, options) {
       options.elementOffset + options.elementLimit < totalElements,
   };
 }
+// Short, and new each time: seconds since 1970 in base 36, always moving forward within a worker.
+let lastPrefix = 0;
+function documentPrefix() {
+  lastPrefix = Math.max(lastPrefix + 1, Math.floor(Date.now() / 1000));
+  return (lastPrefix % 36 ** 4).toString(36);
+}
 async function snapshot(tabId, frameId, args = {}) {
   const options = {
     textOffset: args.textOffset ?? 0,
@@ -723,9 +745,9 @@ async function snapshot(tabId, frameId, args = {}) {
   };
   for (const [key, min, max] of [
     ["textOffset", 0, Number.MAX_SAFE_INTEGER],
-    ["textLimit", 100, 18000],
+    ["textLimit", 0, 18000],
     ["elementOffset", 0, Number.MAX_SAFE_INTEGER],
-    ["elementLimit", 1, 200],
+    ["elementLimit", 0, 200],
   ]) {
     if (
       !Number.isSafeInteger(options[key]) ||
@@ -735,12 +757,11 @@ async function snapshot(tabId, frameId, args = {}) {
       throw new Error(`${key} must be an integer from ${min} to ${max}.`);
   }
   const tab = await ensureTab(tabId),
-    frame = await frameContext(tab.id, frameId),
-    state = attached.get(tab.id);
+    frame = await frameContext(tab.id, frameId);
   const data = await evaluate(
     tab.id,
     frame,
-    `(${snapshotInPage.toString()})(${JSON.stringify(`${state.epoch}-${++state.counter}`)},${JSON.stringify(options)})`,
+    `(${snapshotInPage.toString()})(${JSON.stringify(documentPrefix())},${JSON.stringify(options)})`,
   );
   const frames = await framesFor(tab.id);
   return {
@@ -958,7 +979,7 @@ const advancedTool = globalThis.__ROVE_STORE__ ? null : async function (action, 
     throw new Error("Navigation target is restricted.");
   if (args.method === "Page.navigateToHistoryEntry")
     throw new Error(
-      "Use browser_history so the destination can be checked.",
+      "Use browser_navigate with direction so the destination can be checked.",
     );
   return await cdp(tabId, args.method, args.params || {}, args.sessionId);
 };
@@ -1260,7 +1281,7 @@ export async function perform(action, args = {}, claimTab = (_tabId, _info) => {
       return { tabId, ...(await webMcp(tabId, args.frameId, "list")) };
     case "browser_webmcp_call": {
       if (typeof args.name !== "string" || !args.name)
-        throw new Error("name must be the name of a tool from browser_webmcp_tools.");
+        throw new Error("name must be the name of a tool from the page's WebMCP list (browser_webmcp without a name).");
       return withPageChange(tabId, args.frameId, async () => {
         const result = await webMcp(tabId, args.frameId, "call", args.name, args.input ?? {});
         await settle();
@@ -1478,7 +1499,7 @@ async function fillForm(tabId, args) {
         continue;
       }
       if (!["input", "textarea"].includes(info.tag) && !info.editable && !["textbox", "searchbox", "combobox"].includes(info.role))
-        throw new Error(`A ${info.role || info.tag} is not a text field. Use browser_click or browser_select for it.`);
+        throw new Error(`A ${info.role || info.tag} is not a text field. Use browser_click for it.`);
       await elementOperation(tabId, args.frameId, ref, "el.scrollIntoView({block:'center'});el.focus();if(typeof el.select==='function')el.select();else{const r=document.createRange();r.selectNodeContents(el);const s=getSelection();s.removeAllRanges();s.addRange(r);}return true;");
       const sessionId = frame.sessionId;
       // Select-all again with the keyboard: some editors ignore the programmatic selection.
@@ -1573,7 +1594,7 @@ function webMcpInPage(mode, name, input) {
       };
     }
     const form = forms.find((item) => item.getAttribute("toolname") === name);
-    if (!form) throw new Error(`This page offers no WebMCP tool named ${JSON.stringify(name)}. List them with browser_webmcp_tools.`);
+    if (!form) throw new Error(`This page offers no WebMCP tool named ${JSON.stringify(name)}. List them with browser_webmcp.`);
     const tool = formTool(form);
     const unknown = Object.keys(input).filter((key) => !(key in tool.inputSchema.properties));
     if (unknown.length) throw new Error(`Unknown inputs for ${name}: ${unknown.join(", ")}.`);
