@@ -35,7 +35,18 @@ function outcomeKey(outcome: unknown): string {
       );
     return value;
   };
-  return stableJson(strip(outcome)).slice(0, 4000);
+  return digest(stableJson(strip(outcome)));
+}
+/** A short key for the whole outcome. A prefix would not do: a page snapshot starts with its
+ *  controls, which keep their refs, so text that changes further down would look like no change. */
+function digest(text: string): string {
+  let a = 0xdeadbeef, b = 0x41c6ce57;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    a = Math.imul(a ^ code, 2654435761);
+    b = Math.imul(b ^ code, 1597334677);
+  }
+  return `${text.length}:${(a >>> 0).toString(36)}:${(b >>> 0).toString(36)}`;
 }
 
 export type RepeatNote = { count: number; message: string };

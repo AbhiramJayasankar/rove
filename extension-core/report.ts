@@ -71,7 +71,9 @@ export function runReport(run: RunRecord, live = true): RunReport {
       tools[event.data.name] = (tools[event.data.name] ?? 0) + 1;
     if (event.type !== "tool_result") continue;
     if (event.data.error) failed++;
-    const result = parsed(event.data.result);
+    const outcome = parsed(event.data.result);
+    // An action that opened another page carries that page's snapshot.
+    const result = typeof outcome?.page?.url === "string" ? outcome.page : outcome;
     if (result && typeof result === "object" && typeof result.url === "string" && /^https?:|^file:/.test(result.url)) {
       const key = `${result.tabId ?? ""} ${result.url}`;
       pages.delete(key);

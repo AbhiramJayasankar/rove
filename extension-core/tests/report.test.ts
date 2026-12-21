@@ -5,6 +5,13 @@ import type { RunRecord } from "../../shared/types";
 const event = (id: number, time: string, type: string, data: Record<string, any>) => ({ id, time, type, data });
 
 describe("run report for connected apps", () => {
+  it("lists a page that a click opened", () => {
+    const run = {
+      id: "r", prompt: "p", status: "completed", createdAt: "2026-12-22T00:00:00.000Z", updatedAt: "2026-12-22T00:00:01.000Z",
+      events: [event(1, "2026-12-22T00:00:01.000Z", "tool_result", { name: "browser_click", result: { clicked: true, tabId: 5, pageChange: { navigatedTo: "https://a.example/b" }, page: { tabId: 5, url: "https://a.example/b", title: "B", elements: [], text: "" } } })],
+    } as RunRecord;
+    expect(runReport(run).pages).toEqual([{ tabId: 5, url: "https://a.example/b", title: "B" }]);
+  });
   it("adds up time, model, steps, tools, tokens, cost and pages from a run's events", () => {
     const run: RunRecord = {
       id: "r1", prompt: "Open two animals", status: "completed",

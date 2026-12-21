@@ -98,6 +98,21 @@ function setup(overrides: Partial<Settings> = {}, execute = vi.fn().mockResolved
   return { engine, execute, settings };
 }
 
+describe("loop guard on page snapshots whose refs do not change", () => {
+  const elements = Array.from({ length: 60 }, (_, i) => ({ ref: `ab12:${i}`, role: "button", name: `Button number ${i}`, x: 1, y: i }));
+  const read = (text: string) => ({ tabId: 7, elements, text });
+  it("does not call a page that is still changing further down a loop", () => {
+    const tracker = new ProgressTracker();
+    for (let i = 0; i < 6; i++) expect(tracker.record("browser_snapshot", { tabId: 7 }, read(`Progress ${i}%`))).toBeUndefined();
+  });
+  it("does notice the third identical read", () => {
+    const tracker = new ProgressTracker();
+    expect(tracker.record("browser_snapshot", { tabId: 7 }, read("Same"))).toBeUndefined();
+    expect(tracker.record("browser_snapshot", { tabId: 7 }, read("Same"))).toBeUndefined();
+    expect(tracker.record("browser_snapshot", { tabId: 7 }, read("Same"))?.count).toBe(3);
+  });
+});
+
 describe("guards in the agent loop", () => {
   it("offers the new browser tools", () => {
     const names = getModelTools(DEFAULT_SETTINGS).map((tool) => tool.name);
