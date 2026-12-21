@@ -31,6 +31,8 @@ async function rpc(route: string, method = "GET", body?: unknown): Promise<any> 
 
 // ---- The oracle: one scripted tool call per request, following the task's route ----
 const cursors = new Map<string, number>();
+// Characters the oracle route's requests held, per task: the same steps, so builds compare exactly.
+const sentChars = new Map<string, number>();
 const call = (name: string, args: Record<string, unknown>) => ({
   role: "assistant",
   content: null,
@@ -133,6 +135,8 @@ test.beforeAll(async () => {
     if (url.pathname.endsWith("/chat/completions")) {
       let raw = "";
       for await (const chunk of request) raw += chunk;
+      const sentFor = /\/t\/([\w-]+)\//.exec(raw)?.[1] ?? "";
+      sentChars.set(sentFor, (sentChars.get(sentFor) ?? 0) + raw.length);
       const message = oracle(JSON.parse(raw));
       return response.end(JSON.stringify({ choices: [{ message, finish_reason: message.tool_calls ? "tool_calls" : "stop" }], usage: { prompt_tokens: 1000, completion_tokens: 20 } }));
     }
@@ -166,7 +170,7 @@ test.afterAll(async () => {
   await new Promise<void>((resolve) => server?.close(() => resolve()));
 });
 
-type Outcome = { id: string; tests: string; passed: boolean; status: string; steps: number; requests: number; seconds: number; tokens?: number; answer: string; trace?: string[] };
+type Outcome = { id: string; tests: string; passed: boolean; status: string; steps: number; requests: number; seconds: number; tokens?: number; sentChars?: number; answer: string; trace?: string[] };
 async function runTask(task: BenchTask): Promise<Outcome> {
   const started = Date.now();
   const run = await rpc("/api/runs", "POST", { prompt: task.prompt(origin), tabId: null });
@@ -199,6 +203,7 @@ async function runTask(task: BenchTask): Promise<Outcome> {
     requests: events.filter((event) => event.type === "model_response").length,
     seconds: Math.round((Date.now() - started) / 100) / 10,
     ...(tokens ? { tokens } : {}),
+    ...(sentChars.has(task.id) ? { sentChars: sentChars.get(task.id) } : {}),
     answer: answer.slice(0, 300),
     // For a failed task: each tool call's outcome, to see where it went wrong.
     ...(passed ? {} : { trace: events.filter((event) => event.type === "tool_result").map((event) => `${event.data.name}: ${event.data.error ?? JSON.stringify(event.data.result).slice(0, 200)}`).concat([`site recorded: ${JSON.stringify(record(task.id))}`]) }),
