@@ -170,16 +170,25 @@ test.afterAll(async () => {
   await new Promise<void>((resolve) => server?.close(() => resolve()));
 });
 
-type Outcome = { id: string; tests: string; passed: boolean; status: string; steps: number; requests: number; seconds: number; tokens?: number; sentChars?: number; answer: string; trace?: string[] };
+// A request the browser never sends leaves a run waiting with no response: a fault of the harness's
+// Chromium, not the model's answer. After this long without any event the task is run again, and the
+// result says how often that happened. A model that is merely slower than this is counted here too.
+const STALL_MS = Number(process.env.ROVE_BENCH_STALL_MS) || 120_000;
+type Outcome = { id: string; tests: string; passed: boolean; status: string; steps: number; requests: number; seconds: number; tokens?: number; sentChars?: number; answer: string; trace?: string[]; stalls?: number };
 async function runTask(task: BenchTask): Promise<Outcome> {
   const started = Date.now();
   const run = await rpc("/api/runs", "POST", { prompt: task.prompt(origin), tabId: null });
   const limit = real ? 240_000 : 60_000;
-  let saved: any;
+  let saved: any, stalled = false;
   for (;;) {
     saved = await rpc(`/api/runs/${run.id}`);
     if (!["running", "queued"].includes(saved.status) || Date.now() - started > limit) break;
     if (saved.status.startsWith("awaiting")) break;
+    const last = saved.events?.at(-1);
+    if (last?.type === "model_request" && Date.now() - Date.parse(last.time) > STALL_MS) {
+      stalled = true;
+      break;
+    }
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
   if (saved.status === "running" || saved.status.startsWith("awaiting")) await rpc(`/api/runs/${run.id}/stop`, "POST").catch(() => {});
@@ -198,7 +207,7 @@ async function runTask(task: BenchTask): Promise<Outcome> {
     id: task.id,
     tests: task.tests,
     passed,
-    status: saved.status,
+    status: stalled ? "stalled" : saved.status,
     steps: events.filter((event) => event.type === "tool_call").length,
     requests: events.filter((event) => event.type === "model_response").length,
     seconds: Math.round((Date.now() - started) / 100) / 10,
@@ -211,9 +220,18 @@ async function runTask(task: BenchTask): Promise<Outcome> {
 }
 
 test(`Rove benchmark (${real ? process.env.ROVE_BENCH_MODEL : "oracle route"})`, async () => {
-  test.setTimeout(real ? tasks.length * 300_000 : tasks.length * 90_000);
+  test.setTimeout(real ? tasks.length * 600_000 : tasks.length * 90_000);
   const outcomes: Outcome[] = [];
-  for (const task of tasks) outcomes.push(await runTask(task));
+  for (const task of tasks) {
+    let outcome = await runTask(task), stalls = 0;
+    while (outcome.status === "stalled" && ++stalls < 3) {
+      recorded.delete(task.id);
+      cursors.delete(task.id);
+      sentChars.delete(task.id);
+      outcome = await runTask(task);
+    }
+    outcomes.push(stalls ? { ...outcome, stalls } : outcome);
+  }
   const passed = outcomes.filter((outcome) => outcome.passed).length;
   const summary = {
     model: real ? process.env.ROVE_BENCH_MODEL : "oracle",
@@ -225,7 +243,7 @@ test(`Rove benchmark (${real ? process.env.ROVE_BENCH_MODEL : "oracle route"})`,
   };
   console.log(`\nRove benchmark: ${summary.score} passed (${summary.model})`);
   for (const outcome of outcomes)
-    console.log(`${outcome.passed ? "PASS" : "FAIL"}  ${outcome.id.padEnd(20)} ${String(outcome.steps).padStart(3)} steps ${String(outcome.seconds).padStart(6)} s  ${outcome.passed ? "" : `(${outcome.status}) ${outcome.answer.slice(0, 80)}`}`);
+    console.log(`${outcome.passed ? "PASS" : "FAIL"}  ${outcome.id.padEnd(20)} ${String(outcome.steps).padStart(3)} steps ${String(outcome.seconds).padStart(6)} s  ${outcome.stalls ? `[rerun after ${outcome.stalls} stalled request${outcome.stalls > 1 ? "s" : ""}] ` : ""}${outcome.passed ? "" : `(${outcome.status}) ${outcome.answer.slice(0, 80)}`}`);
   for (const outcome of outcomes) for (const line of outcome.trace ?? []) console.log(`      ${outcome.id}: ${line}`);
   mkdirSync("test-results/bench", { recursive: true });
   writeFileSync(`test-results/bench/${String(summary.model).replace(/[^\w.-]+/g, "_")}-${summary.date.slice(0, 10)}.json`, JSON.stringify(summary, null, 2));
