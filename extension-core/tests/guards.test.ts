@@ -225,6 +225,37 @@ describe("guards in the agent loop", () => {
       await until(() => !ctx.engine.activeRunId);
       expect(JSON.stringify(await bodyJson(fetchMock.mock.calls[2][1].body))).toContain("Balance");
     });
+    it.each(["browser_snapshot", "browser_screenshot"])("holds back a page that redirects there before the automatic %s", async (late) => {
+      const fetchMock = vi.fn().mockImplementation(async () => response("Done."));
+      fetchMock.mockResolvedValueOnce(response(null, [call("c", "browser_click", { tabId: 7, x: 1, y: 1 })]));
+      vi.stubGlobal("fetch", fetchMock);
+      const stop = { ...bank, url: "https://ok.example/", title: "Stop", text: "On the way" };
+      const execute = vi.fn(async (name: string) =>
+        name === "browser_click" ? { clicked: true, tabId: 7, pageChange: { navigatedTo: "https://ok.example/", addedText: ["On the way"] } }
+          : name === "browser_snapshot" ? (late === name ? bank : stop)
+            : { tabId: 7, url: "https://bank.example/", title: "Bank", dataUrl: picture });
+      const ctx = setup({ approvalMode: "never", siteRules, vision: true }, execute as any);
+      const run = ctx.engine.start("Go.", 7);
+      await until(() => !ctx.engine.activeRunId);
+      expect(run.status).toBe("completed");
+      for (const [, init] of fetchMock.mock.calls) expect(JSON.stringify(await bodyJson(init.body))).not.toMatch(/Balance|image_url/);
+      expect(eventsOf(run).some((event) => event.type === "screenshot")).toBe(false);
+    });
+    it("does not read the next page by itself once the user switches to asking about everything", async () => {
+      const fetchMock = vi.fn().mockImplementation(async () => response("Done."));
+      fetchMock.mockResolvedValueOnce(response(null, [call("c", "browser_click", { tabId: 7, ref: "a:1" })]));
+      vi.stubGlobal("fetch", fetchMock);
+      let ctx: ReturnType<typeof setup>, id = "";
+      const execute = vi.fn(async (name: string) => {
+        if (name === "browser_click") ctx.engine.setApprovalMode("always", id);
+        return { clicked: true, tabId: 7, pageChange: { navigatedTo: "https://ok.example/" } };
+      });
+      ctx = setup({ approvalMode: "never" }, execute as any);
+      id = ctx.engine.start("Go.", 7).id;
+      await until(() => !ctx.engine.activeRunId);
+      expect(execute.mock.calls[0][0]).toBe("browser_click");
+      expect(execute.mock.calls.some((c) => c[0] === "browser_snapshot")).toBe(false);
+    });
     it("still reads the page a click opened on any other site", async () => {
       const fetchMock = vi.fn().mockImplementation(async () => response("Done."));
       fetchMock.mockResolvedValueOnce(response(null, [call("c", "browser_click", { tabId: 7, ref: "a:1" })]));

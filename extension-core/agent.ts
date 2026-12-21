@@ -1039,6 +1039,7 @@ export class AgentEngine {
             });
             let result: any;
             let actionExecuted = false;
+            let rulePattern: string | undefined; // The site rule this call was checked, and if need be approved, for.
             let unseen = false; // The action ended on a site the user wants to be asked about first.
             if (name === "update_plan") {
               const steps = (Array.isArray(args.steps) ? args.steps : [])
@@ -1061,6 +1062,7 @@ export class AgentEngine {
             } else {
               const host = this.targetHost(active, name, args);
               const rule = ruleFor(settings.siteRules ?? [], host);
+              rulePattern = rule?.pattern;
               let needsApproval =
                 active.approvalMode === "always" ||
                 (active.approvalMode === "risky" &&
@@ -1116,21 +1118,28 @@ export class AgentEngine {
                 if (isToolRisky(name, settings)) acted = true;
                 // The action opened another page: read it now. The model would otherwise spend its
                 // whole next request asking for exactly this snapshot.
-                const landing = askLanding(settings, result, rule?.pattern);
-                if (landing) {
+                const holdBack = (site: string) => {
                   unseen = true;
                   const frameId = result?.frameId ?? args.frameId;
-                  if (frameId) (active.heldFrames ??= new Map()).set(String(frameId), landing);
-                  result = withheld(result, landing);
-                } else if (result?.blocked) {
+                  if (frameId) (active.heldFrames ??= new Map()).set(String(frameId), site);
+                  result = withheld(result, site);
+                };
+                const landing = askLanding(settings, result, rule?.pattern);
+                if (landing) holdBack(landing);
+                else if (result?.blocked) {
                   unseen = true; // A picture of the tab could show what was just withheld.
-                } else if (result?.pageChange?.navigatedTo && !result.blocked && settings.approvalMode !== "always" && !settings.disabledTools.includes("browser_snapshot")) {
+                } else if (result?.pageChange?.navigatedTo && !result.blocked && active.approvalMode !== "always" && !settings.disabledTools.includes("browser_snapshot")) {
                   const page = await transport.execute("browser_snapshot", { tabId: result.tabId ?? active.selectedTab, ...(result.frameId ? { frameId: result.frameId } : {}) }, signal)
                     .catch((error) => {
                       if (signal.aborted || error instanceof CheckpointError) throw error;
                       return undefined; // The action itself worked; the model can still take a snapshot.
                     });
-                  if (page?.blocked) result = page;
+                  // The page may have redirected again since the click, so where it is now counts too.
+                  const moved = askLanding(settings, page, rule?.pattern);
+                  if (page?.blocked) {
+                    unseen = true;
+                    result = page;
+                  } else if (moved) holdBack(moved);
                   else if (page) {
                     const { addedText: _added, removedText: _removed, ...pageChange } = result.pageChange;
                     result = { ...result, pageChange, page };
@@ -1216,7 +1225,10 @@ export class AgentEngine {
                   signal,
                 );
                 signal.throwIfAborted();
-                const capturedImage = imageData(capture);
+                // Same for the picture: a late redirect to a site to ask about leaves none.
+                const held = askLanding(settings, capture, rulePattern);
+                if (held || capture?.blocked) active.newestImage = undefined;
+                const capturedImage = held ? undefined : imageData(capture);
                 const tabOfShot = capture?.tabId ?? active.selectedTab;
                 // Taken after every action for the activity log; sent only when the text falls short.
                 const send = settings.vision && needsPicture(name, args, result);
@@ -1232,7 +1244,7 @@ export class AgentEngine {
                   action: "browser_screenshot",
                   args: captureArgs,
                   callId: call.id,
-                  result: traceValue(withoutImage(capture)),
+                  result: held ? { withheld: true, site: held } : traceValue(withoutImage(capture)),
                   ...(same !== undefined ? { sameAs: same } : {}),
                 });
                 if (same === undefined && capturedImage) {
