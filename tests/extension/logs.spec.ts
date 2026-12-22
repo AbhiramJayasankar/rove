@@ -232,10 +232,12 @@ test("site rules: a frame of a blocked or Ask site, and requests to it, stay out
   expect(open).toContain('log "inner secret balance 1234"');
   expect(open).toMatch(/of=inner fetch .* in frame localhost/);
   expect(open).toMatch(/of=outer fetch /);
-  // Chrome asks for the other site's frame in the page's session and answers in the frame's own: one request, with its body.
+  // Chrome asks for the other site's frame in the page's session and finishes it in the frame's own: one request all the same.
   const inner = lines(open).filter((line) => line.includes("/inner document"));
   expect(inner).toEqual([expect.stringMatching(/^\[r\d+\] GET 200 \S+\/inner document [\d.]+ K?B \d+ ms/)]);
-  expect((await call("browser_logs", { requestId: /r\d+/.exec(inner[0])![0] })).text).toContain("inner secret balance");
+  const bodyOf = async (line: string) => (await call("browser_logs", { requestId: /r\d+/.exec(line)![0] })).text;
+  expect(await bodyOf(inner[0])).toContain("document of a frame from another site"); // Chrome keeps none of it.
+  expect(await bodyOf(lines(open).find((line) => line.includes("of=inner fetch"))!)).toContain('{"balance":1234}');
   for (const action of ["block", "ask"] as const) {
     await set({ siteRules: [{ pattern: "localhost", action }] });
     // Once for the entries collected before the rule, once for a page loaded under it.

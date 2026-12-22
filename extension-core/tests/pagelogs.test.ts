@@ -391,12 +391,14 @@ describe("collecting", () => {
     it("a frame that navigates to its own process: one request, asked for in one session, answered and read in the other", async () => {
       settings.siteRules = [];
       emit("Network.requestWillBeSent", { requestId: "NAV", loaderId: "NAV", documentURL: `${pay}/`, frameId: "child", type: "Document", timestamp: 1, request: { url: `${pay}/` } });
+      // The order Chrome sends them in: the answer in the page's session, the end in the frame's.
+      emit("Network.responseReceived", { requestId: "NAV", loaderId: "NAV", type: "Document", frameId: "child", response: { url: `${pay}/`, status: 200, mimeType: "text/html" } });
       await openChild();
-      emit("Network.responseReceived", { requestId: "NAV", type: "Document", frameId: "child", response: { url: `${pay}/`, status: 200, mimeType: "text/html" } }, "S");
       emit("Network.loadingFinished", { requestId: "NAV", timestamp: 2, encodedDataLength: 10 }, "S");
-      bodies.NAV = { body: "<p>hi</p>" };
       expect((await read()).logs).toEqual(["[r1] GET 200 https://pay.example.net/ document 10 B 1000 ms in frame pay.example.net"]);
-      await read({ requestId: "r1" });
+      await expect(read({ requestId: "r1" })).rejects.toThrow("document of a frame from another site");
+      bodies.NAV = { body: "<p>hi</p>" };
+      expect((await read({ requestId: "r1" })).responseBody).toBe("<p>hi</p>");
       expect(sent.at(-1)).toEqual(["Network.getResponseBody", { requestId: "NAV" }, "S"]);
     });
     it("a redirect through a blocked site: every later stop is held back, address and body", async () => {

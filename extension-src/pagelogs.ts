@@ -769,6 +769,8 @@ export function createPageLogs(send: Send, options: () => LogOptions | undefined
     try {
       result = await send(tabId, "Network.getResponseBody", { requestId: request.requestId }, request.sessionId);
     } catch (error) {
+      // Chrome keeps such a document only for a debugger that held the new process up while it attached, and Rove holds up no page.
+      if (request.askedIn !== request.sessionId) throw new Error(`Chrome does not keep the body of ${id}: it is the document of a frame from another site. Read that frame with browser_snapshot. The requests the frame makes after it has loaded can be read here.`);
       throw new Error(`Chrome no longer has the body of ${id} (${cut(error instanceof Error ? error.message : error, 200)}). It keeps bodies up to ${sizeText(NETWORK_LIMITS.maxResourceBufferSize)}, for the current page only.`);
     }
     // The page may have moved on, or a rule may have changed, while Chrome answered.

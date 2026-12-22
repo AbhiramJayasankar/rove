@@ -11,5 +11,7 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 24, cache: npm }
       - run: npm ci
+      - run: npm run build
+      - run: npx vitest run extension-core/tests/pagelogs.test.ts
       - run: npx playwright install --with-deps chromium
-      - run: node probe.temp.mjs
+      - run: npx playwright test logs.spec.ts
