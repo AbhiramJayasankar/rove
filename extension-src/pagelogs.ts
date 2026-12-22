@@ -7,6 +7,7 @@
  * it is redacted first, quoted or reduced to a plain word, and checked against the user's site rules.
  */
 import { hostOf, ruleFor, type SiteRule } from "../shared/siteRules";
+import { NETWORK_LIMITS, type NetworkClaims, type Send } from "./network";
 
 export const LOGS_TOOL = "browser_logs";
 /** Per tab. Kept apart, so a page that polls cannot push its own errors out. */
@@ -18,8 +19,8 @@ export const OUTPUT_LIMIT = 16000;
 // first cut splits therefore never reaches the shown part without enough of it left to recognise.
 const KEPT_TEXT = 2000, SHOWN_TEXT = 600;
 const KEPT_URL = 4000, SHOWN_URL = 300;
-// Chrome's own store of response bodies, which Network.enable would otherwise size for DevTools.
-const NETWORK_LIMITS = { maxTotalBufferSize: 10_000_000, maxResourceBufferSize: 2_000_000 };
+/** Frames are forgotten when Chrome says they are gone; this holds even if it does not. */
+export const MAX_FRAMES = 1000;
 
 type Data = Record<string, any>;
 type Level = "error" | "warning" | "info" | "debug";
@@ -39,6 +40,9 @@ type Request = Entry & {
   id: string;
   requestId: string;
   sessionId?: string;
+  /** The session it was asked for in, which a frame's navigation can leave for another. */
+  askedIn?: string;
+  frameId?: string;
   loaderId?: string;
   method: string;
   url: string;
@@ -60,7 +64,10 @@ type TabLog = {
   byRequest: Map<string, Request>;
   frames: Map<string, Frame>;
   contexts: Map<string, { frameId?: string; origin?: string; page: boolean }>;
-  sessions: Set<string | undefined>;
+  /** The debugger sessions being listened to, each with its claim on Chrome's Network events. */
+  sessions: Map<string | undefined, { release?: () => Promise<void> }>;
+  /** Which session each frame's session was opened from: when one ends, so do those inside it. */
+  parents: Map<string, string | undefined>;
   top?: string;
   seq: number;
   cursor: number;
@@ -70,12 +77,14 @@ type TabLog = {
   sawLoad: boolean;
 };
 export type LogOptions = { disabledTools?: string[]; siteRules?: SiteRule[] };
-export type Send = (tabId: number, method: string, params: Data, sessionId?: string) => Promise<any>;
 export type LogArgs = { filter?: string; level?: Level; limit?: number; sinceLast?: boolean; requestId?: string };
 
 // ---------- Redaction ----------
 
 const MARK = "[redacted]";
+/** Characters nobody sees: they can reorder a line, hide text for a model in it, or split a name so it is not recognised. */
+const INVISIBLE = /[\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu;
+const visible = (text: string) => text.replace(INVISIBLE, "");
 /** "accessToken", "x-api-key" and "client_secret" as lower-case words. */
 const wordsOf = (key: string) => key.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
 /** How sure a name makes it that its value is a secret: 2 always, 1 unless the value is plainly not one. */
@@ -84,6 +93,13 @@ function secrecy(key: string): 0 | 1 | 2 {
   if (/passw|passphrase|passcode|passwd|secret|credential|privatekey|authorization/.test(joined) || /cookies?2?$/.test(joined) || ["pwd", "otp", "pin", "cvv", "cvc"].includes(last)) return 2;
   if (/token(?!i[zs])|apikey|(?:access|auth|app|licen[cs]e|signing|encryption|subscription|master|service|account|shared|session)key|servicerole|jwt|bearer|csrf|xsrf|signature|nonce|saml(?:request|response)|sess(?:ion)?id/.test(joined)) return 1;
   return ["auth", "session", "sess", "sid", "ssid", "sig", "hmac"].includes(last) ? 1 : 0;
+}
+/** The same for a name in running text, where it can be two words: "api key", "session id". */
+function labelSecrecy(before: string, word: string): 0 | 1 | 2 {
+  const sure = secrecy(word);
+  if (sure || !/^(?:keys?|id|phrase|code|word)$/i.test(word)) return sure;
+  const first = /([\w$-]{1,30})[ \t]{1,3}$/.exec(before.slice(-33))?.[1];
+  return first ? secrecy(`${first} ${word}`) : 0;
 }
 const nothing = (value: string) => /^(?:true|false|null|undefined|none|\*+)?$/i.test(value);
 /** A value that is no secret even under a name like "token": a count, a flag, a plain word. */
@@ -147,23 +163,25 @@ function valueAt(text: string, from: number, toLineEnd: boolean): { start: numbe
 }
 /** Values under a secret name: `token=…`, `"apiKey": "…"`, `Cookie: a=b; c=d`, `["authorization", "…"]`. */
 function redactNamed(text: string): string {
-  // Starts only where a word starts, so a long run of letters is tried once and not at every letter.
-  const name = /(?<![\w$])(\\{0,8}["'`]|)([A-Za-z_$][\w$.-]{0,100})\1(\s{0,20}(?::|=>|=(?!=))\s{0,20}|\s{0,5},\s{0,5}(?:\\{0,8}["']value\\{0,8}["']\s{0,5}:\s{0,5})?)/g;
+  // A quoted name may hold anything ("api key"); a bare one may have brackets (user[password], tokens[0]).
+  // A bare one starts only where a word starts, so a long run of letters is tried once and not at every letter.
+  const name = /(?:(\\{0,8}["'`])([^"'`\\\r\n]{1,100})\1|(?<![\w$])([A-Za-z_$][\w$.-]{0,100}(?:\[["'\w$ .-]{0,60}\]){0,5}))(\]{0,3}\s{0,20}(?::|=>|=(?!=)|\\{1,8}u003[ad])\s{0,20}|\s{0,5},\s{0,5}(?:\\{0,8}["']value\\{0,8}["']\s{0,5}:\s{0,5})?)/gi;
   let out = "", done = 0;
   for (let match = name.exec(text); match; match = name.exec(text)) {
-    const [, quote, key, separator] = match, from = name.lastIndex;
-    let sure: number = secrecy(key);
-    if (!sure && /^keys?$/i.test(key) && /(?:api|access|secret|private|auth)\s$/i.test(text.slice(Math.max(0, match.index - 8), match.index))) sure = 1;
+    const [, quote, quotedKey, bareKey, separator] = match, key = quotedKey ?? bareKey, from = name.lastIndex;
+    const sure = quote ? secrecy(key) : labelSecrecy(text.slice(Math.max(0, match.index - 33), match.index), key);
     if (!sure) continue;
     // A comma pairs a name with its value only between quoted strings, as in a list of headers.
     const paired = separator.trimStart().startsWith(",");
     if (paired && (!quote || !/^\\{0,8}["']/.test(text.slice(from, from + 9)))) continue;
     // A session or auth object holds more than its secret, so it is read on inside.
     if (/^(?:session|auth)$/i.test(key) && /[{[]/.test(text[from] ?? "")) continue;
-    const header = separator.includes(":") && /(?:authorization|cookie2?)$/i.test(key);
+    const header = separator.includes(":") && /(?:authorization|cookie2?)["'\]]{0,2}$/i.test(key);
     const value = valueAt(text, from, header && !(quote && /[{[]/.test(text[from] ?? "")));
     const raw = text.slice(value.start, value.end);
-    if (paired ? plain(raw) : spares(sure, raw.trim())) continue;
+    if (spares(sure, raw.trim())) continue;
+    // {"type":"password","label":"…"}: what follows the comma is the next name, not a value.
+    if (paired && !separator.includes(":") && /^\\{0,8}["'`]\s{0,5}:/.test(text.slice(value.end, value.end + 16))) continue;
     if (value.bracket) {
       // Token counts are only numbers.
       if (raw.length < 2000 && /^[\s\d.,{}[\]-]*$/.test(raw.replace(/["']?[\w$-]{1,60}["']?\s{0,5}:/g, "").replace(/\b(?:true|false|null)\b/g, ""))) continue;
@@ -173,9 +191,19 @@ function redactNamed(text: string): string {
   }
   return out + text.slice(done);
 }
-const decoded = (text: string) => {
-  try { return decodeURIComponent(text.replace(/\+/g, " ")); } catch { return text; }
-};
+/** Percent-decoded as far as it goes: a stray % or a broken sequence stays as it is and stops nothing else. */
+const decoded = (text: string) => visible(text.replace(/\+/g, " ").replace(/(?:%[0-9a-f]{2})+/gi, (run) => {
+  try { return decodeURIComponent(run); } catch { return run.replace(/%[0-7][0-9a-f]/gi, (code) => String.fromCharCode(parseInt(code.slice(1), 16))); }
+}));
+const ENCODED = /%[0-9a-f]{2}/i;
+/** Text with percent-encoded parts, such as an address inside another one. Read decoded; if that shows a secret, none of it is kept. */
+const redactEncoded = (text: string, depth: number) =>
+  text.replace(/[^\s"'<>\\]+/g, (run) => {
+    if (!ENCODED.test(run)) return run;
+    if (depth >= 4) return MARK; // Encoded over and over: nothing on a page needs that to be read.
+    const clean = redactTokens(redactNamed(run)), text = decoded(clean);
+    return text === clean || redactText(text, depth + 1) === text ? clean : MARK;
+  });
 /** Names that hold a secret in an address and are ordinary words elsewhere. */
 const URL_ONLY = /^(?:code|state|key|ticket)$/i;
 function redactPairs(query: string, depth: number): string {
@@ -188,7 +216,8 @@ function redactPairs(query: string, depth: number): string {
   }).join("&");
 }
 /** An address without its credentials: user info, secret parameters, and random-looking parts. */
-export function redactUrl(raw: string, depth = 0): string {
+export function redactUrl(address: string, depth = 0): string {
+  const raw = visible(address);
   const parts = raw.length <= 8000 && depth < 4 ? /^([a-z][a-z0-9+.-]*:\/\/)([^/?#]*)([^?#]*)(\?[^#]*)?(#.*)?$/is.exec(raw) : null;
   if (!parts) return redactTokens(redactNamed(raw.replace(/:\/\/[^/@\s]{1,2000}@/g, `://${MARK}@`)));
   const [, scheme, authority, path, query, hash] = parts;
@@ -196,8 +225,9 @@ export function redactUrl(raw: string, depth = 0): string {
   const cleanPath = path.split("/").map((segment) => {
     const text = decoded(segment), named = secrecy(before) > 0 && /\d/.test(text) && !plain(text);
     before = text;
-    const clean = named ? MARK : redactTokens(redactNamed(text));
-    return clean === text ? segment : clean;
+    const clean = named ? MARK : redactText(text, depth + 1);
+    // Part of an encoded segment cannot be put back in its place without decoding the rest.
+    return clean === text ? segment : text === segment ? clean : MARK;
   }).join("/");
   return scheme + authority.replace(/^.*@/s, `${MARK}@`) + cleanPath +
     (query ? `?${redactPairs(query.slice(1), depth)}` : "") +
@@ -205,21 +235,15 @@ export function redactUrl(raw: string, depth = 0): string {
 }
 /** Text without anything that looks like a credential. Best effort: docs/browser-tools.md lists what it misses. */
 export function redactText(text: string, depth = 0): string {
-  if (text.length < 4) return text;
-  let out = text;
+  if (text.length < 4) return visible(text);
+  let out = visible(text);
   if (out.includes("PRIVATE KEY-----"))
     out = out.replace(/-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----|$)/g, MARK);
   if (out.includes("://"))
     out = out
       .replace(/\b(?:https?|wss?):\/\/[^\s"'<>\\`]+/gi, (url) => redactUrl(url, depth))
       .replace(/\b([a-z][a-z0-9+.-]{1,20}:\/\/)[^\s/@"'<>[\]]{1,500}@/gi, `$1${MARK}@`);
-  // An address inside another one, or on its own, with its "token=" written as "token%3D".
-  if (depth < 4 && /%3D/i.test(out))
-    out = out.replace(/[^\s"'<>\\]+/g, (run) => {
-      if (!/%3D/i.test(run)) return run;
-      const plainRun = decoded(run);
-      return redactText(plainRun, depth + 1) === plainRun ? run : MARK;
-    });
+  if (ENCODED.test(out)) out = redactEncoded(out, depth);
   // <input name="csrf_token" value="…"> and <meta name="csrf-token" content="…">.
   if (/<(?:input|meta)\b/i.test(out))
     out = out.replace(/<(?:input|meta)\b[^<>]{0,2000}>/gi, (tag) => {
@@ -250,8 +274,9 @@ function previewText(preview: Data): string {
   const value = (item: Data) => (item.type === "string" ? JSON.stringify(item.value ?? "") : item.valuePreview ? previewText(item.valuePreview) : String(item.value ?? item.type));
   const more = preview.overflow ? ["…"] : [];
   if (preview.subtype === "array") return `[${[...(preview.properties ?? []).map(value), ...more].join(", ")}]`;
+  const item = (entry: Data) => (entry.type === "string" ? JSON.stringify(entry.value ?? entry.description ?? "") : argText(entry));
   if (Array.isArray(preview.entries))
-    return `${preview.description ?? ""} {${[...preview.entries.map((entry: Data) => (entry.key ? `${argText(entry.key)} => ` : "") + argText(entry.value)), ...more].join(", ")}}`.trim();
+    return `${preview.description ?? ""} {${[...preview.entries.map((entry: Data) => (entry.key ? `${item(entry.key)} => ` : "") + item(entry.value)), ...more].join(", ")}}`.trim();
   const kind = preview.description && preview.description !== "Object" ? `${preview.description} ` : "";
   return `${kind}{${[...(preview.properties ?? []).map((item: Data) => `${item.name}: ${value(item)}`), ...more].join(", ")}}`;
 }
@@ -281,9 +306,9 @@ export function consoleText(args: Data[]): string {
   }
   for (const arg of rest) {
     if (out.length >= KEPT_TEXT) break;
-    // console.log("token", value): the name in one argument says what the next one is.
-    const named = /([\w$.-]{2,60})\s*$/.exec(out.slice(-64))?.[1];
-    out += (out ? (named && secrecy(named) ? ": " : " ") : "") + argText(arg);
+    // console.log("api key", value): the name in one argument says what the next one is.
+    const so = visible(out.slice(-100)).trimEnd(), word = /[\w$.[\]-]{2,60}$/.exec(so)?.[0];
+    out += (out ? (word && labelSecrecy(so.slice(0, -word.length), word) ? ": " : " ") : "") + argText(arg);
   }
   return cut(out, KEPT_TEXT);
 }
@@ -298,7 +323,9 @@ const placesOf = (trace: Data | undefined, limit: number): Place[] =>
 /** The site an address belongs to: null when it has none of its own (about:blank, srcdoc, file). */
 function siteOf(url: string | undefined): string | null {
   if (!url) return null;
-  if (url.startsWith("blob:")) return siteOf(url.slice(5));
+  // Addresses that carry the one they were made on, in whatever case they were written.
+  const inner = /^(?:blob|filesystem):(.*)$/is.exec(url)?.[1];
+  if (inner !== undefined) return siteOf(inner);
   return hostOf(url.replace(/^ws(s?):/i, "http$1:")) ?? null;
 }
 const sizeText = (bytes: number) => (bytes < 1000 ? `${bytes} B` : bytes < 1_000_000 ? `${(bytes / 1000).toFixed(1)} KB` : `${(bytes / 1_000_000).toFixed(1)} MB`);
@@ -334,19 +361,20 @@ function requestLine(entry: Request, origin?: string): string {
 // ---------- Collecting ----------
 
 const newLog = (): TabLog => ({
-  messages: [], requests: [], byRequest: new Map(), frames: new Map(), contexts: new Map(), sessions: new Set(),
+  messages: [], requests: [], byRequest: new Map(), frames: new Map(), contexts: new Map(), sessions: new Map(), parents: new Map(),
   seq: 0, cursor: 0, requestCount: 0, dropped: 0, sawLoad: false,
 });
-const contextKey = (sessionId: string | undefined, id: unknown) => `${sessionId ?? ""}:${id}`;
+/** Context and request ids are only unique within their session: a frame in another process counts from 1 again. */
+const inSession = (sessionId: string | undefined, id: unknown) => `${sessionId ?? ""}:${id}`;
 const OWN = /^(?:chrome|chrome-extension|devtools|edge):/i;
 const LISTED = /^(?:https?|wss?|file):/i;
 
-export function createPageLogs(send: Send, options: () => LogOptions | undefined) {
+export function createPageLogs(send: Send, options: () => LogOptions | undefined, network: NetworkClaims) {
   const tabs = new Map<number, TabLog>();
-  const isOn = () => {
-    const disabled = options()?.disabledTools;
-    return Array.isArray(disabled) && !disabled.includes(LOGS_TOOL);
-  };
+  const allows = (settings: LogOptions | undefined) => Array.isArray(settings?.disabledTools) && !settings.disabledTools.includes(LOGS_TOOL);
+  // Saved settings are announced a moment before the worker's own copy changes. Off counts from the first of the two.
+  let savedOff = false;
+  const isOn = () => !savedOff && allows(options());
 
   /** The site a frame shows: its own, else the one that wrote it. undefined: not known. */
   function frameHost(log: TabLog, frameId: string | undefined): string | null | undefined {
@@ -395,11 +423,40 @@ export function createPageLogs(send: Send, options: () => LogOptions | undefined
     const seq = ++log.seq;
     const request: Request = { ...entry, seq, touched: seq, id: `r${++log.requestCount}`, level: "info" };
     log.requests.push(request);
-    log.byRequest.set(entry.requestId, request);
+    log.byRequest.set(inSession(entry.sessionId, entry.requestId), request);
     if (log.requests.length > MAX_REQUESTS) {
       const old = log.requests.shift()!;
-      if (log.byRequest.get(old.requestId) === old) log.byRequest.delete(old.requestId);
+      const key = inSession(old.sessionId, old.requestId);
+      if (log.byRequest.get(key) === old) log.byRequest.delete(key);
       log.dropped++;
+    }
+  }
+  /** The request an event is about. Another session's request with the same id is another request, with one
+   *  exception: a frame that navigates to another process is asked for in the session it leaves and answered
+   *  in its new one. That is a page load still under way, whose id is its loader's, in the frame that this
+   *  session now shows (or that the event names). It then belongs to the new session, body included. */
+  function requestFor(log: TabLog, params: Data, sessionId: string | undefined): Request | undefined {
+    const own = log.byRequest.get(inSession(sessionId, params.requestId));
+    if (own) return own;
+    const moved = log.requests.find((request) => request.requestId === params.requestId && request.loaderId === request.requestId && request.end === undefined && !!request.frameId &&
+      (params.frameId === request.frameId || log.frames.get(request.frameId)?.sessionId === sessionId || request.askedIn === sessionId));
+    if (!moved || (moved.askedIn === sessionId && params.frameId === undefined)) return moved;
+    log.byRequest.delete(inSession(moved.sessionId, moved.requestId));
+    moved.sessionId = sessionId;
+    log.byRequest.set(inSession(sessionId, moved.requestId), moved);
+    return moved;
+  }
+  function setFrame(log: TabLog, id: string, frame: Frame) {
+    log.frames.set(id, { ...frame, url: cut(frame.url, KEPT_URL) });
+    if (log.frames.size > MAX_FRAMES)
+      for (const old of log.frames.keys()) if (old !== log.top && old !== id) { log.frames.delete(old); break; }
+  }
+  /** A frame that is gone, with the frames inside it. */
+  function dropFrame(log: TabLog, id: string) {
+    const gone = [id];
+    for (let next = gone.pop(); next !== undefined; next = gone.pop()) {
+      log.frames.delete(next);
+      for (const [child, frame] of log.frames) if (frame.parentId === next) gone.push(child);
     }
   }
   function applyResponse(log: TabLog, request: Request, response: Data) {
@@ -416,27 +473,27 @@ export function createPageLogs(send: Send, options: () => LogOptions | undefined
     const frame = node?.frame;
     if (!frame?.id) return;
     const parent = frame.parentId || parentId || log.frames.get(frame.id)?.parentId;
-    log.frames.set(frame.id, { url: cut(frame.url, KEPT_URL), parentId: parent, sessionId });
+    setFrame(log, frame.id, { url: frame.url, parentId: parent, sessionId });
     if (!parent && !sessionId) log.top = frame.id;
     for (const child of node!.childFrames ?? []) seedFrames(log, child, sessionId, frame.id);
   }
 
-  const handlers: Record<string, (log: TabLog, params: Data, sessionId: string | undefined) => void> = {
+  const handlers: Record<string, (log: TabLog, params: Data, sessionId: string | undefined, tabId: number) => void> = {
     "Runtime.executionContextCreated"(log, { context }, sessionId) {
-      log.contexts.set(contextKey(sessionId, context.id), {
+      log.contexts.set(inSession(sessionId, context.id), {
         frameId: context.auxData?.frameId, origin: context.origin,
         // Rove's own isolated world and other extensions' content scripts are not the page.
         page: !!context.auxData?.isDefault && !OWN.test(context.origin ?? ""),
       });
     },
     "Runtime.executionContextDestroyed"(log, params, sessionId) {
-      log.contexts.delete(contextKey(sessionId, params.executionContextId));
+      log.contexts.delete(inSession(sessionId, params.executionContextId));
     },
     "Runtime.executionContextsCleared"(log, _params, sessionId) {
       for (const key of log.contexts.keys()) if (key.startsWith(`${sessionId ?? ""}:`)) log.contexts.delete(key);
     },
     "Runtime.consoleAPICalled"(log, params, sessionId) {
-      const context = log.contexts.get(contextKey(sessionId, params.executionContextId));
+      const context = log.contexts.get(inSession(sessionId, params.executionContextId));
       if (!context?.page || ["clear", "endGroup", "profile", "profileEnd"].includes(params.type)) return;
       const places = placesOf(params.stackTrace, 1);
       const host = siteOf(context.origin) ?? frameHost(log, context.frameId);
@@ -447,7 +504,7 @@ export function createPageLogs(send: Send, options: () => LogOptions | undefined
       });
     },
     "Runtime.exceptionThrown"(log, { exceptionDetails: details }, sessionId) {
-      const context = log.contexts.get(contextKey(sessionId, details.executionContextId));
+      const context = log.contexts.get(inSession(sessionId, details.executionContextId));
       if (context && !context.page) return;
       const places = placesOf(details.stackTrace, 3);
       if (!places.length && details.url) places.push({ url: cut(details.url, KEPT_URL), line: Number(details.lineNumber) + 1, column: Number(details.columnNumber) + 1 });
@@ -467,7 +524,7 @@ export function createPageLogs(send: Send, options: () => LogOptions | undefined
     },
     "Log.entryAdded"(log, { entry }, sessionId) {
       // "Failed to load resource" repeats a request that is listed with its status.
-      if (entry.source === "network" && entry.networkRequestId && log.byRequest.has(entry.networkRequestId)) return;
+      if (entry.source === "network" && entry.networkRequestId && log.byRequest.has(inSession(sessionId, entry.networkRequestId))) return;
       if (OWN.test(entry.url ?? "")) return;
       const [level, label] = LABELS[entry.level] ?? ["info", "info"];
       const places = placesOf(entry.stackTrace, 1);
@@ -478,7 +535,7 @@ export function createPageLogs(send: Send, options: () => LogOptions | undefined
       });
     },
     "Page.frameAttached"(log, params, sessionId) {
-      log.frames.set(params.frameId, { url: "about:blank", parentId: params.parentFrameId, sessionId });
+      setFrame(log, params.frameId, { url: "about:blank", parentId: params.parentFrameId, sessionId });
     },
     "Page.frameNavigated"(log, { frame }, sessionId) {
       const isTop = !frame.parentId && !sessionId;
@@ -486,13 +543,13 @@ export function createPageLogs(send: Send, options: () => LogOptions | undefined
         // A new page: only its own requests, which began before Chrome committed to it, stay.
         log.messages = [];
         log.requests = log.requests.filter((request) => request.loaderId === frame.loaderId);
-        log.byRequest = new Map(log.requests.map((request) => [request.requestId, request]));
+        log.byRequest = new Map(log.requests.map((request) => [inSession(request.sessionId, request.requestId), request]));
         log.frames.clear();
         log.top = frame.id;
         log.dropped = 0;
         log.sawLoad = true;
       }
-      log.frames.set(frame.id, { url: cut(frame.url, KEPT_URL), parentId: frame.parentId || log.frames.get(frame.id)?.parentId, sessionId });
+      setFrame(log, frame.id, { url: frame.url, parentId: frame.parentId || log.frames.get(frame.id)?.parentId, sessionId });
     },
     "Page.navigatedWithinDocument"(log, params) {
       const frame = log.frames.get(params.frameId);
@@ -500,19 +557,28 @@ export function createPageLogs(send: Send, options: () => LogOptions | undefined
     },
     "Page.frameDetached"(log, params) {
       // "swap": the frame lives on in another process, under another session.
-      if (params.reason !== "swap") log.frames.delete(params.frameId);
+      if (params.reason !== "swap") dropFrame(log, params.frameId);
     },
-    "Target.attachedToTarget"(log, params) {
+    "Target.attachedToTarget"(log, params, sessionId) {
+      log.parents.set(params.sessionId, sessionId);
       const id = params.targetInfo?.targetId;
-      if (id) log.frames.set(id, { url: cut(params.targetInfo.url, KEPT_URL), parentId: log.frames.get(id)?.parentId, sessionId: params.sessionId });
+      if (id) setFrame(log, id, { url: params.targetInfo.url, parentId: log.frames.get(id)?.parentId, sessionId: params.sessionId });
     },
-    "Target.detachedFromTarget"(log, params) {
-      log.sessions.delete(params.sessionId);
-      handlers["Runtime.executionContextsCleared"](log, {}, params.sessionId);
+    "Target.detachedFromTarget"(log, params, _sessionId, tabId) {
+      const gone = [params.sessionId as string];
+      for (let id = gone.pop(); id !== undefined; id = gone.pop()) {
+        log.sessions.delete(id);
+        log.parents.delete(id);
+        network.forget(tabId, id);
+        handlers["Runtime.executionContextsCleared"](log, {}, id, tabId);
+        // A frame that went on to another session is already filed under that one, and stays.
+        for (const [frameId, frame] of log.frames) if (frame.sessionId === id) log.frames.delete(frameId);
+        for (const [child, parent] of log.parents) if (parent === id) gone.push(child);
+      }
     },
     "Network.requestWillBeSent"(log, params, sessionId) {
-      const earlier = log.byRequest.get(params.requestId);
-      if (earlier && params.redirectResponse) {
+      const earlier = params.redirectResponse ? requestFor(log, params, sessionId) : undefined;
+      if (earlier) {
         applyResponse(log, earlier, params.redirectResponse);
         earlier.end = params.timestamp;
         earlier.redirected = true;
@@ -521,33 +587,34 @@ export function createPageLogs(send: Send, options: () => LogOptions | undefined
       // data: and blob: addresses never leave the page.
       if (!LISTED.test(url)) return;
       const host = siteOf(params.documentURL) ?? frameHost(log, params.frameId);
+      // What a redirect asks for was written by the site before it, so every earlier stop counts. One that
+      // began before Rove listened has stops nobody saw.
+      const stops = params.redirectResponse ? joinHosts(earlier?.hosts, siteOf(params.redirectResponse.url)) : [];
       addRequest(log, {
-        requestId: params.requestId, sessionId, loaderId: params.loaderId, url,
+        requestId: params.requestId, sessionId, askedIn: sessionId, frameId: params.frameId, loaderId: params.loaderId, url,
         method: cut(params.request?.method ?? "GET", 30), type: params.type ?? "Other", start: params.timestamp,
-        hosts: joinHosts(host, siteOf(url)), frame: frameLabel(log, params.frameId, host),
+        hosts: joinHosts(host, siteOf(url), stops), frame: frameLabel(log, params.frameId, host),
       });
     },
-    "Network.requestServedFromCache"(log, params) {
-      const request = log.byRequest.get(params.requestId);
+    "Network.requestServedFromCache"(log, params, sessionId) {
+      const request = requestFor(log, params, sessionId);
       if (request) request.cached = true;
     },
     "Network.responseReceived"(log, params, sessionId) {
-      const request = log.byRequest.get(params.requestId);
+      const request = requestFor(log, params, sessionId);
       if (!request) return;
-      // A frame in another process is asked for in its parent's session and answered in its own.
-      request.sessionId = sessionId;
       if (params.type) request.type = params.type;
       applyResponse(log, request, params.response ?? {});
     },
-    "Network.loadingFinished"(log, params) {
-      const request = log.byRequest.get(params.requestId);
+    "Network.loadingFinished"(log, params, sessionId) {
+      const request = requestFor(log, params, sessionId);
       if (!request) return;
       request.end = params.timestamp;
       if (Number.isFinite(params.encodedDataLength)) request.size = params.encodedDataLength;
       request.touched = ++log.seq;
     },
-    "Network.loadingFailed"(log, params) {
-      const request = log.byRequest.get(params.requestId);
+    "Network.loadingFailed"(log, params, sessionId) {
+      const request = requestFor(log, params, sessionId);
       if (!request) return;
       request.end = params.timestamp;
       const why = params.blockedReason ? `blocked: ${params.blockedReason}` : params.corsErrorStatus ? `CORS: ${params.corsErrorStatus.corsError}` : params.canceled ? "canceled" : params.errorText;
@@ -560,26 +627,26 @@ export function createPageLogs(send: Send, options: () => LogOptions | undefined
       const url = cut(params.url, KEPT_URL);
       addRequest(log, { requestId: params.requestId, sessionId, url, method: "GET", type: "WebSocket", hosts: joinHosts(sessionHosts(log, sessionId), siteOf(url)) });
     },
-    "Network.webSocketWillSendHandshakeRequest"(log, params) {
-      const request = log.byRequest.get(params.requestId);
+    "Network.webSocketWillSendHandshakeRequest"(log, params, sessionId) {
+      const request = requestFor(log, params, sessionId);
       if (request) request.start = params.timestamp;
     },
-    "Network.webSocketHandshakeResponseReceived"(log, params) {
-      const request = log.byRequest.get(params.requestId);
+    "Network.webSocketHandshakeResponseReceived"(log, params, sessionId) {
+      const request = requestFor(log, params, sessionId);
       if (!request) return;
       applyResponse(log, request, params.response ?? {});
       request.size = undefined;
       request.socket = "open";
     },
-    "Network.webSocketFrameError"(log, params) {
-      const request = log.byRequest.get(params.requestId);
+    "Network.webSocketFrameError"(log, params, sessionId) {
+      const request = requestFor(log, params, sessionId);
       if (!request) return;
       request.error = "connection failed";
       request.level = "error";
       request.touched = ++log.seq;
     },
-    "Network.webSocketClosed"(log, params) {
-      const request = log.byRequest.get(params.requestId);
+    "Network.webSocketClosed"(log, params, sessionId) {
+      const request = requestFor(log, params, sessionId);
       if (!request) return;
       request.end = params.timestamp;
       request.socket = "closed";
@@ -591,39 +658,51 @@ export function createPageLogs(send: Send, options: () => LogOptions | undefined
   /** The tool was switched off while attached. */
   function stop(tabId: number, log: TabLog) {
     tabs.delete(tabId);
-    for (const sessionId of log.sessions)
-      for (const method of ["Network.disable", "Log.disable"]) void send(tabId, method, {}, sessionId).catch(() => {});
+    for (const [sessionId, session] of log.sessions) {
+      void session.release?.();
+      void send(tabId, "Log.disable", {}, sessionId).catch(() => {});
+    }
   }
   /** Begin on one debugger session, before Runtime.enable replays what the page already logged. */
   async function start(tabId: number, sessionId?: string): Promise<void> {
     if (!isOn()) return;
     let log = tabs.get(tabId);
     if (!log) tabs.set(tabId, (log = newLog()));
-    log.sessions.add(sessionId);
-    const into = log;
+    if (log.sessions.has(sessionId)) return;
+    const into = log, session: { release?: () => Promise<void> } = {};
+    into.sessions.set(sessionId, session);
+    const current = () => tabs.get(tabId) === into && into.sessions.get(sessionId) === session;
     await Promise.all([
-      send(tabId, "Network.enable", NETWORK_LIMITS, sessionId),
+      // Off, or gone, by the time Chrome answers: nobody else would give this claim back.
+      network.acquire(tabId, sessionId).then((release) => { if (current()) session.release = release; else return release(); }),
       send(tabId, "Log.enable", {}, sessionId),
-      send(tabId, "Page.getFrameTree", {}, sessionId).then((result) => seedFrames(into, result?.frameTree, sessionId)),
+      send(tabId, "Page.getFrameTree", {}, sessionId).then((result) => { if (current()) seedFrames(into, result?.frameTree, sessionId); }),
     ].map((job) => job.catch(() => {}))); // Logs are an extra: a failure here never costs the tab its session.
+    if (tabs.get(tabId) === into && !isOn()) stop(tabId, into);
+  }
+  /** Settings were saved. Switching the tool off reaches tabs that sit idle, not only the next one to do something. */
+  function settingsSaved(settings: LogOptions | undefined) {
+    savedOff = !allows(settings);
+    if (savedOff) for (const [tabId, log] of [...tabs]) stop(tabId, log);
   }
   /** Follow the switch in Settings on a tab that is already attached. */
-  async function sync(tabId: number, state: { sessions: Map<string, unknown>; contexts: Map<string, Data>; dialog?: unknown }): Promise<void> {
+  async function sync(tabId: number, state: { sessions: Map<string, any>; contexts: Map<string, Data>; dialog?: unknown }): Promise<void> {
     const log = tabs.get(tabId);
     if (log ? isOn() : !isOn() || state.dialog) return;
     if (log) return stop(tabId, log);
     const fresh = newLog();
     tabs.set(tabId, fresh);
+    for (const [sessionId, session] of state.sessions) fresh.parents.set(sessionId, session?.parentSessionId);
     for (const [frameId, context] of state.contexts)
-      fresh.contexts.set(contextKey(context.sessionId, context.contextId), { frameId, page: true });
+      fresh.contexts.set(inSession(context.sessionId, context.contextId), { frameId, page: true });
     await Promise.all([undefined, ...state.sessions.keys()].map((sessionId) => start(tabId, sessionId)));
   }
   function event(source: { tabId?: number; sessionId?: string }, method: string, params: Data) {
-    const log = tabs.get(source.tabId!);
+    const tabId = source.tabId!, log = tabs.get(tabId);
     if (!log) return;
-    if (!isOn()) return stop(source.tabId!, log);
+    if (!isOn()) return stop(tabId, log);
     const handle = Object.hasOwn(handlers, method) ? handlers[method] : undefined;
-    try { handle?.(log, params, source.sessionId); } catch { /* An event Chrome shaped differently is skipped, never passed on as a failure. */ }
+    try { handle?.(log, params, source.sessionId, tabId); } catch { /* An event Chrome shaped differently is skipped, never passed on as a failure. */ }
   }
 
   // ---------- Reading ----------
@@ -709,8 +788,13 @@ export function createPageLogs(send: Send, options: () => LogOptions | undefined
       responseBody: clean.slice(0, OUTPUT_LIMIT),
     };
   }
+  /** What is held for a tab besides its entries, for tests. undefined: nothing is. */
+  function sizes(tabId: number) {
+    const log = tabs.get(tabId);
+    return log && { frames: log.frames.size, contexts: log.contexts.size, sessions: log.sessions.size };
+  }
   async function read(tabId: number, tabUrl: string, args: LogArgs = {}) {
     return args.requestId ? body(tabId, tabUrl, args.requestId) : list(tabId, tabUrl, args);
   }
-  return { start, sync, event, forget, read };
+  return { start, sync, settingsSaved, event, forget, read, sizes };
 }

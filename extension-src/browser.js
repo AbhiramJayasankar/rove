@@ -1,4 +1,5 @@
 /* Browser-only privileged controller. No endpoint keys, transport, or UI state. */
+import { createNetworkClaims } from "./network";
 import { createPageLogs } from "./pagelogs";
 const attached = new Map();
 const starterTabs = new Set();
@@ -21,11 +22,14 @@ export function configureBrowser(provider) {
   readOptions = typeof provider === 'function' ? provider : () => DEFAULT_OPTIONS;
 }
 const option = name => { try { return readOptions()?.[name] ?? DEFAULT_OPTIONS[name]; } catch { return DEFAULT_OPTIONS[name]; } };
+const softCdp = (tabId, method, params, sessionId) => cdp(tabId, method, params, sessionId, {soft: true});
+/** Chrome's Network events, counted per tab and session. Never send Network.enable or Network.disable directly. */
+const network = createNetworkClaims(softCdp);
 /** browser_logs. It reads the user's live settings and does nothing while the tool is off. */
-const logs = createPageLogs(
-  (tabId, method, params, sessionId) => cdp(tabId, method, params, sessionId, {soft: true}),
-  () => readOptions(),
-);
+const logs = createPageLogs(softCdp, () => readOptions(), network);
+chrome.storage?.onChanged?.addListener((changes, area) => {
+  if (area === 'local' && changes.settings) logs.settingsSaved(changes.settings.newValue);
+});
 const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 /** A tab Rove opens. In background mode it never takes over the user's view. */
 async function createTab(url) {
@@ -147,6 +151,7 @@ function forgetSession(tabId, state, message = 'Browser session ended.') {
   if (!state || attached.get(tabId) !== state) return false;
   attached.delete(tabId);
   logs.forget(tabId);
+  network.forget(tabId);
   state.controller.abort(new Error(message));
   return true;
 }
@@ -437,6 +442,7 @@ chrome.debugger.onEvent.addListener((source, method, params = {}) => {
     });
   } else if (method === "Target.detachedFromTarget") {
     forgetChild(state, params.sessionId);
+    network.forget(source.tabId, params.sessionId);
   } else if (method === "Runtime.executionContextCreated") {
     const context = params.context;
     if (context.auxData?.frameId && context.auxData?.isDefault)

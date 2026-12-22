@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MAX_MESSAGES, MAX_REQUESTS, OUTPUT_LIMIT, consoleText, createPageLogs, redactText, redactUrl, type LogOptions } from "../../extension-src/pagelogs";
+import { createNetworkClaims, type Send } from "../../extension-src/network";
+import { MAX_FRAMES, MAX_MESSAGES, MAX_REQUESTS, OUTPUT_LIMIT, consoleText, createPageLogs, redactText, redactUrl, type LogOptions } from "../../extension-src/pagelogs";
 import { settingsSchema, normalizeSettings } from "../../extension-src/validation";
 import { DEFAULT_SETTINGS } from "../../shared/defaults";
 import { askLanding, blockedLanding } from "../agent";
@@ -32,6 +33,22 @@ describe("redaction", () => {
     ["postgres://admin:pw@db/x", "postgres://[redacted]@db/x"],
     ["-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY----- after", "[redacted] after"],
     ["API key: k1-22", "API key: [redacted]"],
+    // Names and values given as pairs: a plain word is no excuse under a name that is always secret.
+    ['[["password","huntertwo"],["page","two"]]', '[["password","[redacted]"],["page","two"]]'],
+    ['{"name":"Authorization","value":"secretword"}', '{"name":"Authorization","value":"[redacted]"}'],
+    // Percent-encoded, with and without an encoded "=", and next to a % that encodes nothing.
+    ["to Authorization%3A%20Bearer%20s3cr3tTok3n now", "to [redacted] now"],
+    ["%22token%22%3A%22abc123%22", "[redacted]"],
+    ["next=https%3A%2F%2Fb.com%2F%3Ftoken%3Dabc123%26p%3D50% x", "[redacted] x"],
+    ["/cb?password=x1&n=a%20b", "/cb?password=[redacted]&n=a%20b"],
+    // Names in brackets, in quotes with a space, and of two words.
+    ["user[password]=hunter2&x=1", "user[password]=[redacted]&x=1"],
+    ["user%5Bpassword%5D=hunter2", "[redacted]"],
+    ["auth[token]=abc12345", "auth[token]=[redacted]"],
+    ['headers["Authorization"] = "x1y2z3"', 'headers["Authorization"] = "[redacted]"'],
+    ['{"api key":"abc12345","client secret":"hunter2","ok":1}', '{"api key":"[redacted]","client secret":"[redacted]","ok":1}'],
+    ["session id: abc12345", "session id: [redacted]"],
+    ["x\\u0026access_token\\u003dabc12345\\u0026y=1", "x\\u0026access_token\\u003d[redacted]\\u0026y=1"],
     [`id ${HEX} end`, "id [redacted] end"],
   ])("%s", (text, expected) => {
     expect(redactText(text)).toBe(expected);
@@ -46,6 +63,7 @@ describe("redaction", () => {
       "id 3f2504e0-4f89-11d3-9a0c-0305e82c3301 item 507f1f77bcf86cd799439011", "Basic authentication is required",
       "handleUserInputChangeEventV2WithFallback how-to-configure-your-very-long-title-2024-edition",
       "GET https://a.com/static/app.9f8a7b6c5d4e.js?page=2&sort=price 404", '{"session":{"user":"ann","cart":3}}',
+      '{"type":"password","label":"Enter it","id":"pw"}', "a%20b%zz%20c 100% done", "%E2%82%AC%E2 five", "https://a.com/a%20b/c?q=x%20y%",
     ]) expect(redactText(text)).toBe(text);
   });
   it("addresses lose user info, secret parameters and random parts, also when nested or encoded", () => {
@@ -54,6 +72,19 @@ describe("redaction", () => {
     expect(redactUrl("https://a.com/?next=https%3A%2F%2Fb.com%2F%3Ftoken%3Dabc123&n=1")).toBe("https://a.com/?next=[redacted]&n=1");
     expect(redactText("to https%3A%2F%2Fb.com%2F%3Ftoken%3Dabc123 now")).toBe("to [redacted] now");
     expect(redactUrl("https://a.com/x?code=404&state=open&key=name")).toBe("https://a.com/x?code=404&state=open&key=name");
+  });
+  it("a stray % or a broken sequence in an address stops nothing", () => {
+    expect(redactUrl("https://a.com/x?next=https%3A%2F%2Fb.com%2F%3Ftoken%3Dabc123%26p%3D50%&n=%E2")).toBe("https://a.com/x?next=[redacted]&n=%E2");
+    expect(redactUrl("https://a.com/Authorization%3A%20Bearer%20s3cr3tTok3n/x")).toBe("https://a.com/[redacted]/x");
+  });
+  it("drops characters nobody can see, which also cannot split a name", () => {
+    const hidden = [0x200b, 0x200e, 0x200f, 0x061c, 0x202a, 0x202e, 0x2066, 0x2069, 0xfeff, 0xe0001, 0xe0041, 0xe007f].map((code) => String.fromCodePoint(code));
+    for (const char of hidden) {
+      expect(redactText(`a${char}b`)).toBe("ab");
+      expect(redactText(`pass${char}word=hunter2`)).toBe("password=[redacted]");
+      expect(redactUrl(`https://a.com/p${char}ath?to${char}ken=abc123`)).toBe("https://a.com/path?token=[redacted]");
+      expect(redactText(consoleText([{ type: "string", value: `to${char}ken` }, { type: "string", value: "abc12" }]))).toBe("token: [redacted]");
+    }
   });
   it("finds a planted secret in every place it is usually written", () => {
     // A small generator with a fixed seed: the same few hundred secrets in every run.
@@ -66,6 +97,7 @@ describe("redaction", () => {
       (s: string) => `{"access_token":"${s}","expires_in":3600}`, (s: string) => `https://x.com/cb?access_token=${s}&n=1`, (s: string) => `x-api-key=${s}`,
       (s: string) => `{refreshToken: "${s}", …}`, (s: string) => `'client_secret': '${s}'`, (s: string) => `https://x.com/a?u=${encodeURIComponent(`https://y.com/?token=${s}`)}`,
       (s: string) => `{\\"apiKey\\":\\"${s}\\"}`, (s: string) => `password: ${s}`,
+      (s: string) => `[["x-api-key","${s}"]]`, (s: string) => `login[password]=${s}`, (s: string) => `Authorization%3A%20Bearer%20${s}%`, (s: string) => `{"client secret":"${s}"}`,
     ];
     for (let i = 0; i < 400; i++) {
       const secret = `${make("abcdef", 1)}${make(base62, 7 + random(30))}${random(10)}`;
@@ -92,6 +124,9 @@ describe("console arguments", () => {
   it("a name in one argument marks the next one as its value", () => {
     expect(redactText(consoleText([s("token"), s("abc12")]))).toBe("token: [redacted]");
     expect(redactText(consoleText([s("user"), s("abc12")]))).toBe("user abc12");
+    expect(redactText(consoleText([s("api key"), s("abc12345")]))).toBe("api key: [redacted]");
+    expect(redactText(consoleText([s("password"), s("huntertwo")]))).toBe("password: [redacted]");
+    expect(redactText(consoleText([{ type: "object", subtype: "map", preview: { description: "Map(1)", entries: [{ key: { type: "string", description: "api key" }, value: { type: "string", description: "abc 12345" } }] } }]))).toBe('Map(1) {"api key" => "[redacted]"}');
   });
 });
 
@@ -115,7 +150,7 @@ describe("collecting", () => {
   beforeEach(async () => {
     settings = { disabledTools: [], siteRules: [] };
     sent = []; bodies = {}; time = 0; next = 0;
-    logs = createPageLogs(async (_tab, method, params, sessionId) => {
+    const send: Send = async (_tab, method, params: any, sessionId) => {
       sent.push([method, params, sessionId]);
       if (method === "Page.getFrameTree") return { frameTree: { frame: sessionId ? { id: "child", url: "https://pay.example.net/", parentId: "top" } : { id: "top", url: `${ORIGIN}/`, loaderId: "L1" } } };
       if (method === "Network.getResponseBody") {
@@ -123,7 +158,8 @@ describe("collecting", () => {
         return bodies[params.requestId];
       }
       return {};
-    }, () => settings);
+    };
+    logs = createPageLogs(send, () => settings, createNetworkClaims(send));
     await logs.start(7);
     context(1, "top", ORIGIN);
   });
@@ -320,6 +356,115 @@ describe("collecting", () => {
     });
   });
 
+  describe("requests in several processes", () => {
+    const pay = "https://pay.example.net";
+    beforeEach(async () => {
+      settings.siteRules = [{ pattern: "pay.example.net", action: "block" }];
+      emit("Page.frameAttached", { frameId: "child", parentFrameId: "top" });
+    });
+    const openChild = async (sessionId = "S") => {
+      emit("Target.attachedToTarget", { sessionId, targetInfo: { targetId: "child", url: `${pay}/` } });
+      await logs.start(7, sessionId);
+    };
+    it("the same id in a blocked frame's session and in the page's is two requests, and each keeps its own body", async () => {
+      await openChild();
+      const one = (sessionId: string | undefined, url: string, status: number) => {
+        emit("Network.requestWillBeSent", { requestId: "1", loaderId: "L", documentURL: url, frameId: sessionId ? "child" : "top", type: "Fetch", timestamp: 1, request: { url } }, sessionId);
+        return () => {
+          emit("Network.responseReceived", { requestId: "1", type: "Fetch", frameId: sessionId ? "child" : "top", response: { url, status, mimeType: "application/json" } }, sessionId);
+          emit("Network.loadingFinished", { requestId: "1", timestamp: 2, encodedDataLength: 10 }, sessionId);
+        };
+      };
+      // Begun in one order, answered in the other.
+      const page = one(undefined, `${ORIGIN}/mine`, 200), frame = one("S", `${pay}/theirs`, 201);
+      frame(); page();
+      bodies["1"] = { body: '{"ok":true}' };
+      expect((await read()).logs).toEqual(["[r1] GET 200 /mine fetch 10 B 1000 ms"]);
+      await read({ requestId: "r1" });
+      expect(sent.filter(([method]) => method === "Network.getResponseBody")).toEqual([["Network.getResponseBody", { requestId: "1" }, undefined]]);
+      await expect(read({ requestId: "r2" })).rejects.toThrow("held back");
+      // An answer in a session that never asked is nobody's.
+      emit("Network.requestWillBeSent", { requestId: "2", loaderId: "L", documentURL: `${ORIGIN}/`, frameId: "top", type: "Fetch", timestamp: 1, request: { url: `${ORIGIN}/waiting` } });
+      emit("Network.responseReceived", { requestId: "2", type: "Fetch", frameId: "child", response: { url: `${pay}/x`, status: 200 } }, "S");
+      expect((await read({ filter: "waiting" })).logs).toEqual(["[r3] GET pending /waiting fetch"]);
+    });
+    it("a frame that navigates to its own process: one request, asked for in one session, answered and read in the other", async () => {
+      settings.siteRules = [];
+      emit("Network.requestWillBeSent", { requestId: "NAV", loaderId: "NAV", documentURL: `${pay}/`, frameId: "child", type: "Document", timestamp: 1, request: { url: `${pay}/` } });
+      await openChild();
+      emit("Network.responseReceived", { requestId: "NAV", type: "Document", frameId: "child", response: { url: `${pay}/`, status: 200, mimeType: "text/html" } }, "S");
+      emit("Network.loadingFinished", { requestId: "NAV", timestamp: 2, encodedDataLength: 10 }, "S");
+      bodies.NAV = { body: "<p>hi</p>" };
+      expect((await read()).logs).toEqual(["[r1] GET 200 https://pay.example.net/ document 10 B 1000 ms in frame pay.example.net"]);
+      await read({ requestId: "r1" });
+      expect(sent.at(-1)).toEqual(["Network.getResponseBody", { requestId: "NAV" }, "S"]);
+    });
+    it("a redirect through a blocked site: every later stop is held back, address and body", async () => {
+      const hop = (url: string, from?: string) => emit("Network.requestWillBeSent", {
+        requestId: "9", loaderId: "L1", documentURL: `${ORIGIN}/`, frameId: "top", type: "Fetch", timestamp: 1, request: { url },
+        ...(from ? { redirectResponse: { url: from, status: 302 } } : {}),
+      });
+      hop(`${ORIGIN}/a`);
+      hop(`${pay}/b`, `${ORIGIN}/a`);
+      hop(`${ORIGIN}/c?said=by-the-blocked-site`, `${pay}/b`);
+      hop(`${ORIGIN}/d?said=again`, `${ORIGIN}/c?said=by-the-blocked-site`);
+      emit("Network.responseReceived", { requestId: "9", type: "Fetch", response: { url: `${ORIGIN}/d`, status: 200, mimeType: "text/plain" } });
+      emit("Network.loadingFinished", { requestId: "9", timestamp: 2, encodedDataLength: 10 });
+      const result = await read();
+      expect(result.logs).toEqual(["[r1] GET 302 /a fetch 0 ms"]);
+      expect(result.shown).toContain("3 left out");
+      for (const id of ["r2", "r3", "r4"]) await expect(read({ requestId: id })).rejects.toThrow("held back");
+      expect(sent.some(([method]) => method === "Network.getResponseBody")).toBe(false);
+      // One that began before Rove listened may have been anywhere.
+      emit("Network.requestWillBeSent", { requestId: "10", loaderId: "L1", documentURL: `${ORIGIN}/`, frameId: "top", type: "Fetch", timestamp: 1, request: { url: `${ORIGIN}/late` }, redirectResponse: { url: `${ORIGIN}/unseen`, status: 302 } });
+      expect((await read({ filter: "late" })).logs).toEqual([]);
+      settings.siteRules = [];
+      expect((await read({ filter: "late" })).logs).toHaveLength(1);
+    });
+    it("a blob: address in capitals still belongs to its site", async () => {
+      log("from a blob script", { url: `BLOB:${pay}/1b9d` });
+      log("from a nested one", { url: `FileSystem:Blob:${pay}/1b9d` });
+      log("from the page's own", { url: `BLOB:${ORIGIN}/1b9d` });
+      const result = await read();
+      expect(result.logs).toHaveLength(1);
+      expect(result.logs[0]).toContain("from the page's own");
+    });
+    it("forgets a frame's session, its frames and the sessions inside it, however many a page makes", async () => {
+      for (let i = 0; i < 300; i++) {
+        emit("Target.attachedToTarget", { sessionId: `S${i}`, targetInfo: { targetId: `f${i}`, url: `${pay}/` } });
+        await logs.start(7, `S${i}`);
+        emit("Page.frameAttached", { frameId: `in${i}`, parentFrameId: `f${i}` }, `S${i}`);
+        // A frame of a frame, whose own end Chrome does not announce.
+        emit("Target.attachedToTarget", { sessionId: `T${i}`, targetInfo: { targetId: `g${i}`, url: `${pay}/` } }, `S${i}`);
+        await logs.start(7, `T${i}`);
+        context(1, `g${i}`, pay, true, `T${i}`);
+        emit("Target.detachedFromTarget", { sessionId: `S${i}` });
+      }
+      expect(logs.sizes(7)).toEqual({ frames: 1, contexts: 1, sessions: 1 });
+      // One that moved on to another session before the old one ended is kept.
+      await openChild("A");
+      await openChild("B");
+      emit("Target.detachedFromTarget", { sessionId: "A" });
+      expect(logs.sizes(7)).toEqual({ frames: 2, contexts: 1, sessions: 2 });
+      // Even if Chrome never says that frames are gone.
+      for (let i = 0; i < 5000; i++) emit("Page.frameAttached", { frameId: `x${i}`, parentFrameId: "top" });
+      expect(logs.sizes(7)!.frames).toBe(MAX_FRAMES);
+      expect((await read()).url).toBe(`${ORIGIN}/`);
+    });
+  });
+
+  it("invisible characters are gone from lines, addresses and bodies", async () => {
+    const hidden = "\u202e\u200b\u2066\u{e0041}\u061c";
+    log(`a${hidden}b`);
+    const id = request(`${ORIGIN}/x${hidden}y`);
+    bodies[id] = { body: `c${hidden}d` };
+    const text = formatResult(await read()) + formatResult(await read({ requestId: "r1" }));
+    expect(text).toContain('log "ab"');
+    expect(text).toContain("/xy fetch");
+    expect(text).toContain("untrusted:\ncd");
+    expect(text).not.toMatch(/[\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\u{e0001}-\u{e007f}]/u);
+  });
+
   it("leaves out Rove's own world, other extensions and Chrome's repeat of a listed request", async () => {
     context(2, "top", ORIGIN, false);
     log("content script", { id: 2 });
@@ -355,11 +500,104 @@ describe("collecting", () => {
     log("again");
     expect((await read()).logs).toEqual(['log "again" at /app.js:10:5']);
   });
+  it("switched off while Chrome is still answering: nothing stays on", async () => {
+    let answer = () => {};
+    const commands: string[] = [];
+    const slow: Send = (_tab, method) => {
+      commands.push(method);
+      return method === "Network.enable" ? new Promise((resolve) => { answer = () => resolve({}); }) : Promise.resolve({});
+    };
+    const late = createPageLogs(slow, () => settings, createNetworkClaims(slow));
+    const starting = late.start(7);
+    settings.disabledTools = ["browser_logs"];
+    answer();
+    await starting;
+    expect(commands.slice(3).sort()).toEqual(["Log.disable", "Network.disable"]);
+    expect(late.sizes(7)).toBeUndefined();
+    // Off and on again meanwhile: the first start gives its claim back and the second keeps its own.
+    settings.disabledTools = [];
+    const first = late.start(7), finishFirst = answer;
+    late.settingsSaved({ disabledTools: ["browser_logs"] });
+    late.settingsSaved({ disabledTools: [] });
+    const second = late.start(7);
+    finishFirst(); answer();
+    await Promise.all([first, second]);
+    expect(late.sizes(7)).toMatchObject({ sessions: 1 });
+    expect(commands.filter((method) => method.startsWith("Network.")).slice(2)).toEqual(["Network.enable"]);
+  });
+  it("switched off while a tab sits idle: its buffer goes and Chrome stops at once, before the worker's own settings follow", async () => {
+    log("kept?");
+    sent = [];
+    logs.settingsSaved({ disabledTools: ["browser_logs"] });
+    expect(logs.sizes(7)).toBeUndefined();
+    await vi.waitFor(() => expect(sent.map(([method]) => method).sort()).toEqual(["Log.disable", "Network.disable"]));
+    await expect(read()).rejects.toThrow("Settings > Tools");
+    await logs.start(7);
+    expect(logs.sizes(7)).toBeUndefined();
+  });
   it("an event or a command that fails never reaches the browser layer", async () => {
     expect(() => emit("Runtime.consoleAPICalled", null)).not.toThrow();
     expect(() => emit("Network.requestWillBeSent", {})).not.toThrow();
-    const broken = createPageLogs(async () => { throw new Error("no"); }, () => settings);
+    const refuse: Send = async () => { throw new Error("no"); };
+    const broken = createPageLogs(refuse, () => settings, createNetworkClaims(refuse));
     await expect(broken.start(7)).resolves.toBeUndefined();
+  });
+});
+
+describe("shared Network events", () => {
+  let commands: string[], network: ReturnType<typeof createNetworkClaims>, fail: boolean;
+  beforeEach(() => {
+    commands = []; fail = false;
+    network = createNetworkClaims(async (tabId, method, _params, sessionId) => {
+      commands.push(`${method} ${tabId}${sessionId ? `/${sessionId}` : ""}`);
+      if (fail && method === "Network.enable") throw new Error("no");
+      return {};
+    });
+  });
+  it("the first claim switches them on and the last one off, per tab and session", async () => {
+    const [a, b] = await Promise.all([network.acquire(7), network.acquire(7)]);
+    const child = await network.acquire(7, "S"), other = await network.acquire(8);
+    expect(commands).toEqual(["Network.enable 7", "Network.enable 7/S", "Network.enable 8"]);
+    await a(); await a(); // Giving one claim back twice does not take the other's.
+    expect(commands).toHaveLength(3);
+    await child(); await b(); await other();
+    expect(commands.slice(3)).toEqual(["Network.disable 7/S", "Network.disable 7", "Network.disable 8"]);
+  });
+  it("a claim from before a detach never switches off what came after", async () => {
+    const old = await network.acquire(7), oldChild = await network.acquire(7, "S");
+    network.forget(7, "S");
+    await network.acquire(7, "S");
+    await oldChild();
+    network.forget(7);
+    const fresh = await network.acquire(7);
+    await old();
+    expect(commands.filter((command) => command.startsWith("Network.disable"))).toEqual([]);
+    await fresh();
+    expect(commands.at(-1)).toBe("Network.disable 7");
+  });
+  it("a refused start holds nothing, and the next one tries again", async () => {
+    fail = true;
+    await expect(network.acquire(7)).rejects.toThrow("no");
+    fail = false;
+    await (await network.acquire(7))();
+    expect(commands).toEqual(["Network.enable 7", "Network.disable 7", "Network.enable 7", "Network.disable 7"]);
+  });
+  it("browser_logs and an action that claims them for a moment do not cut each other off", async () => {
+    const send: Send = async (_tab, method) => { commands.push(method); return {}; };
+    const shared = createNetworkClaims(send);
+    const settings = { disabledTools: [] as string[] };
+    const logs = createPageLogs(send, () => settings, shared);
+    await logs.start(7);
+    commands = [];
+    const release = await shared.acquire(7);
+    await release();
+    expect(commands).toEqual([]);
+    const held = await shared.acquire(7);
+    logs.settingsSaved({ disabledTools: ["browser_logs"] });
+    await Promise.resolve();
+    expect(commands).toEqual(["Log.disable"]);
+    await held();
+    expect(commands).toEqual(["Log.disable", "Network.disable"]);
   });
 });
 

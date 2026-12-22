@@ -151,15 +151,30 @@ uncaught "TypeError: order is undefined" at load /app.js:3:7 < /app.js:21:1
 - **What is listed.** Console calls from the page's own scripts (repeats are counted, not repeated), uncaught errors and rejected promises, Chrome's own warnings about the page (CSP, CORS, deprecations), and requests over HTTP, WebSocket and `file:`. Sizes are bytes on the network; `cached` replaces them for a cached file. Addresses on the page's own origin are shortened to their path. Other extensions' scripts and Rove's own are left out.
 - **Choosing.** `filter` is text in the line, whatever its case. `level` is that severity or worse; a failed request or a 4xx or 5xx status is an error, a cancelled one is not. The newest `limit` lines are returned, oldest first, up to 16,000 characters. `sinceLast` returns what is new or changed since the last call on that tab, so a request that has finished meanwhile is listed again; it is one marker per tab, shared by everyone who reads it.
 - **Bodies.** Nothing is fetched until a `requestId` is given. A body is redacted whole and then cut at 16,000 characters. Images and other binary files are named, not shown. Chrome keeps bodies up to 2 MB each and 10 MB in total, for the current page only.
-- **When it collects.** Only while the tool is on and Rove's debugger is attached to the tab. Each tab keeps its newest 300 messages and 300 requests, in memory only; a new page, a detach or switching the tool off drops them. Turning the tool on works for a tab that is already attached, from the next action. Chrome repeats the console messages a page logged before Rove attached, but not its requests: the result then says to reload.
-- **Site rules.** Each entry belongs to the site of the frame it came from, the address it went to and the script that logged it. If any of them is a Block site, or an Ask site other than the one this call was approved for, the entry is left out and its body is refused. The result says how many were left out, a number that does not change with `filter`. Where Chrome does not name the frame (a WebSocket, a browser warning), the entry counts as belonging to every frame in that process. The page itself goes through the same checks as any other result.
-- **Untrusted.** Message text is quoted on one line, addresses cannot contain a space or line break, and a body comes last under its own heading. Text that reads like instructions to an agent gets the usual warning.
+- **When it collects.** Only while the tool is on and Rove's debugger is attached to the tab. Each tab keeps its newest 300 messages and 300 requests, in memory only; a new page, a detach or switching the tool off drops them. Turning the tool on works for a tab that is already attached, from the next action; turning it off reaches attached tabs at once, idle ones too. Chrome repeats the console messages a page logged before Rove attached, but not its requests: the result then says to reload.
+- **Site rules.** Each entry belongs to the site of the frame it came from, the address it went to and the script that logged it. After a redirect, every address the request went through before counts too, because the site before wrote the next one. If any of them is a Block site, or an Ask site other than the one this call was approved for, the entry is left out and its body is refused. The result says how many were left out, a number that does not change with `filter`. Where Chrome does not name the frame (a WebSocket, a browser warning), the entry counts as belonging to every frame in that process. The page itself goes through the same checks as any other result.
+- **Untrusted.** Characters nobody can see (text direction marks, zero-width characters, Unicode tags) are removed. Message text is quoted on one line, addresses cannot contain a space or line break, and a body comes last under its own heading. Text that reads like instructions to an agent gets the usual warning.
+
+### Sharing Chrome's Network events
+
+`Network.enable` and `Network.disable` go through `extension-src/network.ts`, never straight to Chrome: a plain disable from one user would silence the other. `browser.js` holds the one instance, `network`, and each user takes a claim on a tab's session (leave `sessionId` out for the page itself):
+
+```js
+const release = await network.acquire(tabId, sessionId);
+try {
+  // Network events arrive in the onEvent listener.
+} finally {
+  await release();
+}
+```
+
+The first claim sends `Network.enable`, the last one released sends `Network.disable`. `acquire` rejects, holding nothing, when Chrome refuses. `release` never rejects, can be called twice, and does nothing after a detach, even if the tab has been attached again since. Taking a claim does not make `browser_logs` collect anything.
 
 ### What is redacted, and what is not
 
 Redaction happens before anything leaves the collector, so the model, connected apps, the activity log and saved history only ever have the redacted text, and `filter` only matches that. Request and response headers are never kept. Replaced with `[redacted]`:
 
-- values after names such as `authorization`, `cookie`, `password`, `secret`, `token`, `api_key`, `session_id`, `csrf` and `signature`, in JSON (also JSON inside a string), headers, query strings, form fields and console objects;
+- values after names such as `authorization`, `cookie`, `password`, `secret`, `token`, `api_key`, `session_id`, `csrf` and `signature`, in JSON (also JSON inside a string), headers, name and value pairs, query strings, form fields and console objects, with names in brackets (`user[password]`) or of two words (`api key`), and percent-encoded or not;
 - `Bearer`, `Basic` and similar credentials, JWTs, private key blocks, user names and passwords in addresses, and the token formats of common services (GitHub, OpenAI, AWS, Google, Slack, Stripe and others);
 - any other run of 25 or more characters that mixes letters, digits and capitals the way random strings do.
 
