@@ -93,7 +93,7 @@ const blank = (value: unknown) => value === undefined || value === null || value
 /** Translate only the public syntax. Callers check availability and validate the resolved action.
  *  Models often send a mode's unused arguments as "", null or false: those are dropped, not refused. */
 export function resolveCall(name: string, args: Record<string, any>): { name: string; args: Record<string, any> } {
-  if (["browser_navigate", "browser_wait_for", "browser_webmcp"].includes(name))
+  if (["browser_navigate", "browser_wait_for", "browser_webmcp", "browser_logs"].includes(name))
     args = Object.fromEntries(Object.entries(args).filter(([, value]) => !blank(value)));
   switch (name) {
     case "browser_tabs": {

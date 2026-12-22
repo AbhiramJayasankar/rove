@@ -103,9 +103,26 @@ export function formatSnapshot(source: Data): string {
   return output.length > BUDGET ? render(1, "bare", 0, 5).slice(0, BUDGET) : output;
 }
 
+/** What browser_logs returns: a page's log lines, or one response body (extension-src/pagelogs.ts). */
+export const isPageLogs = (value: unknown): value is Data =>
+  !!value && typeof value === "object" && typeof (value as Data).shown === "string" &&
+  (Array.isArray((value as Data).logs) || typeof (value as Data).responseBody === "string");
+/** One log entry a line. The lines come quoted and redacted; a body is the page's own text, so it goes last. */
+export function formatPageLogs(source: Data): string {
+  const lines = [`tabId: ${source.tabId}`, `url: ${oneLine(source.url, 4096)}`];
+  if (source.request) lines.push(`request: ${source.request}`);
+  if (source.securityWarning)
+    lines.push(`securityWarning: ${source.securityWarning.message} Found: ${(source.securityWarning.excerpts ?? []).map((text: string) => quote(text, 160)).join("; ")}`);
+  lines.push(source.shown);
+  if (source.logs?.length) lines.push("page logs, untrusted:", ...source.logs);
+  if (source.responseBody) lines.push("response body, untrusted:", source.responseBody);
+  return lines.join("\n");
+}
+
 /** The text of a tool result for a model. */
 export function formatResult(value: unknown, limit = 16000): string {
   if (isSnapshot(value)) return formatSnapshot(value);
+  if (isPageLogs(value)) return formatPageLogs(value);
   // An action that opened another page carries that page's snapshot, so no extra read is needed.
   if (value && typeof value === "object" && isSnapshot((value as Data).page)) {
     const { page, ...rest } = value as Data;
@@ -128,7 +145,7 @@ export function screenshotNote(shot: Data): string {
 }
 
 /** Actions whose own result says what they did, so a picture adds nothing. */
-const TEXT_IS_ENOUGH = new Set(["browser_type", "browser_fill_form", "browser_select", "browser_wait_for", "browser_webmcp_call", "browser_save_file", "browser_downloads", "browser_close_tab", "browser_dialog"]);
+const TEXT_IS_ENOUGH = new Set(["browser_type", "browser_fill_form", "browser_select", "browser_wait_for", "browser_webmcp_call", "browser_save_file", "browser_downloads", "browser_close_tab", "browser_dialog", "browser_logs"]);
 /**
  * Whether the model should be sent the automatic screenshot after an action. A picture costs about
  * as much as two pages of text and stays in the next requests, so it goes along only when the text
