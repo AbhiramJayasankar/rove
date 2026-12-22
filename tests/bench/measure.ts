@@ -92,10 +92,10 @@ export const total = (values: number[]) => values.reduce((sum, value) => sum + v
 /** The run as a table, with totals and medians at the end. */
 export function costTable(outcomes: Outcome[]): string {
   const show = (value: number | undefined, digits: number) => (value === undefined ? "-" : value.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits }));
-  const row = (label: string, cost: any, digits = 0) => label.padEnd(26) + COLUMNS.map(({ key, column, digits: own }) => show(cost[key], own || digits).padStart(Math.max(9, column!.length + 2))).join("");
+  const row = (label: string, cost: any, digits = 0) => label.padEnd(26) + COLUMNS.map(({ key, column, digits: own }) => show(cost[key], own || digits).padStart(Math.max(11, column!.length + 2))).join("");
   const line = (outcome: Outcome) => row(`${outcome.passed ? "PASS" : "FAIL"}  ${outcome.id}${outcome.round ? ` #${outcome.round}` : ""}`, outcome) + (outcome.stalls ? `  [run again after ${outcome.stalls} stalled request${outcome.stalls > 1 ? "s" : ""}]` : "") + (outcome.uncounted ? `  [${outcome.uncounted} answers without token counts]` : "");
   return [
-    "".padEnd(26) + COLUMNS.map(({ column }) => column!.padStart(Math.max(9, column!.length + 2))).join(""),
+    "".padEnd(26) + COLUMNS.map(({ column }) => column!.padStart(Math.max(11, column!.length + 2))).join(""),
     ...outcomes.map(line),
     row("Total", summarize(outcomes, total)),
     row("Median", summarize(outcomes, median), 1),
