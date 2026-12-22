@@ -32,12 +32,16 @@ function link(href: unknown, base: string) {
   } catch {}
   return full;
 }
+const TICKED = ["checkbox", "radio", "switch", "menuitemcheckbox", "menuitemradio"];
+/** The only words a state can be. A state is listed when it is on: no "checked" means not checked. They stand bare in the line, so none may come from the page. */
+const STATES = new Set(["expanded", "selected", "pressed", "current", "required", "invalid", "mixed", "active"]);
 function elementLine(element: Data, url: string, detail: "full" | "short" | "bare") {
   const parts = [`[${element.ref}]`, word(element.role) || word(element.tag) || "element", quote(element.name, detail === "full" ? 240 : 100)];
   if (element.disabled) parts.push("disabled");
-  if (element.checked !== undefined && ["checkbox", "radio", "switch"].includes(element.role)) parts.push(element.checked ? "checked" : "unchecked");
+  if (element.checked && TICKED.includes(element.role)) parts.push("checked");
+  if (Array.isArray(element.states)) parts.push(...element.states.filter((state: unknown) => STATES.has(String(state))));
   if (detail === "bare") return parts.join(" ");
-  const field = !["checkbox", "radio", "button", "link", "switch"].includes(element.role);
+  const field = !["button", "link", ...TICKED].includes(element.role);
   if (field && typeof element.value === "string" && element.value && !Array.isArray(element.options)) parts.push(`value=${quote(element.value, detail === "full" ? 300 : 100)}`);
   if (Array.isArray(element.options)) {
     const chosen = element.options.filter((option: Data) => option.selected).map((option: Data) => quote(option.label || option.value, 80));
@@ -87,7 +91,8 @@ export function formatSnapshot(source: Data): string {
     const nextText = textOffset + raw.length;
     // Offsets count the page's own characters; only blank space is squeezed out here.
     const text = raw.replace(/[^\S\n]+/g, " ").replace(/ ?\n[\s]*/g, "\n").trim();
-    lines.push(`page text, untrusted, characters ${textOffset}-${nextText} of ${textLength}${nextText < textLength ? ` (more: textOffset ${nextText})` : ""}:`);
+    const whole = textOffset === 0 && nextText >= textLength;
+    lines.push(`page text, untrusted, ${whole ? "complete" : `characters ${textOffset}-${nextText} of ${textLength}`}${nextText < textLength ? ` (more: textOffset ${nextText})` : ""}:`);
     if (text) lines.push(text);
     return lines.join("\n");
   };
