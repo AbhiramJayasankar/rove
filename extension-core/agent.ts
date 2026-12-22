@@ -63,7 +63,6 @@ type Active = {
   compactOnly?: { instructions?: string };
   /** Compact before the next step (asked for while the task runs). */
   compactRequest?: { instructions?: string };
-  /** The newest picture the model was given in this turn. */
   /** Frames found to show a site the user wants to be asked about: the tab's own address does not say so. */
   heldFrames?: Map<string, string>;
   /** The newest picture the model was sent. */

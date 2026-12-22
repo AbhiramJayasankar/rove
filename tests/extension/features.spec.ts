@@ -72,11 +72,15 @@ test("standing instructions, saved prompts and site rules save and take effect",
 
 test("exports the chat as Markdown", async () => {
   await ui.getByRole("button", { name: "Trace", exact: true }).click();
-  const download = ui.waitForEvent("download");
+  // Chromium's Blob storage jams in some runs of this file, and Rove then saves through chrome.downloads,
+  // which raises no download event on the page. Chrome's own list has the file either way.
+  const named = new Promise<string>((resolve) => ui.once("download", (file) => resolve(file.suggestedFilename())));
   await ui.getByRole("button", { name: "Export chat as Markdown" }).click();
-  const file = await download;
-  expect(file.suggestedFilename()).toMatch(/^rove-chat-.*\.md$/);
-  const text = fs.readFileSync((await file.path())!, "utf8");
+  const newest = () => ui.evaluate(async () => (await chrome.downloads.search({ limit: 1, orderBy: ["-startTime"] }))[0]);
+  await expect.poll(async () => (await newest())?.state, { timeout: 15000 }).toBe("complete");
+  const file = await newest();
+  if (file.url.startsWith("blob:")) expect(await named).toMatch(/^rove-chat-.*\.md$/);
+  const text = fs.readFileSync(file.filename, "utf8");
   expect(text).toContain("## You");
   expect(text).toContain("Say hello");
   expect(text).toContain("The fixture answer.");

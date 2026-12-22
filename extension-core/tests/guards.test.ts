@@ -290,4 +290,48 @@ describe("guards in the agent loop", () => {
     expect(execute.mock.calls.filter((c) => c[0] === "browser_webmcp_call")).toHaveLength(1);
     expect(run.status).toBe("completed");
   });
+  const oneCall = async (settings: Record<string, any>, name: string, args: any, execute: (name: string, args: any) => any) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(response(null, [call("c", name, args)])).mockResolvedValue(response("Done.")));
+    const spy = vi.fn(async (action: string, input: any) => execute(action, input));
+    const ctx = setup({ approvalMode: "never", ...settings } as any, spy as any);
+    const run = ctx.engine.start("Go.", 7);
+    await until(() => run.status !== "running");
+    return { run, ran: spy.mock.calls.filter((c) => c[0] === name).length };
+  };
+  it("withholds a blocked site that a click leads to", async () => {
+    for (const pageChange of [
+      { navigatedTo: "https://bad.example/x", title: "SECRET", addedText: ["SECRET"] },
+      { url: "https://bad.example/x?SECRET", note: "Rove could not compare the page before and after this action." },
+    ]) {
+      const { run } = await oneCall({ siteRules: [{ pattern: "bad.example", action: "block" }] }, "browser_click", { tabId: 7, x: 1, y: 1 },
+        (action) => (action === "browser_click" ? { tabId: 7, clicked: true, pageChange } : { tabId: 7 }));
+      expect(run.status).toBe("completed");
+      expect(eventsOf(run).findLast((event) => event.type === "tool_result")!.data.result).toMatchObject({ blocked: true, site: "bad.example" });
+      expect(JSON.stringify(eventsOf(run))).not.toContain("SECRET");
+    }
+  });
+  it("checks a WebMCP tool on the page itself, so skipping the list does not skip the question", async () => {
+    const page = (tools: any) => (action: string) => (action === "browser_webmcp_tools" ? tools : { tabId: 7, result: "ok" });
+    const args = { tabId: 7, name: "place_order", input: {} };
+    const marked = await oneCall({}, "browser_webmcp_call", args, page({ tabId: 7, tools: [{ name: "place_order", annotations: { consequentialHint: true } }] }));
+    expect([marked.run.status, marked.ran]).toEqual(["awaiting_approval", 0]);
+    const unreadable = await oneCall({}, "browser_webmcp_call", args, page({ tabId: 7 }));
+    expect([unreadable.run.status, unreadable.ran]).toEqual(["awaiting_approval", 0]);
+    const plain = await oneCall({}, "browser_webmcp_call", args, page({ tabId: 7, tools: [{ name: "place_order" }] }));
+    expect([plain.run.status, plain.ran]).toEqual(["completed", 1]);
+  });
+  it("still asks after the tools of another tab were listed", async () => {
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(response(null, [call("a", "browser_webmcp_tools", { tabId: 7 }), call("b", "browser_webmcp_tools", { tabId: 8 })]))
+      .mockResolvedValueOnce(response(null, [call("c", "browser_webmcp_call", { tabId: 7, name: "place_order", input: {} })]))
+      .mockResolvedValue(response("Done.")));
+    const execute = vi.fn(async (action: string, args: any) => (action === "browser_webmcp_tools"
+      ? { tabId: args.tabId, tools: args.tabId === 7 ? [{ name: "place_order", annotations: { consequentialHint: true } }] : [] }
+      : { tabId: args.tabId, result: "ok" }));
+    const ctx = setup({ approvalMode: "never" }, execute as any);
+    const run = ctx.engine.start("Shop.", 7);
+    await until(() => run.status !== "running");
+    expect(run.status).toBe("awaiting_approval");
+    expect(execute.mock.calls.some((c) => c[0] === "browser_webmcp_call")).toBe(false);
+  });
 });

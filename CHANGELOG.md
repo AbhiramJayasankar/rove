@@ -2,6 +2,35 @@
 
 Rove follows [semantic versioning](https://semver.org). The version lives in `package.json`; the build copies it into the extension manifest and the app.
 
+## 2.15.0 - 2026-12-22
+
+### Changed
+- **Tasks use far fewer tokens.** With a free DeepSeek model on Rove's local benchmark, 2.15.0 used 50% fewer tokens, 26% fewer steps and 26% less time than 2.14.1 on ten tasks, run three times each; both passed all 30 runs. Two more tasks are left out of that comparison because their results vary for reasons other than Rove's version; `docs/BENCHMARK.md` has all the numbers. Savings on real sites will differ.
+- **Pages reach the model as compact text instead of JSON.** Each control is one short line, and the page's own text comes last, marked as untrusted. The activity log keeps the full structured result.
+- **Screenshots go to the model only when the text is not enough:** on visual pages, after actions aimed by coordinates, scrolling or dragging, and when an action had no visible effect. The model can still ask for one at any time, and the activity log still gets every automatic screenshot.
+- **Element refs keep working** until their element leaves the page, instead of expiring with every new snapshot. A ref is refused if the element's name or row has changed since the model saw it.
+- **A click that opens another page returns that page,** so the model does not need another step to read it.
+- **18 grouped tools instead of 23.** Closing tabs, going back or forward, waiting and calling site tools are now options of related tools. Connected apps see the same list, and the old names still work.
+- **Connected apps get a short answer from `browser_navigate`,** without the whole page. Pass `snapshot: true` to get the page too.
+- The default instructions describe the new behaviour. Instructions you wrote yourself are left alone.
+
+### Fixed
+- **Sites set to Ask are also protected when an action ends there.** If a click or redirect leads to such a site, its content is held back until you allow it, for Rove's own tasks and for connected apps, in frames too.
+- **The prompt-injection warning now reaches the model when a page is read.** It was recorded, but could be cut from the page the model saw.
+- A dropdown inside its label is no longer named after all of its options.
+
+### Added
+- **Two benchmark tasks**, a long catalogue and an answer several links deep. A benchmark task that stalls is now run again and counted.
+
+## 2.14.2 - 2026-12-22
+
+### Fixed
+- **A click that leads to a blocked site no longer shows that site to the model.** Rove withheld a blocked site when it opened it or was redirected there, but since 2.14.0 the result of a click said what changed on the page, and that could carry the blocked page's title and some of its text. Site rules now apply to wherever an action ends, for Rove's own tasks and for connected apps. A wait that times out no longer names the address it ended on.
+- **Actions a site marks consequential always ask first.** Rove only knew about the mark when the model had listed the page's WebMCP tools, and forgot it when the model listed another tab's. It now checks the page itself right before the call, and asks when it cannot check. Connected apps are not asked by Rove; they follow their own approval rules.
+- **Model requests no longer depend on Chrome's Blob storage.** In our tests that storage sometimes jammed for the whole browser until it was closed, and since 2.12.2 requests were sent as Blobs, so a task could sit on "Working…" with its request never sent. Rove now sends plain bytes. A step takes about 30 to 45 ms longer in the 150-step benchmark (model time not counted), and memory use stays flat over 500 steps. Screenshots are still stored as Blobs, so a jam can still hold up a task that takes them. We have only seen the jam in the test browser, never in everyday Chrome.
+- **Exporting a chat works during such a jam**, and attaching a file or saving a settings backup then says to restart Chrome instead of doing nothing.
+- The model's list of recent downloads shows only the type of a file saved from a `data:` address, not its contents.
+
 ## 2.14.1 - 2026-12-22
 
 ### Added

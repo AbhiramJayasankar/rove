@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { Download, LoaderCircle, Upload } from "lucide-react";
 import { api, json } from "./ui";
 import { useT } from "./i18n";
+import { downloadJson } from "./transport";
 
 /** Display preferences kept in the page's own storage, carried in the backup too. */
 const UI_KEYS = ["relay.theme", "relay.palette", "relay.black", "rove.language", "relay.freeModels"];
@@ -18,12 +19,7 @@ export default function BackupSettings({ busy }: { busy: boolean }) {
     try {
       const backup = await api<Record<string, unknown>>(`/api/backup${withKeys ? "?keys=1" : ""}`);
       const ui = Object.fromEntries(UI_KEYS.map((key) => [key, localStorage.getItem(key)]).filter(([, value]) => value !== null));
-      const blob = new Blob([JSON.stringify({ ...backup, ui }, null, 2)], { type: "application/json" });
-      const link = document.createElement("a");
-      link.href = URL.createObjectURL(blob);
-      link.download = `rove-settings-${new Date().toISOString().slice(0, 10)}.json`;
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+      await downloadJson({ ...backup, ui }, `rove-settings-${new Date().toISOString().slice(0, 10)}.json`, { secret: true });
       setMessage({ ok: true, text: withKeys ? t("Saved. The file holds your API keys; keep it private.") : t("Saved, without API keys.") });
     } catch (error) {
       setMessage({ ok: false, text: error instanceof Error ? error.message : String(error) });

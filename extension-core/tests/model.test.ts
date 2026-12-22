@@ -387,12 +387,12 @@ describe("request body", () => {
     ];
     const rest = { stream: true, max_tokens: 5, tools: [{ type: "function", function: { name: "x" } }] };
     const expected = JSON.stringify({ model: "m", messages, ...rest });
-    expect(await requestBody("m", messages, rest).text()).toBe(expected);
-    expect(await requestBody("m", messages, {}).text()).toBe(JSON.stringify({ model: "m", messages }));
-    expect(await requestBody("m", [], {}).text()).toBe(JSON.stringify({ model: "m", messages: [] }));
+    expect(new TextDecoder().decode(requestBody("m", messages, rest))).toBe(expected);
+    expect(new TextDecoder().decode(requestBody("m", messages, {}))).toBe(JSON.stringify({ model: "m", messages }));
+    expect(new TextDecoder().decode(requestBody("m", [], {}))).toBe(JSON.stringify({ model: "m", messages: [] }));
     // A message replaced by a new object is encoded again; an unchanged one is not.
     messages[0] = { ...messages[0], content: "Changed" };
-    expect(await requestBody("m", messages, rest).text()).toBe(JSON.stringify({ model: "m", messages, ...rest }));
+    expect(new TextDecoder().decode(requestBody("m", messages, rest))).toBe(JSON.stringify({ model: "m", messages, ...rest }));
   });
 });
 
