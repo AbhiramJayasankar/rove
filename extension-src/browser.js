@@ -978,7 +978,8 @@ export async function perform(action, args = {}, claimTab = (_tabId, _info) => {
       await chrome.downloads.search({ limit: 20, orderBy: ["-startTime"] })
     ).map(({ id, url, filename, state, bytesReceived, totalBytes, error }) => ({
       id,
-      url,
+      // A data: URL is the whole file; its type is enough here.
+      url: url.startsWith("data:") ? `${url.slice(0, 80).split(/[;,]/)[0]},…` : url,
       filename,
       state,
       bytesReceived,

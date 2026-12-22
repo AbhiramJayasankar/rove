@@ -160,26 +160,44 @@ export class RuntimeEventSource {
   }
 }
 
-export function downloadText(text: string, filename: string, type = "text/plain") {
-  const url = URL.createObjectURL(new Blob([text], { type: `${type};charset=utf-8` }));
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  document.body.append(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+/** Chrome's Blob storage can jam until Chrome restarts: every Blob in the browser then waits for good,
+ *  and a file made from one never starts to download. A read that does not come back shows it. */
+export function blobsWork(read: () => Promise<unknown> = () => new Blob(["x"]).text(), wait = 1500): Promise<boolean> {
+  return Promise.race([
+    read().then(() => true, () => false),
+    new Promise<boolean>((resolve) => setTimeout(() => resolve(false), wait)),
+  ]);
 }
 
-export function downloadJson(value: unknown, filename: string) {
-  const url = URL.createObjectURL(
-    new Blob([JSON.stringify(value, null, 2)], { type: "application/json" }),
-  );
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  document.body.append(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+/** Text as a data: URL. Base64 of the UTF-8 bytes: percent-encoding would triple other scripts. */
+export function dataUrl(text: string, type: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i, i + 32768));
+  return `data:${type};charset=utf-8;base64,${btoa(binary)}`;
 }
+
+const JAMMED = "Chrome could not create the file. Restart Chrome, then try again.";
+/** One message to Chrome carries at most 64 MB, and base64 adds a third. */
+const DATA_URL_LIMIT = 40_000_000;
+
+/** Save text to the Downloads folder. `secret` marks files with API keys: Chrome keeps a data: URL,
+ *  contents and all, in its download list, so those are only ever saved through a Blob. */
+export async function downloadText(text: string, filename: string, type = "text/plain", { secret = false } = {}) {
+  if (await blobsWork()) {
+    const url = URL.createObjectURL(new Blob([text], { type: `${type};charset=utf-8` }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    return;
+  }
+  if (secret || text.length > DATA_URL_LIMIT) throw new Error(JAMMED);
+  await chrome.downloads.download({ url: dataUrl(text, type), filename, conflictAction: "uniquify" });
+}
+
+export const downloadJson = (value: unknown, filename: string, options?: { secret?: boolean }) =>
+  downloadText(JSON.stringify(value, null, 2), filename, "application/json", options);

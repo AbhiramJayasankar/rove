@@ -595,7 +595,7 @@ export default function Workbench({
                   onExportMarkdown={() => {
                     void action("export-markdown", async () => {
                       const record = await api<RunRecord>(`/api/runs/${run.id}?compact=1`);
-                      downloadText(
+                      await downloadText(
                         runToMarkdown(record, (name, args) => toolTitle(name, args, t), { app: "Rove", version: __APP_VERSION__ }),
                         `rove-chat-${run.id.slice(0, 8)}.md`,
                         "text/markdown",
@@ -607,7 +607,7 @@ export default function Workbench({
                       const record = await api<RunRecord>(
                         `/api/runs/${run.id}/export`,
                       );
-                      downloadJson(record, `rove-run-${run.id}.json`);
+                      await downloadJson(record, `rove-run-${run.id}.json`);
                     });
                   }}
                 />

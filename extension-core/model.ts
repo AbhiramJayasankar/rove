@@ -294,6 +294,7 @@ async function streamedCompletion(
 // (pictures) are kept as bytes, outside the JavaScript heap; small ones as text. A request joins
 // them into one buffer, which is a plain memory copy. Not Blobs: a request whose body was a Blob
 // sometimes never left the browser (2.12.2 to 2.14.1), and the task sat on "Working…".
+// Chromium's Blob storage can jam for the whole browser; see blobsWork in src/transport.ts.
 const LARGE = 32 * 1024;
 const encoder = new TextEncoder();
 const encoded = new WeakMap<object, Uint8Array | string>();

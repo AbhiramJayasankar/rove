@@ -1,3 +1,5 @@
+import { blobsWork } from "./transport";
+
 export type Attachment = {
   id: string;
   name: string;
@@ -21,6 +23,10 @@ function readAs<T extends string>(file: Blob, mode: "dataUrl" | "text"): Promise
     reader.onload = () => resolve(reader.result as T);
     reader.onerror = () => reject(new Error(`Could not read ${(file as File).name || "the file"}.`));
     mode === "dataUrl" ? reader.readAsDataURL(file) : reader.readAsText(file);
+    // A jam in Chrome's Blob storage leaves the read waiting for good; a slow disk does not fail this check.
+    setTimeout(() => {
+      if (reader.readyState === FileReader.LOADING) void blobsWork().then((work) => { if (!work) reject(new Error("Chrome could not read the file. Restart Chrome, then attach it again.")); });
+    }, 3000);
   });
 }
 
