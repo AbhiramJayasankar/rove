@@ -1,31 +1,9 @@
-# Temporary: measures browser_logs against main on one machine. Removed before the pull request.
+# Temporary: removed before the pull request is ready.
 name: Logs perf
 on:
   push:
     branches: [rove/browser-logs-9k8g3q]
 jobs:
-  perf:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with: { fetch-depth: 0 }
-      - uses: actions/setup-node@v4
-        with: { node-version: 24, cache: npm }
-      - run: npm ci
-      - run: |
-          git worktree add ../main-src origin/main
-          ln -s "$PWD/node_modules" ../main-src/node_modules
-          (cd ../main-src && npm run build)
-          npm run build
-          ls -l extension/runtime.js ../main-src/extension/runtime.js extension/assets ../main-src/extension/assets
-          gzip -c extension/runtime.js | wc -c; gzip -c ../main-src/extension/runtime.js | wc -c
-      - run: npx playwright install --with-deps chromium
-      - run: |
-          for round in 1 2 3; do
-            EXT=../main-src/extension LABEL=main ROUNDS=10 npx playwright test -c playwright.perf.config.ts logs.perf.ts
-            LABEL=off ROUNDS=10 npx playwright test -c playwright.perf.config.ts logs.perf.ts
-            LOGS=1 LABEL=on ROUNDS=10 npx playwright test -c playwright.perf.config.ts logs.perf.ts
-          done
   quick:
     runs-on: ubuntu-latest
     steps:
@@ -33,8 +11,5 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 24, cache: npm }
       - run: npm ci
-      - run: npm run build
-      - run: npx vitest run extension-core/tests/pagelogs.test.ts extension-core/tests/browser-session.test.ts
-        continue-on-error: true
       - run: npx playwright install --with-deps chromium
-      - run: npx playwright test logs.spec.ts language.spec.ts
+      - run: node probe.temp.mjs
