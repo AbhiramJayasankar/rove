@@ -560,7 +560,7 @@ async function elementOperation(tabId, frameId, ref, body, extra = {}) {
   const expression = `(async()=>{const ref=${JSON.stringify(ref)},args=${JSON.stringify(extra)};const el=globalThis.__roveRefs?.get(ref);if(!el||!el.isConnected)throw new Error('Element reference is stale or belongs to another frame. Take a fresh snapshot.');${RECYCLED}${body}})()`;
   return { frame, result: await evaluate(tabId, frame, expression) };
 }
-function snapshotInPage(prefix, options) {
+export function snapshotInPage(prefix, options) {
   // A ref belongs to its element for as long as the element stays in this document, so a second
   // snapshot (a query, the next page of elements) leaves the refs already handed out working.
   // The prefix is new for every document: a ref from an earlier page can never match here.
@@ -572,21 +572,19 @@ function snapshotInPage(prefix, options) {
   // What each ref showed when it was last listed, and in which snapshot. See elementOperation.
   const shown = (globalThis.__roveSeen ??= new WeakMap());
   const turn = (globalThis.__roveTurn = (globalThis.__roveTurn ?? 0) + 1);
-  const row = (el) => (el.closest("li,tr,[role=row],[role=listitem],[role=option]")?.innerText || "").replace(/\s+/g, " ").trim().slice(0, 300);
+  const rowOf = (el) => el.closest("li,tr,[role=row],[role=listitem],[role=option]");
+  const rowText = (box) => (box?.innerText || "").replace(/\s+/g, " ").trim().slice(0, 300);
+  const rows = new Map(); // Many controls share a row; its text is read once a snapshot.
   const elements = [],
-    textChunks = [],
-    seen = new Set();
+    textChunks = [];
   let totalElements = 0;
-  const visible = (el) => {
-    const r = el.getBoundingClientRect(),
-      s = getComputedStyle(el);
-    return (
-      r.width > 0 &&
-      r.height > 0 &&
-      s.visibility !== "hidden" &&
-      s.display !== "none"
-    );
-  };
+  // Asking the window its size is a layout check every time, so once is enough.
+  const width = innerWidth, height = innerHeight;
+  // No box (display:none included) means an empty rectangle. checkVisibility answers for nearly all
+  // of the rest without making a style object; it also says no to some that count as visible here.
+  const shownStyle = { visibilityProperty: true };
+  const visible = (el, r = el.getBoundingClientRect()) =>
+    r.width > 0 && r.height > 0 && (el.checkVisibility(shownStyle) || getComputedStyle(el).visibility !== "hidden");
   // A label that wraps its field also holds the field's own text (every option of a select).
   const labelText = (el) => {
     const label = el.labels?.[0];
@@ -596,15 +594,18 @@ function snapshotInPage(prefix, options) {
     for (const control of copy.querySelectorAll("select,textarea,input,button,script,style")) control.remove();
     return copy.textContent.trim();
   };
-  const name = (el) => {
-    const labelled = (el.getAttribute("aria-labelledby") || "")
+  const labelledBy = (el) => {
+    const ids = el.getAttribute("aria-labelledby");
+    return !ids ? "" : ids
       .split(/\s+/)
       .map((id) => document.getElementById(id)?.textContent || "")
       .join(" ")
       .trim();
-    return (
+  };
+  const name = (el) =>
+    (
       el.getAttribute("aria-label") ||
-      labelled ||
+      labelledBy(el) ||
       labelText(el) ||
       el.getAttribute("alt") ||
       el.getAttribute("title") ||
@@ -616,49 +617,57 @@ function snapshotInPage(prefix, options) {
       .replace(/\s+/g, " ")
       .trim()
       .slice(0, 240);
-  };
-  globalThis.__roveNow = (el) => ({ name: name(el), row: row(el) });
+  globalThis.__roveNow = (el) => ({ name: name(el), row: rowText(rowOf(el)) });
+  const query = (options.query || "").toLowerCase();
+  // Most of a page is not a control, and boxes and styles are the slow part, so every element is first
+  // asked only what is free (is it a shadow host, can it take focus) and measured if it is a control.
+  const CONTROLS =
+    "a[href],button,input:not([type=hidden]),textarea,select,summary,[role=button],[role=link],[role=checkbox],[role=radio],[role=combobox],[role=textbox],[role=searchbox],[role=menuitem],[role=option],[role=tab],[role=slider],[role=switch],[role=spinbutton],[contenteditable=true]";
+  // Everything CONTROLS can match, in as few selectors as possible: the browser finds these in one go.
+  const LIKELY = "a[href],button,input,textarea,select,summary,[role],[contenteditable]";
   const walk = (root) => {
-    for (const el of root.querySelectorAll("*")) {
-      if (seen.has(el)) continue;
-      seen.add(el);
+    const all = root.querySelectorAll("*"), // An index is twice as fast here as for-of.
+      likely = root.querySelectorAll(LIKELY), // In document order, like the loop below.
+      anyInert = !!root.querySelector("[inert]");
+    let found = 0,
+      next = likely[0];
+    for (let i = 0, count = all.length; i < count; i++) {
+      const el = all[i], candidate = el === next;
+      if (candidate) next = likely[++found];
       if (el.shadowRoot) {
         if (visible(el))
           textChunks.push(el.shadowRoot.textContent?.slice(0, 4000) || "");
         walk(el.shadowRoot);
       }
-      const tag = el.tagName.toLowerCase();
-      if (!visible(el) || el.closest("[inert]")) continue;
-      const interactive =
-        el.matches(
-          "a[href],button,input:not([type=hidden]),textarea,select,summary,[role=button],[role=link],[role=checkbox],[role=radio],[role=combobox],[role=textbox],[role=searchbox],[role=menuitem],[role=option],[role=tab],[role=slider],[role=switch],[role=spinbutton],[contenteditable=true]",
-        ) || el.tabIndex >= 0;
-      if (!interactive) continue;
+      if (!(el.tabIndex >= 0 || (candidate && el.matches(CONTROLS)))) continue;
       const r = el.getBoundingClientRect();
       const inViewport =
         r.bottom > 0 &&
         r.right > 0 &&
-        r.top < innerHeight &&
-        r.left < innerWidth;
+        r.top < height &&
+        r.left < width;
       if (options.viewportOnly && !inViewport) continue;
-      const label = name(el);
-      if (
-        options.query &&
-        !`${label} ${el.getAttribute("href") || ""}`
-          .toLowerCase()
-          .includes(options.query.toLowerCase())
-      )
-        continue;
+      if (!visible(el, r) || (anyInert && el.closest("[inert]"))) continue;
+      // A name can take reading the element's whole text: only for one that is searched or listed.
+      let label;
+      if (query) {
+        const href = (el.getAttribute("href") || "").toLowerCase();
+        if (!href.includes(query) && !`${(label = name(el)).toLowerCase()} ${href}`.includes(query)) continue;
+      }
       const index = totalElements++;
       if (
         index < options.elementOffset ||
         elements.length >= options.elementLimit
       )
         continue;
+      label ??= name(el);
+      const tag = el.tagName.toLowerCase();
       let ref = known.get(el);
       if (!ref) known.set(el, (ref = globalThis.__rovePrefix + ":" + ++globalThis.__roveCount));
       refs.set(ref, el);
-      shown.set(el, { turn, name: label, row: row(el) });
+      const box = rowOf(el);
+      if (!rows.has(box)) rows.set(box, rowText(box));
+      shown.set(el, { turn, name: label, row: rows.get(box) });
       // The page writes this attribute: only its first word, and only if it looks like a role.
       const role =
         /^[a-z]{1,30}$/i.exec((el.getAttribute("role") || "").trim().split(/\s+/)[0])?.[0] ||
@@ -707,11 +716,13 @@ function snapshotInPage(prefix, options) {
   // Mostly pictures (a map, a chart, a game, a photo): the text alone would mislead.
   let drawn = 0;
   for (const el of document.querySelectorAll("canvas,video,img,svg,embed,object")) {
+    const across = el.clientWidth;
+    if (across && across < 64) continue; // An icon: asking its exact place is slow, and there can be thousands.
     const r = el.getBoundingClientRect();
-    const w = Math.min(r.right, innerWidth) - Math.max(r.left, 0), h = Math.min(r.bottom, innerHeight) - Math.max(r.top, 0);
-    if (w > 0 && h > 0 && visible(el)) drawn = Math.max(drawn, w * h);
+    const w = Math.min(r.right, width) - Math.max(r.left, 0), h = Math.min(r.bottom, height) - Math.max(r.top, 0);
+    if (w > 0 && h > 0 && w * h > drawn && visible(el, r)) drawn = w * h;
   }
-  const visual = drawn > innerWidth * innerHeight * 0.3;
+  const visual = drawn > width * height * 0.3;
   const text =
     (document.body?.innerText || document.documentElement?.innerText || "") +
     "\n" +
@@ -728,8 +739,8 @@ function snapshotInPage(prefix, options) {
     url: location.href,
     title: document.title,
     viewport: {
-      width: innerWidth,
-      height: innerHeight,
+      width,
+      height,
       devicePixelRatio,
       coordinateSpace: "CSS pixels",
     },
