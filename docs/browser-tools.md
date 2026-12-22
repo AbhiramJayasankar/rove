@@ -178,7 +178,7 @@ Redaction happens before anything leaves the collector, so the model, connected 
 - `Bearer`, `Basic` and similar credentials, JWTs, private key blocks, user names and passwords in addresses, and the token formats of common services (GitHub, OpenAI, AWS, Google, Slack, Stripe and others);
 - any other run of 25 or more characters that mixes letters, digits and capitals the way random strings do.
 
-It works on how text looks, so it can miss: a short secret with nothing beside it that names it; a secret made only of letters or only of digits under a neutral name (a PIN, a card number, a passphrase in a sentence); a UUID or a 24-character record ID used as a secret; a name in another language or an unusual abbreviation; and a secret that the page encoded, split or encrypted. It does not look for personal data: names, emails, balances and messages in a log or a body are shown as they are. It can also hide a harmless value, such as a long file hash. Turn the tool on for sites where that is acceptable, and use a Block rule for the rest.
+It works on how text looks, so it can miss: a short secret with nothing beside it that names it; a secret made only of letters or only of digits under a neutral name (a PIN, a card number, a passphrase in a sentence); a UUID or a 24-character record ID used as a secret; a name in another language or an unusual abbreviation; and a secret that the page split, encrypted or encoded in another way than percent signs. It does not look for personal data: names, emails, balances and messages in a log or a body are shown as they are. It can also hide a harmless value, such as a long file hash. Turn the tool on for sites where that is acceptable, and use a Block rule for the rest.
 
 ## Limits and failure recovery
 
