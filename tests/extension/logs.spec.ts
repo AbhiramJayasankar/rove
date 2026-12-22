@@ -79,7 +79,7 @@ test.beforeAll(async () => {
       const tools = JSON.parse(raw).messages.filter((message: any) => message.role === "tool");
       const tabId = /tabId: (\d+)/.exec(tools[0]?.content ?? "")?.[1];
       const act = (name: string, args: any) => ({ role: "assistant", content: null, tool_calls: [{ id: `c${tools.length}`, type: "function", function: { name, arguments: JSON.stringify(args) } }] });
-      const message = tools.length === 0 ? act("browser_navigate", { url: `${here()}/app`, newTab: true })
+      const message: any = tools.length === 0 ? act("browser_navigate", { url: `${here()}/app`, newTab: true })
         : tools.length === 1 ? act("browser_wait_for", { milliseconds: 1000 })
         : tools.length === 2 ? act("browser_logs", { tabId: Number(tabId), level: "error" }) : { role: "assistant", content: "Read the logs." };
       return void response.setHeader("content-type", "application/json").end(JSON.stringify({ choices: [{ message, finish_reason: message.tool_calls ? "tool_calls" : "stop" }] }));

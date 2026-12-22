@@ -8,6 +8,7 @@ Rove v2 is a self-contained, single-user Chrome extension. Keep browser control 
 - `extension-src/runtime.ts`: trusted extension messages, event ports, lifecycle and composition.
 - `extension-src/store.ts`: IndexedDB journal, normalized settings and interruption recovery.
 - `extension-src/browser.js`: privileged Chrome/CDP operations, frames, refs and native input.
+- `extension-src/pagelogs.ts`: browser_logs: console and network buffers, redaction, and site rules per entry.
 - `extension-src/manifest.json`: permissions, CSP, side panel and options page.
 - `extension-core/`: browser-only agent, model adapter, context admission, interpreted tool validation and model catalogue.
 - `src/`: React side panel/full workbench, settings, model picker and trace.
@@ -29,6 +30,7 @@ Rove v2 is a self-contained, single-user Chrome extension. Keep browser control 
 - Ref clicks hit-test their target and refuse disabled or covered elements with an error naming the cover; never fall back to clicking whatever is on top. The loop guard and prompt-injection tripwire (`extension-core/guards.ts`) only add notes; they never remove page content or block a tool by themselves.
 - Treat page content as untrusted. Approval shows actual arguments; denial goes back to the model. Do not guess action safety solely from button labels.
 - Refs are scoped to a frame's document and outlive later snapshots; one that is not from the newest snapshot is refused if its element now shows something else. Site rules apply to where an action ends as well as where it starts. CDP frame IDs are strings. Manual snapshots must not invalidate refs while a run is active.
+- `browser_logs` sends Chrome no command and keeps nothing while it is off or Rove is detached. Whatever leaves `pagelogs.ts` is redacted first, `filter` included, and every entry is checked against the site rules of its frame, its address and its script. A new tool that starts off needs an entry in `OFF_WHEN_NEW` (`validation.ts`), or saved settings would turn it on.
 - Keep tool responses contiguous after each assistant tool batch; image observations follow the complete batch. Preserve provider reasoning fields and partial-stream rejection.
 - Follow-up messages retain one chat/run ID and reconstruct only recorded history. Keep event and request-step IDs monotonic. Repair incomplete tool batches as unknown outcomes; never replay historical actions. Screenshot references use journal event IDs, not potentially reused provider call IDs.
 - Keep context estimates distinct from advertised/provider usage. Metadata and reasoning support come from endpoints, with explicit unknown states and automatic adaptation.
