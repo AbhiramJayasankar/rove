@@ -129,7 +129,7 @@ On this route three numbers are stand-ins: token counts are estimated from the s
 
 ### A problem in Rove that the suite shows
 
-`virtual-list` is a list that reuses a few row elements as it scrolls, as many mail and table views do. Before it clicks, Rove scrolls the element to the middle of its list. That makes the list put other data into the same elements, so the click lands on another row, and the result still says `clicked: true`. Asked to archive INV-1387, it archives INV-1382. The check for reused rows runs before the scroll, so it does not notice.
+`virtual-list` is a list that reuses a few row elements as it scrolls, as many mail and table views do. Before it clicks, Rove scrolls the element to the middle of its list. That makes the list put other data into the same elements, so the click lands on another row, and the result still says `clicked: true`. Asked to archive INV-1387, it archives INV-1382. The check for reused rows does not notice, because it runs before the scroll and skips elements from the newest page read.
 
 The oracle route avoids this by scrolling the row to the middle first. The plain route (scroll the row into view, read, click) is kept in the task as `knownProblem`. It runs after the suite and is reported, never required, so a fix shows up as "It works now". To see it alone:
 
