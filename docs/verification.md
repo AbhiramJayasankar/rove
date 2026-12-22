@@ -144,7 +144,7 @@ The benchmark's fake model used to report a prompt size that grew every step wha
 
 ## Console and network (browser_logs)
 
-`tests/perf/logs.perf.ts` loads one busy page through a connected app: 2,000 console messages with an object each, 400 requests and 50 uncaught errors within about half a second. Main at 2.15.0 (`EXT=`) and this build with the tool off and on took turns on one GitHub runner, three runs each of 10 loads; the ranges are the medians of the runs.
+`tests/perf/logs.perf.ts` loads one busy page through a connected app: 2,000 console messages with an object each, 400 requests and 50 uncaught errors within a second. Main at 2.15.0 (`EXT=`) and this build with the tool off and on took turns on one GitHub runner, three runs each of 10 loads; the ranges are the medians of the runs.
 
 | Median per load | Main | Tool off | Tool on |
 | --- | --- | --- | --- |
