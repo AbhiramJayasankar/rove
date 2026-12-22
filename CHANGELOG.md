@@ -2,6 +2,12 @@
 
 Rove follows [semantic versioning](https://semver.org). The version lives in `package.json`; the build copies it into the extension manifest and the app.
 
+## 2.15.1 - 2026-12-22
+
+### Fixed
+- **A task that takes screenshots no longer waits on Chrome's Blob storage to save or shrink them.** When that storage jams, saving a screenshot could wait for good and hold up the task. Screenshots and attached pictures are now saved as plain data in pieces under 64 KB, because Chrome keeps anything larger as a Blob inside its database too; large text, such as a long attachment, is split the same way. Shrinking a large screenshot of a background tab still needs a Blob, so if that takes more than 3 seconds, Rove uses the full-size picture and leaves out the shrinking for a minute. Chats and pictures saved by older versions still open. We have only seen the jam in the test browser.
+- **Pictures over 32 KB are read back correctly on Chrome versions without a built-in base64 encoder.** Rove's own encoder padded every chunk, so the model got a broken picture.
+
 ## 2.15.0 - 2026-12-22
 
 ### Changed

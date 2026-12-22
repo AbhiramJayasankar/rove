@@ -132,6 +132,20 @@ The benchmark's fake model used to report a prompt size that grew every step wha
 | Worker wake-up (median of 12) | 31.7-34.8 ms | 28.8-30.4 ms |
 
 
+### Pictures and large events in small rows (2.15.1)
+
+Chromium's Blob storage jammed in 5 of 85 launches of Playwright's Chromium on 22 December 2026 (after opening Settings), then in none of about 440 later the same day; the trigger is still unknown. Reading a Blob hung in all five, for about 20 seconds or for the whole 50 seconds watched. In three of them `createImageBitmap(blob)` and reading a canvas's `convertToBlob` were checked in the worker, and hung too. In two, IndexedDB writes of 70 KB and more hung while 60 KB ones went through, whether or not they held a Blob: Chrome wraps a value over 64 KB in one.
+
+Since the jam could not be brought back, the fix was checked with those hangs imitated in the worker, on otherwise unchanged builds: a nine-request task with screenshots, given 40 seconds.
+
+| Imitated | 2.15.0 | 2.15.1 |
+| --- | --- | --- |
+| Blob reads, a tab large enough to need scaling | stuck on the first step | done in 7.4 s, full-size pictures |
+| Writes over 64 KB, screenshots only | stuck on the first screenshot | done in 3.1 s |
+| Writes over 64 KB, a 120 KB text attachment | stuck before the first request | done in 3.0 s |
+
+`tests/perf/long-run.perf.ts` at 150% scaling, builds taking turns: 150 steps took 317-372 ms a step on 2.15.0 and 321-339 ms on 2.15.1 (3 runs each), worker heap peak 7.6-9.2 and 7.7-9.3 MB, storage 26.8 and 25.2 MB. One 500-step run each: 318 and 337 ms, 8.9 and 9.2 MB, 82.0 and 82.4 MB. `tests/perf/upgrade.perf.ts` from 2.10.0 passed.
+
 ## Chrome Web Store build (2.13.0)
 
 `npm run package:store` was unzipped into an empty folder and loaded in Playwright's Chromium with no other extension:

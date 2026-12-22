@@ -194,7 +194,19 @@ async function scaleJpeg(base64) {
   const scale = imageScale(size.width, size.height);
   // A pixel or two over (rounding in Chrome's own scaling) is not worth another encode.
   if (scale > 0.98) return { data: base64, size };
+  if (Date.now() < scalingStuckUntil) return { data: base64, size };
   const width = Math.max(1, Math.floor(size.width * scale)), height = Math.max(1, Math.floor(size.height * scale));
+  // Chrome decodes and encodes pictures through Blobs, which wait for good when its Blob storage jams.
+  // Better a large picture than a stuck task; the next captures skip the wait for a while.
+  let timer;
+  const stuck = new Promise((resolve) => { timer = setTimeout(() => {
+    scalingStuckUntil = Date.now() + 60000;
+    resolve({ data: base64, size });
+  }, 3000); });
+  return Promise.race([drawJpeg(base64, size, width, height), stuck]).finally(() => clearTimeout(timer));
+}
+let scalingStuckUntil = 0;
+async function drawJpeg(base64, size, width, height) {
   try {
     const bitmap = await createImageBitmap(new Blob([base64Bytes(base64)], { type: "image/jpeg" }), { resizeWidth: width, resizeHeight: height, resizeQuality: "high" });
     const canvas = new OffscreenCanvas(width, height);

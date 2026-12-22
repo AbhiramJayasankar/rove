@@ -1,8 +1,9 @@
 import { useEffect, useState, type ImgHTMLAttributes } from "react";
-import { api } from "./transport";
+import { imageDataUrl, imageRange, joinImage, type ImageRow } from "../shared/images";
+import { api, blobsWork } from "./transport";
 
 /** Pictures of a chat (screenshots, attached images) are kept apart from its events and loaded
- *  only while something shows them: straight from the extension's database as a Blob, or from the
+ *  only while something shows them: straight from the extension's database, or from the
  *  worker for pictures an older version stored inside the event and not yet moved. */
 export type PictureSource = {
   runId?: string;
@@ -47,12 +48,16 @@ async function load(runId: string, eventId: number): Promise<string | undefined>
   try {
     const db = await openDatabase();
     if (db) {
-      const stored = await new Promise<{ blob?: Blob } | undefined>((resolve, reject) => {
-        const request = db.transaction("images").objectStore("images").get([runId, eventId]);
+      const stored = await new Promise<ImageRow[]>((resolve, reject) => {
+        const request = db.transaction("images").objectStore("images").getAll(imageRange(runId, eventId));
         request.onsuccess = () => resolve(request.result);
         request.onerror = () => reject(request.error);
       });
-      if (stored?.blob) return URL.createObjectURL(stored.blob);
+      const picture = joinImage(stored);
+      // A blob: URL keeps the picture out of JavaScript memory; a data: URL still shows in a jam.
+      if (picture && await blobsWork())
+        return URL.createObjectURL(picture instanceof Blob ? picture : new Blob([picture.bytes as BlobPart], { type: picture.mime }));
+      if (picture && !(picture instanceof Blob)) return await imageDataUrl(stored);
     }
   } catch {
     /* the worker can still serve it */

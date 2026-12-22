@@ -242,14 +242,16 @@ test(`long task of ${STEPS} steps`, async () => {
     const byType: Record<string, number> = {};
     for (const event of await all("events")) byType[event.type] = (byType[event.type] || 0) + JSON.stringify(event).length;
     const images = await all("images");
-    const first = images.find((row) => row.blob);
-    const bitmap = first ? await createImageBitmap(first.blob) : null;
+    // A picture is several rows; the first has the event's own id (up to 2.15.0: one row with a Blob).
+    const pictures = images.filter((row) => Number.isInteger(row.eventId)), first = pictures[0];
+    const parts = first && images.filter((row) => row.runId === first.runId && Math.floor(row.eventId) === first.eventId);
+    const bitmap = first ? await createImageBitmap(first.blob || new Blob(parts!.map((row: any) => row.bytes), { type: first.mime })) : null;
     const mb = (n: number) => Math.round((n / 1048576) * 100) / 100;
     db.close();
     return {
       eventsMB: Object.fromEntries(Object.entries(byType).sort((a, b) => b[1] - a[1]).map(([k, v]) => [k, mb(v)])),
-      imagesMB: mb(images.reduce((sum, row) => sum + (row.blob?.size || 0), 0)),
-      imageCount: images.length,
+      imagesMB: mb(images.reduce((sum, row) => sum + (row.blob?.size || row.bytes?.length || 0), 0)),
+      imageCount: pictures.length,
       imageSize: bitmap ? `${bitmap.width}x${bitmap.height}` : null,
     };
   }).catch((error) => ({ error: String(error) }));

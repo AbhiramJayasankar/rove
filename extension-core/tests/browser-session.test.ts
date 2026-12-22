@@ -258,6 +258,27 @@ describe("debugger lifecycle", () => {
       for (const params of captures.filter((params) => params.quality === 1)) expect(params).not.toHaveProperty("clip");
       expect(result).toMatchObject({ imageSize: { width: 1, height: 1 }, captureBounds: { x: 0, y: 0, width: 100, height: 80, pageX: 0, pageY: 0 } });
     });
+    it("sends the full-size picture when Chrome never finishes scaling it, and does not wait again right after", async () => {
+      vi.useFakeTimers();
+      // The same JPEG with 2500x2000 in its size record, so it is over the cap.
+      const bytes = Buffer.from(jpeg, "base64"), size = bytes.indexOf(Buffer.from([0xff, 0xc2])) + 5;
+      bytes.writeUInt16BE(2000, size);
+      bytes.writeUInt16BE(2500, size + 2);
+      const big = bytes.toString("base64"), decode = vi.fn(() => new Promise(() => {}));
+      vi.stubGlobal("createImageBitmap", decode);
+      pageAnswers((params) => (params.quality === 1 ? new Promise(() => {}) : { data: big }));
+      const shot = async (ms: number) => {
+        const result = browser.perform("browser_screenshot", { tabId: 7 }, () => {}, true);
+        await vi.advanceTimersByTimeAsync(ms);
+        return result;
+      };
+      expect(await shot(4000)).toMatchObject({ dataUrl: "data:image/jpeg;base64," + big, imageSize: { width: 2500, height: 2000 } });
+      expect(await shot(1000)).toMatchObject({ imageSize: { width: 2500, height: 2000 } });
+      expect(decode).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(60000);
+      await shot(4000);
+      expect(decode).toHaveBeenCalledTimes(2);
+    });
   });
   it("preserves the Page.enable timeout instead of masking it with a later missing session", async () => {
     vi.useFakeTimers();

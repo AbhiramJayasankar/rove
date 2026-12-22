@@ -166,7 +166,7 @@ test("a chat saved by the older build keeps its pictures, context and export aft
     });
     const [images, events] = await Promise.all([count("images"), count("events")]);
     db.close();
-    return { images: images.length, inline: events.filter((e: any) => typeof e.data?.dataUrl === "string").length };
+    return { images: images.filter((row) => Number.isInteger(row.eventId)).length, inline: events.filter((e: any) => typeof e.data?.dataUrl === "string").length };
   });
   await expect.poll(stored, { timeout: 30_000 }).toEqual({ images: oldShots.length, inline: 0 });
   const moved = await rpc(context, id, `/api/runs/${started.id}/images/${shots.at(-1).id}`);

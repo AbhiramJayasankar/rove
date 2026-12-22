@@ -1,6 +1,7 @@
 import { test, expect, chromium, type BrowserContext, type Page } from "@playwright/test";
 import http from "node:http";
 import path from "node:path";
+import { crc32, deflateSync } from "node:zlib";
 import { DEFAULT_SETTINGS } from "../../shared/defaults";
 
 let context: BrowserContext, ui: Page, server: http.Server;
@@ -70,4 +71,76 @@ test("sends text and image attachments as ordered model parts and renders the an
   expect(attachments.map((event: any) => event.data.name)).toEqual(["notes.txt", "pixel.png"]);
   expect(parts[2].text).toBe(`[Rove attachment ${attachments[1].id}] Image attached by the user: pixel.png`);
   expect(parts[3].image_url.url).toBe(`data:image/png;base64,${png.toString("base64")}`);
+});
+
+/** A PNG of random pixels, so it stays large: about 270 KB at 300x300. */
+function noisePng(side: number) {
+  const chunk = (type: string, data: Buffer) => {
+    const body = Buffer.concat([Buffer.from(type), data]), out = Buffer.alloc(body.length + 8);
+    out.writeUInt32BE(data.length, 0);
+    body.copy(out, 4);
+    out.writeUInt32BE(crc32(body), body.length + 4);
+    return out;
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(side, 0);
+  header.writeUInt32BE(side, 4);
+  header.set([8, 2, 0, 0, 0], 8);
+  const rows = Buffer.from(Array.from({ length: side * (side * 3 + 1) }, (_, i) => (i % (side * 3 + 1) ? Math.floor(Math.random() * 256) : 0)));
+  return Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), chunk("IHDR", header), chunk("IDAT", deflateSync(rows)), chunk("IEND", Buffer.alloc(0))]);
+}
+
+test("a large picture is stored in small rows, and one an older version stored as a Blob still works", async () => {
+  const large = noisePng(300), url = `data:image/png;base64,${large.toString("base64")}`;
+  await ui.getByRole("button", { name: "New task", exact: true }).click();
+  await ui.getByLabel("Attach files", { exact: true }).setInputFiles({ name: "noise.png", mimeType: "image/png", buffer: large });
+  await ui.getByRole("textbox", { name: "Task prompt" }).fill("Look at this.");
+  await ui.getByRole("button", { name: "Run task", exact: true }).click();
+  await expect(ui.getByText("Both attachments received.", { exact: true })).toBeVisible({ timeout: 15000 });
+  const { id } = (await rpc("/api/state")).runs[0];
+  const event = (await rpc(`/api/runs/${id}`)).events.find((item: any) => item.type === "attachment");
+  /** The sizes of the picture's rows; `old` first rewrites them as 2.15.0 stored a picture. */
+  const rows = (old = false) => ui.evaluate(async ({ id, eventId, old }) => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const open = indexedDB.open("relay");
+      open.onsuccess = () => resolve(open.result);
+      open.onerror = () => reject(open.error);
+    });
+    const store = db.transaction("images", "readwrite").objectStore("images");
+    const all = () => new Promise<any[]>((resolve) => {
+      const request = store.getAll();
+      request.onsuccess = () => resolve(request.result.filter((row) => row.runId === id));
+    });
+    let found = await all();
+    if (old) {
+      for (const row of found) store.delete([row.runId, row.eventId]);
+      store.put({ runId: id, eventId, blob: new Blob(found.map((row) => row.bytes), { type: "image/png" }) });
+      found = await all();
+    }
+    db.close();
+    return found.map((row) => (row.blob ? "blob" : row.bytes.length));
+  }, { id, eventId: event.id, old });
+  const picture = ui.locator(".user-message img");
+  const shown = () => picture.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth);
+
+  const stored = await rows();
+  expect(stored.length).toBeGreaterThan(4);
+  expect(Math.max(...(stored as number[]))).toBeLessThan(60 * 1024);
+  expect((stored as number[]).reduce((sum, size) => sum + size, 0)).toBe(large.length);
+  expect((await rpc(`/api/runs/${id}/images/${event.id}`)).dataUrl).toBe(url);
+  await expect.poll(shown).toBe(300);
+
+  expect(await rows(true)).toEqual(["blob"]);
+  expect((await rpc(`/api/runs/${id}/images/${event.id}`)).dataUrl).toBe(url);
+  await ui.goto(`${ui.url().split("?")[0]}?run=${id}`);
+  await expect.poll(shown).toBe(300);
+  const settled = async () => expect.poll(async () => (await rpc(`/api/runs/${id}`)).status).toBe("completed");
+  await rpc(`/api/runs/${id}/messages`, "POST", { message: "And again?", tabId: null });
+  await settled();
+  expect(JSON.stringify(bodies.at(-1).messages)).toContain(large.toString("base64").slice(0, 200));
+
+  // Rewriting the first message cuts its attachment, and the picture's rows go with it.
+  await rpc(`/api/runs/${id}/messages`, "POST", { message: "Start over.", tabId: null, editMessageId: 0 });
+  await settled();
+  expect(await rows()).toEqual([]);
 });

@@ -1,13 +1,16 @@
 import { DEFAULT_SETTINGS } from "../shared/defaults";
 import type { RunEvent, RunRecord, Settings } from "../shared/types";
-import { blobToDataUrl, dataUrlToBlob, isImageDataUrl } from "../shared/images";
+import { imageDataUrl, imageRange, imageRows, isImageDataUrl, type ImageRow } from "../shared/images";
 import { compactEvents, withoutPicture } from "../shared/runEvents";
 export { compactEvents, publicEvent } from "../shared/runEvents";
 import { normalizeSettings } from "./validation";
+import { eventRows, joinEvents, type EventRow } from "./rows";
 
 type RunMeta = Omit<RunRecord, "events"> & { lastEventId: number };
 /** Image bytes live apart from the events, so reading a chat never loads its pictures. */
-type StoredImage = { runId: string; eventId: number; blob: Blob };
+function putImage(tx: IDBTransaction, rows: ImageRow[]) {
+  for (const row of rows) tx.objectStore("images").put(row);
+}
 
 export const DB_NAME = "relay";
 export const DB_VERSION = 2;
@@ -109,7 +112,7 @@ export class ExtensionStore {
           const value = at.value as RunEvent & { runId: string };
           const { event, picture } = withoutPicture(value);
           if (picture) {
-            tx.objectStore("images").put({ runId: value.runId, eventId: value.id, blob: dataUrlToBlob(picture) } satisfies StoredImage);
+            putImage(tx, imageRows(value.runId, value.id, picture));
             at.update({ ...event, runId: value.runId });
             if (++moved >= batch) { finished = false; return resolve(); }
           }
@@ -151,15 +154,15 @@ export class ExtensionStore {
     const old = await request<any[]>(tx.objectStore("events").getAll(eventRange(run.id)));
     for (const value of old) {
       if (value.id > keep || !isImageDataUrl(value.data?.dataUrl)) continue;
-      tx.objectStore("images").put({ runId: run.id, eventId: value.id, blob: dataUrlToBlob(value.data.dataUrl) } satisfies StoredImage);
+      putImage(tx, imageRows(run.id, value.id, value.data.dataUrl));
     }
     tx.objectStore("events").delete(eventRange(run.id));
     // Pictures of the events that were cut go with them; the rest stay where they are.
     tx.objectStore("images").delete(eventRange(run.id, keep));
     for (const item of events) {
       const { event, picture } = withoutPicture(item);
-      if (picture) tx.objectStore("images").put({ runId: run.id, eventId: item.id, blob: dataUrlToBlob(picture) } satisfies StoredImage);
-      tx.objectStore("events").put({ ...event, runId: run.id });
+      if (picture) putImage(tx, imageRows(run.id, item.id, picture));
+      for (const row of eventRows(run.id, event)) tx.objectStore("events").put(row);
     }
     tx.objectStore("runs").put(meta);
     await done;
@@ -184,18 +187,18 @@ export class ExtensionStore {
     // Convert pictures now, outside the transaction, so the write itself stays short.
     const rows = events.map((item) => {
       const { event, picture } = withoutPicture(item);
-      return { event, blob: picture ? dataUrlToBlob(picture) : undefined };
+      return { events: eventRows(run.id, event), image: picture ? imageRows(run.id, item.id, picture) : undefined };
     });
     this.pending = this.pending
       .then(async () => {
-        const tx = this.db.transaction(rows.some((row) => row.blob) ? ["runs", "events", "images"] : ["runs", "events"], "readwrite", {
+        const tx = this.db.transaction(rows.some((row) => row.image) ? ["runs", "events", "images"] : ["runs", "events"], "readwrite", {
           durability: "strict",
         });
         const done = committed(tx);
         tx.objectStore("runs").put(meta);
-        for (const { event, blob } of rows) {
-          if (blob) tx.objectStore("images").put({ runId: run.id, eventId: event.id, blob } satisfies StoredImage);
-          tx.objectStore("events").put({ ...event, runId: run.id });
+        for (const { events, image } of rows) {
+          if (image) putImage(tx, image);
+          for (const row of events) tx.objectStore("events").put(row);
         }
         await done;
       })
@@ -213,10 +216,10 @@ export class ExtensionStore {
     await this.flush();
     const meta = this.metas.get(id);
     if (!meta) return;
-    const stored = await request<any[]>(
+    const stored = await request<EventRow[]>(
       this.db.transaction("events").objectStore("events").getAll(eventRange(id, options.after)),
     );
-    let events: RunEvent[] = stored.map(({ runId: _, ...event }) => withoutPicture(event).event);
+    let events: RunEvent[] = joinEvents(stored).map((event) => withoutPicture(event).event);
     if (options.compact) events = compactEvents(events);
     const { lastEventId: _, ...record } = meta;
     return { ...record, events };
@@ -225,15 +228,19 @@ export class ExtensionStore {
   async lastEvents(id: string, types: string[], limit = 1): Promise<RunEvent[]> {
     await this.flush();
     const found: RunEvent[] = [];
+    // Read backwards, the further rows of a large event come before its first.
+    let parts: EventRow[] = [];
     await new Promise<void>((resolve, reject) => {
       const cursor = this.db.transaction("events").objectStore("events").openCursor(eventRange(id), "prev");
       cursor.onerror = () => reject(cursor.error);
       cursor.onsuccess = () => {
         const at = cursor.result;
         if (!at) return resolve();
-        if (types.includes(at.value.type)) {
-          const { runId: _, ...event } = at.value;
-          found.unshift(withoutPicture(event).event);
+        const row = at.value as EventRow;
+        parts.unshift(row);
+        if (Number.isInteger(row.id)) {
+          if (types.includes(row.type!)) found.unshift(...joinEvents(parts).map((event) => withoutPicture(event).event));
+          parts = [];
           if (found.length >= limit) return resolve();
         }
         at.continue();
@@ -246,10 +253,10 @@ export class ExtensionStore {
     await this.flush();
     const tx = this.db.transaction(["images", "events"]);
     const [stored, event] = await Promise.all([
-      request<StoredImage | undefined>(tx.objectStore("images").get([runId, eventId])),
+      request<ImageRow[]>(tx.objectStore("images").getAll(imageRange(runId, eventId))),
       request<any>(tx.objectStore("events").get([runId, eventId])),
     ]);
-    if (stored?.blob) return blobToDataUrl(stored.blob);
+    if (stored.length) return imageDataUrl(stored);
     return isImageDataUrl(event?.data?.dataUrl) ? event.data.dataUrl : undefined;
   }
   /** Put the pictures of the given events back into them, for rebuilding a chat's context. */
