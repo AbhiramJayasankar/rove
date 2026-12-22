@@ -39,7 +39,7 @@ export async function openWorld(page: Page, name: string, reader: string) {
     evaluate,
     read: (options: Options = {}, prefix?: string) => evaluate(call(options, prefix)),
     /** The read, and what the refs stand for afterwards: element, name and row as recorded and as read again now. */
-    readAll: (options: Options = {}) => evaluate(`(()=>{const page=${call(options)};return {page,refs:[...__roveRefs].map(([ref,el])=>[ref,el.getAttribute("data-n"),__roveSeen.get(el),__roveNow(el)])};})()`),
+    readAll: (options: Options = {}) => evaluate(`(()=>{const page=${call(options)};return {page,body:document.body.innerText,refs:[...__roveRefs].map(([ref,el])=>[ref,el.getAttribute("data-n"),__roveSeen.get(el),__roveNow(el)])};})()`),
     /** Milliseconds a read takes in the page. Rove sends a new text every time, so nothing is compiled ahead; neither is it here. */
     time: (options: Options = {}): Promise<number> => evaluate(`(()=>{const start=performance.now();${call(options, `t${++reads}`)};return performance.now()-start;})()`),
   };

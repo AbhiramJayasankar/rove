@@ -45,7 +45,7 @@ Most tools accept an optional numeric `tabId`. An explicit ID is preferable: wit
 ```js
 {
   tabId, url, title, frameId, text, textOffset, textLength, hasMoreText,
-  elements: [{ref, role, name, tag, x, y, width, height, value?, options?}],
+  elements: [{ref, role, name, tag, x, y, width, height, inViewport, states?, disabled?, checked?, value?, href?, options?}],
   elementOffset, totalElements, hasMoreElements,
   frames: [{id, url, name, parentId?}]
 }
@@ -53,7 +53,17 @@ Most tools accept an optional numeric `tabId`. An explicit ID is preferable: wit
 
 The default snapshot covers the main document. Inspect an iframe by passing its ID as `frameId`. The inventory includes visible interactive elements, inferred roles, accessible labels, selected values, and open shadow roots. Password input values are omitted. This is a DOM-derived snapshot, not a complete accessibility tree.
 
-Snapshots are paginated. `textOffset` defaults to 0 and `textLimit` to 6,000 characters; valid limits are 0–18,000 (0 lists controls only). `textLength` reports the full available text length and `hasMoreText` indicates another text page. Read subsequent pages by incrementing `textOffset` by the previous limit. `elementOffset` defaults to 0 and `elementLimit` to 60; valid limits are 0–200 (0 reads text only). `totalElements` is the complete eligible interactive-element count and `hasMoreElements` indicates another inventory page. All offsets are nonnegative integers. Text and element pagination are independent, so a later text page can retain the first element page, or vice versa. Navigation/history snapshots use these same defaults.
+How the list is made (`snapshotInPage`):
+
+- **Names.** `aria-label`, `aria-labelledby`, the label, a form button's caption, `alt`, `title`, `placeholder`, the text. A control with none of these is named by what it shows or says on hover: an `<svg>`'s title, the `alt`, `aria-label` or `title` of something in it, a tooltip attribute (`data-tooltip`, `data-original-title` and the like), its component's inner text, or `aria-describedby`. Names over 100 characters (240 for fields) are cut with an ellipsis; a query searches the whole name. A card is named without what the controls in it say for themselves.
+- **States** are fixed words, listed only when they are on: `disabled`, `checked`, `expanded`, `selected`, `pressed`, `current`, `required`, `invalid`, `mixed`, and `active` for the option a text box's arrow keys are on. No `checked` means not checked.
+- **Left out:** anything in an inert part (through shadow roots) or a closed `<details>`; 1-pixel skip links and focus traps; menus faded out with no pointer events; scroll boxes and other containers that only take focus, unless they show the pointing hand or are a widget worked by keyboard (`listbox`, `grid`, `tree` and so on); a wrapper that says the same as the one control in it (the inner one takes over its role and states); and the second of two neighbouring links to the same address when one is only a picture or both read the same.
+- **Pop-ups.** `menuitemcheckbox`, `menuitemradio` and `treeitem` count as controls, and so does an entry of a plain list (`li` or `tabindex="-1"`) that has text, its own pointing hand and no control in it.
+- **Order** is the document's when everything fits. When the list is cut, it is: what opened since the last read or is in a menu, list box or dialog in view, then the rest of what is in view, then everything else. Later pages (`elementOffset`) keep the order of the first.
+
+Every element is asked only cheap questions; boxes and styles are read for controls alone. `tests/extension/reading.spec.ts` compares all of this with the reader of 2.15.0 on generated pages and on pages built like real sites, and prints the sizes and times.
+
+Snapshots are paginated. `textOffset` defaults to 0 and `textLimit` to 6,000 characters; valid limits are 0–18,000 (0 lists controls only). `textLength` reports the full available text length and `hasMoreText` indicates another text page. Read subsequent pages by incrementing `textOffset` by the previous limit. `elementOffset` defaults to 0 and `elementLimit` to 60; valid limits are 0–200 (0 reads text only). `totalElements` is the complete eligible interactive-element count and `hasMoreElements` indicates another inventory page. Doubles that were left out count towards the limit, so a page of a cut list can hold fewer entries than asked for: continue from `elementOffset` plus the number received, which is what the text says. All offsets are nonnegative integers. Text and element pagination are independent, so a later text page can retain the first element page, or vice versa. Navigation/history snapshots use these same defaults.
 
 An element `ref` is stored in a document-local map in an isolated execution world. It is not an injected DOM attribute or a CSS selector. It keeps working while its element stays in the document, so a query or another pagination page leaves earlier references valid; a new document gets a new prefix, so old references never match there. A reference that is not from the newest snapshot is also refused when its element's name or its row's text has changed, because lists that recycle rows put another item in the same element. **Take a fresh snapshot after navigation.** Pass the same `frameId` when acting on an iframe reference. Stale/disconnected nodes produce an error rather than silently matching a different element.
 

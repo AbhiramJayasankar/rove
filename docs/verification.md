@@ -37,6 +37,7 @@ npm run test:e2e
 | `tests/extension/settings-extras.spec.ts` | The fixed extension ID, saving a web search API and key from Settings (the key never in state), the step limit past 2000 and back, adding Vertex AI from the provider menu, and a backup saved and restored through the UI |
 | `tests/extension/native.spec.ts`       | Actual worker/model/browser loop, streaming Stop, approvals/questions, worker restart recovery, lost debugger detection and fresh-task reconnection without replay |
 | `tests/extension/tools.spec.ts`        | Cross-origin frames, refs/pagination, native pointer/keyboard operations, dialogs, navigation/history, screenshots and protected target rejection                                |
+| `tests/extension/reading.spec.ts` | The page reader against the one in 2.15.0, both in the same page: nothing lost or changed without a reason on 150 generated documents, sizes and correctness on 21 pages built like real sites, each naming, state, ordering and leaving-out rule, and the time a big page takes |
 | `tests/extension/ui.spec.ts`           | Unsaved connection discovery, composer controls, custom keyboard menus, trace, history, light/dark persistence, 320/360/400/1280px layouts, full-browser credential persistence, key clearing, anchored menus/ring, chronological follow-ups and settings-return draft preservation                    |
 
 The browser-core suite has been run successfully during implementation. The real extension suites use local pages and an OpenAI-compatible fixture, allowing reproducible checks without paid credentials. They exercise native browser effects and inspect the resulting page rather than substituting a fake browser transport.
@@ -141,3 +142,10 @@ The benchmark's fake model used to report a prompt size that grew every step wha
 - `runtime.js` contains neither the `browser_evaluate` description nor the `browser_cdp` checks, and the MCP tool list (22 tools) has neither tool. `npm run package:store` refuses to zip a build that still has them.
 - Settings > Connected apps shows `-e ROVE_EXTENSION_ID=<that ID>` in the command, and `rove-mcp.mjs` started with that variable connected within the 30-second check.
 - `tests/extension/settings-extras.spec.ts` checks Save the script: the copy matches the packaged script and its path goes into the command. Playwright and Chrome's own download setting both ignore the `Rove/mcp/` folder Rove asks for, which is why the field also takes the file's own path.
+
+## Page reading (after 2.15.0)
+
+`npx playwright test reading` runs the reader and a copy of 2.15.0's (`tests/extension/reading/snapshot-2.15.0.js`) in two isolated worlds of the same page and prints both tables. `SHOW_PAGES=1` also prints what a model is sent for each sample page.
+
+- **Speed:** milliseconds inside the page for one read, median of 15 in turns with the old reader, each sent as new text as Rove does. `big.ts` builds the pages. Timings of one GitHub runner vary by 10 to 20% between runs; the ratio is what to compare.
+- **Samples:** `pages.ts` holds 21 pages written by hand to be built like common sites (search results, mail, docs, shop, tables, forums, app shells, a long article, web components, pop-ups just opened). They are not downloads of real sites. In each, the controls a person would name are marked with that name and the states that show; a control counts as right when one line of the list that is it, holds it or goes where it goes has the name and every state. The characters are the whole read as a model gets it, each reader with its own version's formatting.
