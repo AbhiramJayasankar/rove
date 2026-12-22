@@ -290,37 +290,45 @@ async function streamedCompletion(
 
 // Each message encoded once. Messages are never changed after they join a conversation (context
 // trimming replaces them; see context.ts), and a request resends all of them, screenshots
-// included: re-encoding and copying the whole conversation took ~35 ms a step at 3 MB. Large
-// messages (pictures) are kept as Blobs, which fetch sends without copying them again; small ones
-// as text, joined into one piece, since a Blob made of hundreds of pieces is slow to build.
+// included: re-encoding the whole conversation took ~35 ms a step at 3 MB. Large messages
+// (pictures) are kept as bytes, outside the JavaScript heap; small ones as text. A request joins
+// them into one buffer, which is a plain memory copy. Not Blobs: a request whose body was a Blob
+// sometimes never left the browser (2.12.2 to 2.14.1), and the task sat on "Working…".
 const LARGE = 32 * 1024;
-const encoded = new WeakMap<object, Blob | string>();
-function messagePart(message: any): Blob | string {
+const encoder = new TextEncoder();
+const encoded = new WeakMap<object, Uint8Array | string>();
+function messagePart(message: any): Uint8Array | string {
   if (!message || typeof message !== "object") return JSON.stringify(message ?? null);
   let part = encoded.get(message);
   if (part === undefined) {
     const json = JSON.stringify(message);
-    encoded.set(message, (part = json.length > LARGE ? new Blob([json]) : json));
+    encoded.set(message, (part = json.length > LARGE ? encoder.encode(json) : json));
   }
   return part;
 }
 /** The request body with `messages` built from the encoded messages: the same JSON as
- *  JSON.stringify({model, messages, ...rest}). */
-export function requestBody(model: string, messages: any[], rest: Record<string, unknown>): Blob {
+ *  JSON.stringify({model, messages, ...rest}), as UTF-8 bytes. */
+export function requestBody(model: string, messages: any[], rest: Record<string, unknown>): Uint8Array<ArrayBuffer> {
   const others = JSON.stringify(rest);
-  const parts: (Blob | string)[] = [];
+  const parts: Uint8Array[] = [];
   let text = `{"model":${JSON.stringify(model)},"messages":[`;
   messages.forEach((message, index) => {
     if (index) text += ",";
     const part = messagePart(message);
     if (typeof part === "string") text += part;
     else {
-      parts.push(text, part);
+      parts.push(encoder.encode(text), part);
       text = "";
     }
   });
-  parts.push(text + (others === "{}" ? "]}" : `],${others.slice(1)}`));
-  return new Blob(parts);
+  parts.push(encoder.encode(text + (others === "{}" ? "]}" : `],${others.slice(1)}`)));
+  const body = new Uint8Array(parts.reduce((size, part) => size + part.length, 0));
+  let offset = 0;
+  for (const part of parts) {
+    body.set(part, offset);
+    offset += part.length;
+  }
+  return body;
 }
 
 export async function complete(

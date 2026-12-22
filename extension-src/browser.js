@@ -1422,7 +1422,7 @@ async function waitForCondition(tabId, args) {
     wanted.textGone && `text "${wanted.textGone}" to disappear`,
     wanted.url && `the URL to contain "${wanted.url}"`,
   ].filter(Boolean);
-  throw new Error(`Timed out after ${timeout} ms waiting for ${parts.join(" and ")}.${last?.url ? ` The tab is at ${last.url}.` : ""} Take a snapshot to see what the page shows before deciding what to do.`);
+  throw new Error(`Timed out after ${timeout} ms waiting for ${parts.join(" and ")}. Take a snapshot to see where the tab is and what the page shows before deciding what to do.`);
 }
 
 // browser_fill_form: several fields in one step. Text goes in through native input (like browser_type);

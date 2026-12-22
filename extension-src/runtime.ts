@@ -1,5 +1,5 @@
 import { Validator } from "@cfworker/json-schema";
-import { AgentEngine, MAX_CONCURRENT_RUNS, contextBaseline } from "../extension-core/agent";
+import { AgentEngine, MAX_CONCURRENT_RUNS, blockedLanding, contextBaseline } from "../extension-core/agent";
 import { conversationHistory, expandedRequests, historyBeforeEdit } from "../extension-core/conversation";
 import { publicEvent } from "../shared/runEvents";
 import { ModelCatalogue, effectiveSettings } from "../extension-core/catalogue";
@@ -599,6 +599,10 @@ async function mcpCall(tool: string, args: Record<string, any>, client: McpClien
     if (result && typeof result === "object" && Number.isInteger(result.tabId)) mcpTabs.set(client.name, result.tabId);
     else if (Number.isInteger(actual.tabId)) mcpTabs.set(client.name, actual.tabId);
     if (tool === "browser_tabs") tabs = result;
+    // A redirect or a click can land on a site other than the one the rule was checked for.
+    const landed = tool === "browser_tabs" ? undefined : blockedLanding(settings, result);
+    if (landed)
+      throw new Error(`This action ended on ${landed}, which the user's site rules in Rove block, so its content was withheld. Do not retry it or look for another way to reach this site.`);
     return result;
   } finally {
     mcpLastAction = Date.now();

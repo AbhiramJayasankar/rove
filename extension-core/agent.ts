@@ -63,8 +63,6 @@ type Active = {
   compactRequest?: { instructions?: string };
   /** The newest picture the model was given in this turn. */
   lastImage?: { data: string; tabId?: number; eventId: number };
-  /** WebMCP tools the page marked consequential (annotations.consequentialHint): always asked first. */
-  consequentialTools?: Set<string>;
   /** The model's checklist from update_plan, shown to it on every step of this turn. */
   plan?: { step: string; status: string }[];
 };
@@ -305,10 +303,14 @@ function withoutImage(result: any): any {
 }
 
 /** The blocked host a browser result reports being on, if any. */
-function blockedLanding(settings: Settings, result: any): string | undefined {
-  if (!result || typeof result !== "object" || typeof result.url !== "string") return undefined;
-  const host = hostOf(result.url);
-  return ruleFor(settings.siteRules ?? [], host)?.action === "block" ? host : undefined;
+export function blockedLanding(settings: Pick<Settings, "siteRules">, result: any): string | undefined {
+  return landings(result).find((host) => ruleFor(settings.siteRules ?? [], host)?.action === "block");
+}
+/** Every site a result carries something from: the page it read, and where the action ended up. */
+function landings(result: any): string[] {
+  if (!result || typeof result !== "object") return [];
+  return [result.pageChange?.navigatedTo, result.pageChange?.url, result.url]
+    .flatMap((url) => (typeof url === "string" ? hostOf(url) ?? [] : []));
 }
 
 /** The system message every request starts with. */
@@ -665,6 +667,19 @@ export class AgentEngine {
     if (this.runs.get(active.run.id) !== active) return;
     this.runs.delete(active.run.id);
     this.setStatus(active, status, message);
+  }
+  /** Why a WebMCP call must be confirmed, or undefined when the page does not mark it consequential. */
+  private async isConsequential(transport: BrowserTransport, args: Record<string, any>, signal: AbortSignal): Promise<string | undefined> {
+    try {
+      const listed = await transport.execute("browser_webmcp_tools", { tabId: args.tabId, ...(args.frameId ? { frameId: args.frameId } : {}) }, signal);
+      if (!Array.isArray(listed?.tools)) return "Rove could not check whether the site marks this action consequential";
+      return listed.tools.some((tool: any) => String(tool?.name) === String(args.name) && tool?.annotations?.consequentialHint)
+        ? "the site marks this action consequential"
+        : undefined;
+    } catch (error) {
+      if (signal.aborted || error instanceof CheckpointError) throw error;
+      return "Rove could not check whether the site marks this action consequential";
+    }
   }
   /** One short request that checks the final answer against the newest evidence. Never fails the run. */
   private async checkAnswer(active: Active, settings: Settings, modelInfo: ModelInfo | null, messages: any[], answer: string) {
@@ -1158,8 +1173,10 @@ export class AgentEngine {
               // The user's site rules override the general approval mode for that site.
               const forced = rule?.action === "ask";
               // A WebMCP tool the site itself marks consequential is always confirmed, whatever the mode.
+              // Read from the page now, not from an earlier listing the model may have skipped or made elsewhere.
               const consequential =
-                name === "browser_webmcp_call" && !!active.consequentialTools?.has(String(args.name));
+                name === "browser_webmcp_call" && !forced && rule?.action !== "block" &&
+                (await this.isConsequential(transport, args, signal));
               if (forced || consequential) needsApproval = true;
               else if (
                 rule?.action === "allow" &&
@@ -1180,9 +1197,9 @@ export class AgentEngine {
                   {
                     tool: name,
                     args: structuredClone(args),
-                    ...(forced ? { site: host, reason: "site rule" } : consequential ? { site: host, reason: "the site marks this action consequential" } : {}),
+                    ...(forced ? { site: host, reason: "site rule" } : consequential ? { site: host, reason: consequential } : {}),
                   },
-                  forced || consequential,
+                  forced || !!consequential,
                 ))
               )
                 result = {
@@ -1217,11 +1234,6 @@ export class AgentEngine {
                 })
               : undefined;
             let textualResult = withoutImage(result);
-            if (name === "browser_webmcp_tools" && Array.isArray(result?.tools)) {
-              active.consequentialTools = new Set(
-                result.tools.filter((tool: any) => tool?.annotations?.consequentialHint).map((tool: any) => String(tool.name)),
-              );
-            }
             // Page text written to steer an AI agent gets a visible warning beside it (never removed).
             if (actionExecuted && textualResult && typeof textualResult === "object" && !Array.isArray(textualResult)) {
               const warning = injectionWarning(textualResult);

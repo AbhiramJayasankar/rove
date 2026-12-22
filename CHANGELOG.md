@@ -2,6 +2,13 @@
 
 Rove follows [semantic versioning](https://semver.org). The version lives in `package.json`; the build copies it into the extension manifest and the app.
 
+## 2.14.2 - 2026-12-22
+
+### Fixed
+- **A click that leads to a blocked site no longer shows that site to the model.** Rove withheld a blocked site when it opened it or was redirected there, but since 2.14.0 the result of a click said what changed on the page, and that could carry the blocked page's title and some of its text. Site rules now apply to wherever an action ends, for Rove's own tasks and for connected apps. A wait that times out no longer names the address it ended on.
+- **Actions a site marks consequential always ask first.** Rove only knew about the mark when the model had listed the page's WebMCP tools, and forgot it when the model listed another tab's. It now checks the page itself right before the call, and asks when it cannot check. Connected apps are not asked by Rove; they follow their own approval rules.
+- **A task no longer gets stuck on "Working…" because its request never left the browser.** Since 2.12.2, requests were handed to Chrome as Blobs, and in tests such a request sometimes was never sent. Rove now sends the bytes themselves: 0 of 17 repeated runs got stuck, against 7 of 13 before. A step takes about 30 to 45 ms longer in the 150-step benchmark (model time not counted), and memory use stays flat over 500 steps.
+
 ## 2.14.1 - 2026-12-22
 
 ### Added
