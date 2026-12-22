@@ -223,7 +223,7 @@ test("a tab Rove was not attached to: Chrome repeats its messages, and the resul
 });
 
 test("site rules: a frame of a blocked or Ask site, and requests to it, stay out", async () => {
-  await call("browser_navigate", { url: `${here()}/frames` });
+  await call("browser_navigate", { url: `${here()}/frames`, newTab: true });
   const open = await logsWith(/^(?=[\s\S]*inner failure)(?=[\s\S]*of=inner fetch \d)(?=[\s\S]*of=outer fetch \d)/);
   // Without a rule all of it is there, so the checks below prove the rule and not an empty list.
   expect(open).toContain('log "inner secret balance 1234"');
