@@ -18,7 +18,7 @@ flowchart LR
 
 ## Boundaries
 
-`extension-src/runtime.ts` owns trusted requests, event subscriptions, run admission, credentials and lifecycle. `store.ts` owns transactional settings/history persistence and interrupted-run recovery. `browser.js` owns Chrome permissions, debugger sessions, frame routing, transient refs and native input.
+`extension-src/runtime.ts` owns trusted requests, event subscriptions, run admission, credentials and lifecycle. `store.ts` owns transactional settings/history persistence and interrupted-run recovery. `pagelogs.ts` collects console messages and requests for `browser_logs`, only while that tool is on. `browser.js` owns Chrome permissions, debugger sessions, frame routing, transient refs and native input.
 
 In `extension-core/`, `agent.ts` owns the conversation, approvals, cancellation and execution order. `conversation.ts` reconstructs a follow-up from the latest recorded request, completed response and tool outcomes. `model.ts` owns Chat Completions requests, streams and provider errors. `context.ts` manages token estimates and complete-group eviction. `tools.ts` defines the built-in browser tool schemas and dispatch through `BrowserTransport`. `catalogue.ts` normalizes endpoint metadata and persists credential-isolated learned limits. `provider-capabilities.ts` holds exact, sourced fallbacks for missing provider fields; endpoint metadata always wins. See [capability discovery](model-capabilities.md).
 

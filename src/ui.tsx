@@ -136,6 +136,7 @@ export function toolTitle(
     browser_save_file: args.filename ? t("Save {name}", { name: String(args.filename).slice(0, 60) }) : "Save file",
     browser_dialog: "Handle dialog",
     browser_upload: "Upload file",
+    browser_logs: "Read console and network",
     browser_evaluate: "Run page script",
     browser_cdp: "Run browser command",
     ask_user: "Ask a question",

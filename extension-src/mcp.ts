@@ -1,3 +1,6 @@
+import { injectionWarning } from "../extension-core/guards";
+import { formatPageLogs, isPageLogs } from "../extension-core/observation";
+
 /** Connects Rove to its MCP server (mcp/rove-mcp.mjs), which MCP clients such as Claude Code start.
  *  The server listens on 127.0.0.1; Rove connects out to it, checks its token, and answers its tool
  *  calls. An open WebSocket with regular messages keeps the service worker running. */
@@ -5,6 +8,13 @@ export const MCP_PORT = 47821;
 const SCAN_MS = 10_000;
 const PING_MS = 20_000;
 export const MCP_ALARM = "rove-mcp-scan";
+
+/** Log lines go to an app as compact text, with the same warning Rove's own agent gets. */
+function readable(result: unknown) {
+  if (!isPageLogs(result)) return result;
+  const warning = injectionWarning(result);
+  return formatPageLogs(warning ? { ...result, securityWarning: warning } : result);
+}
 
 export type McpClient = { name: string; version?: string };
 export type McpActivity = { client: string; tool: string; at: number; ok: boolean; error?: string };
@@ -133,7 +143,7 @@ export class McpBridge {
     const entry: McpActivity = { client: client.name, tool: String(message.tool), at: Date.now(), ok: true };
     let reply: Record<string, unknown>;
     try {
-      const result = await this.deps.call(String(message.tool), message.args && typeof message.args === "object" ? message.args : {}, client);
+      const result = readable(await this.deps.call(String(message.tool), message.args && typeof message.args === "object" ? message.args : {}, client));
       reply = { type: "result", id: message.id, ok: true, result };
     } catch (error) {
       entry.ok = false;

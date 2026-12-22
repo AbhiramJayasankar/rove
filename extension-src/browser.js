@@ -1,4 +1,6 @@
 /* Browser-only privileged controller. No endpoint keys, transport, or UI state. */
+import { createNetworkClaims } from "./network";
+import { createPageLogs } from "./pagelogs";
 const attached = new Map();
 const starterTabs = new Set();
 let notifier = () => {};
@@ -20,6 +22,14 @@ export function configureBrowser(provider) {
   readOptions = typeof provider === 'function' ? provider : () => DEFAULT_OPTIONS;
 }
 const option = name => { try { return readOptions()?.[name] ?? DEFAULT_OPTIONS[name]; } catch { return DEFAULT_OPTIONS[name]; } };
+const softCdp = (tabId, method, params, sessionId) => cdp(tabId, method, params, sessionId, {soft: true});
+/** Chrome's Network events, counted per tab and session. Never send Network.enable or Network.disable directly. */
+const network = createNetworkClaims(softCdp);
+/** browser_logs. It reads the user's live settings and does nothing while the tool is off. */
+const logs = createPageLogs(softCdp, () => readOptions(), network);
+chrome.storage?.onChanged?.addListener((changes, area) => {
+  if (area === 'local' && changes.settings) logs.settingsSaved(changes.settings.newValue);
+});
 const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 /** A tab Rove opens. In background mode it never takes over the user's view. */
 async function createTab(url) {
@@ -140,6 +150,8 @@ function target(tabId, sessionId) {
 function forgetSession(tabId, state, message = 'Browser session ended.') {
   if (!state || attached.get(tabId) !== state) return false;
   attached.delete(tabId);
+  logs.forget(tabId);
+  network.forget(tabId);
   state.controller.abort(new Error(message));
   return true;
 }
@@ -322,6 +334,8 @@ async function cdp(tabId, method, params = {}, sessionId, {timeout: limit = 1500
   }
 }
 async function initializeSession(tabId, sessionId) {
+  // First, because Runtime.enable replays what the page has already logged.
+  await logs.start(tabId, sessionId);
   // Losing this error used to continue initialization after the timeout had
   // already disposed the client, masking the real failure as "session ended".
   await cdp(tabId, "Page.enable", {}, sessionId);
@@ -350,6 +364,7 @@ async function attach(tabId, verify = false, recover = false) {
     // neither block preflight nor hide a disconnected, cached dialog session.
     try {
       if (verify) await cdp(tabId, 'Target.getTargetInfo');
+      await logs.sync(tabId, cached);
       return cached;
     } catch (error) {
       if (!recover || attached.has(tabId)) throw error;
@@ -391,6 +406,7 @@ async function attach(tabId, verify = false, recover = false) {
 chrome.debugger.onEvent.addListener((source, method, params = {}) => {
   const state = attached.get(source.tabId);
   if (!state) return;
+  logs.event(source, method, params);
   if (method === "Page.javascriptDialogOpening") {
     // An answer given ahead of time (see browser_dialog): Chrome cancels dialogs in background tabs
     // almost at once, so Rove answers this one itself, the way the model already decided.
@@ -426,6 +442,7 @@ chrome.debugger.onEvent.addListener((source, method, params = {}) => {
     });
   } else if (method === "Target.detachedFromTarget") {
     forgetChild(state, params.sessionId);
+    network.forget(source.tabId, params.sessionId);
   } else if (method === "Runtime.executionContextCreated") {
     const context = params.context;
     if (context.auxData?.frameId && context.auxData?.isDefault)
@@ -1332,6 +1349,8 @@ export async function perform(action, args = {}, claimTab = (_tabId, _info) => {
       await waitForLoad(tabId);
       return snapshot(tabId);
     }
+    case "browser_logs":
+      return logs.read(tabId, tab.url, args);
     case "browser_evaluate":
     case "browser_cdp": {
       if (!advancedTool) throw new Error(`${action} is not part of this build of Rove.`);

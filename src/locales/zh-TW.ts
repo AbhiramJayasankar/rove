@@ -317,6 +317,7 @@ const zhTW: Record<string, string> = {
   "Preview": "預覽",
   "Prompt": "提示詞",
   "Provider name": "供應商名稱",
+  "Read console and network": "讀取主控台與網路記錄",
   "Read page": "讀取頁面",
   "Read tabs": "讀取分頁",
   "Reasoning": "推理",

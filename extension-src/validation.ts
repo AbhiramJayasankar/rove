@@ -10,11 +10,20 @@ const automaticSettings = {
 } as const;
 const intBetween = (min: number, max: number) => z.int().check(z.gte(min), z.lte(max));
 const REASONING_ID = /^[a-z][a-z0-9_-]{0,39}$/;
+/** Tools that came later and start switched off, by the `toolDefaults` value that says a list knows them. */
+const OFF_WHEN_NEW: [number, string][] = [[1, "browser_logs"]];
+/** `disabledTools` names what is off, so a tool the saved list has never heard of would start switched on. */
+function withNewToolsOff(settings: Record<string, unknown>) {
+  if (!Array.isArray(settings.disabledTools)) return settings;
+  const known = Number(settings.toolDefaults) || 0;
+  const added = OFF_WHEN_NEW.filter(([since, name]) => since > known && !(settings.disabledTools as unknown[]).includes(name)).map(([, name]) => name);
+  return { ...settings, disabledTools: [...settings.disabledTools, ...added], toolDefaults: DEFAULT_SETTINGS.toolDefaults };
+}
 // zod/mini, like the request schemas in schemas.ts: same checks as Zod's chained API, a fraction of its size.
 export const settingsSchema = z.pipe(
   z.transform((value: unknown) =>
     value && typeof value === "object" && !Array.isArray(value)
-      ? { ...value, ...automaticSettings }
+      ? withNewToolsOff({ ...value, ...automaticSettings })
       : value,
   ),
   z.object({
@@ -52,6 +61,7 @@ export const settingsSchema = z.pipe(
     approvalMode: z.enum(["always", "risky", "never"]),
     vision: z._default(z.literal(true), true),
     disabledTools: z.array(z.string()).check(z.maxLength(100)),
+    toolDefaults: z._default(intBetween(0, 1000), DEFAULT_SETTINGS.toolDefaults),
     backgroundTabs: z._default(z.boolean(), DEFAULT_SETTINGS.backgroundTabs),
     groupTabs: z._default(z.boolean(), DEFAULT_SETTINGS.groupTabs),
     keepGoingOnBarClose: z._default(z.boolean(), DEFAULT_SETTINGS.keepGoingOnBarClose),
@@ -73,6 +83,8 @@ export function normalizeSettings(value: unknown): Settings {
     saved.systemPrompt = DEFAULT_PROMPT;
   return settingsSchema.parse({
     ...structuredClone(DEFAULT_SETTINGS),
+    // The defaults know every tool; a saved list knows only what it says it does.
+    ...(saved.disabledTools === undefined ? {} : { toolDefaults: 0 }),
     ...saved,
   }) as Settings;
 }
