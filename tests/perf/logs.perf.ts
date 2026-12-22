@@ -127,10 +127,20 @@ test("what reading logs costs", async () => {
   await act("browser_navigate", { url: last, newTab: true });
   await context.pages().find((item) => item.url() === last)!.waitForFunction(() => document.title.startsWith("done"), undefined, { timeout: 60000 });
   const counts = await worker.evaluate(() => (globalThis as any).counts);
+  // Chrome stops an idle worker and starts it for the next event, so its size is paid again each time.
+  app.kill();
+  const devtools = await context.newCDPSession(ui);
+  await devtools.send("ServiceWorker.enable");
+  const wakes: number[] = [];
+  for (let i = 0; i < 15; i++) {
+    await devtools.send("ServiceWorker.stopAllWorkers");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    wakes.push(await ui.evaluate(async () => { const start = performance.now(); await chrome.runtime.sendMessage({ type: "rove-api", path: "/api/state", method: "GET" }); return performance.now() - start; }));
+  }
+  report.wakeMs = round(median(wakes));
   Object.assign(report, { commands: counts.commands, events: counts.events, eventKB: Math.round(counts.characters / 1000) });
   console.log(`LOGS-PERF ${JSON.stringify(report)}`);
   socket.close();
-  app.kill();
   await context.close();
   server.close();
 });

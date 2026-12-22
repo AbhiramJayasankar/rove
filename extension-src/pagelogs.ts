@@ -233,7 +233,11 @@ export function redactText(text: string, depth = 0): string {
 
 // ---------- Turning Chrome's events into text ----------
 
-const cut = (text: unknown, limit: number) => String(text ?? "").slice(0, limit);
+/** The start of a text. A plain slice() of a long string keeps all of it in memory, so a cut one is copied. */
+const cut = (text: unknown, limit: number): string => {
+  const whole = String(text ?? "");
+  return whole.length > limit ? JSON.parse(JSON.stringify(whole.slice(0, limit))) : whole;
+};
 const SPACE = /[\s\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g;
 /** Page text on one line, in quotes, so it cannot pass for the lines Rove writes. */
 const quoted = (text: string, limit: number) => {
@@ -412,7 +416,7 @@ export function createPageLogs(send: Send, options: () => LogOptions | undefined
     const frame = node?.frame;
     if (!frame?.id) return;
     const parent = frame.parentId || parentId || log.frames.get(frame.id)?.parentId;
-    log.frames.set(frame.id, { url: String(frame.url ?? ""), parentId: parent, sessionId });
+    log.frames.set(frame.id, { url: cut(frame.url, KEPT_URL), parentId: parent, sessionId });
     if (!parent && !sessionId) log.top = frame.id;
     for (const child of node!.childFrames ?? []) seedFrames(log, child, sessionId, frame.id);
   }
@@ -488,11 +492,11 @@ export function createPageLogs(send: Send, options: () => LogOptions | undefined
         log.dropped = 0;
         log.sawLoad = true;
       }
-      log.frames.set(frame.id, { url: String(frame.url ?? ""), parentId: frame.parentId || log.frames.get(frame.id)?.parentId, sessionId });
+      log.frames.set(frame.id, { url: cut(frame.url, KEPT_URL), parentId: frame.parentId || log.frames.get(frame.id)?.parentId, sessionId });
     },
     "Page.navigatedWithinDocument"(log, params) {
       const frame = log.frames.get(params.frameId);
-      if (frame) frame.url = String(params.url ?? "");
+      if (frame) frame.url = cut(params.url, KEPT_URL);
     },
     "Page.frameDetached"(log, params) {
       // "swap": the frame lives on in another process, under another session.
@@ -500,7 +504,7 @@ export function createPageLogs(send: Send, options: () => LogOptions | undefined
     },
     "Target.attachedToTarget"(log, params) {
       const id = params.targetInfo?.targetId;
-      if (id) log.frames.set(id, { url: String(params.targetInfo.url ?? ""), parentId: log.frames.get(id)?.parentId, sessionId: params.sessionId });
+      if (id) log.frames.set(id, { url: cut(params.targetInfo.url, KEPT_URL), parentId: log.frames.get(id)?.parentId, sessionId: params.sessionId });
     },
     "Target.detachedFromTarget"(log, params) {
       log.sessions.delete(params.sessionId);
@@ -519,7 +523,7 @@ export function createPageLogs(send: Send, options: () => LogOptions | undefined
       const host = siteOf(params.documentURL) ?? frameHost(log, params.frameId);
       addRequest(log, {
         requestId: params.requestId, sessionId, loaderId: params.loaderId, url,
-        method: String(params.request?.method ?? "GET"), type: params.type ?? "Other", start: params.timestamp,
+        method: cut(params.request?.method ?? "GET", 30), type: params.type ?? "Other", start: params.timestamp,
         hosts: joinHosts(host, siteOf(url)), frame: frameLabel(log, params.frameId, host),
       });
     },
