@@ -141,3 +141,23 @@ The benchmark's fake model used to report a prompt size that grew every step wha
 - `runtime.js` contains neither the `browser_evaluate` description nor the `browser_cdp` checks, and the MCP tool list (22 tools) has neither tool. `npm run package:store` refuses to zip a build that still has them.
 - Settings > Connected apps shows `-e ROVE_EXTENSION_ID=<that ID>` in the command, and `rove-mcp.mjs` started with that variable connected within the 30-second check.
 - `tests/extension/settings-extras.spec.ts` checks Save the script: the copy matches the packaged script and its path goes into the command. Playwright and Chrome's own download setting both ignore the `Rove/mcp/` folder Rove asks for, which is why the field also takes the file's own path.
+
+## Console and network (browser_logs)
+
+`tests/perf/logs.perf.ts` loads one busy page through a connected app: 2,000 console messages with an object each, 400 requests and 50 uncaught errors within about half a second. Main at 2.15.0 (`EXT=`) and this build with the tool off and on took turns on one GitHub runner, three runs each of 10 loads; the ranges are the medians of the runs.
+
+| Median per load | Main | Tool off | Tool on |
+| --- | --- | --- | --- |
+| Page's own time to finish | 782-787 ms | 771-785 ms | 887-937 ms |
+| `browser_navigate` | 725-750 ms | 741-750 ms | 1,013-1,035 ms |
+| Worker busy | 4.7-6.9 ms | 3.6-5.5 ms | 91-95 ms |
+| Commands sent to Chrome, attaching included | 9 | 9 | 12 |
+| Events from Chrome | 2,063 (1.3 MB) | 2,063 (1.3 MB) | 4,489-4,504 (2.8 MB) |
+| Worker heap after a collection | 1.84 MB | 1.88 MB | 2.27 MB, buffer full |
+| Worker wake-up (median of 15) | 35.1-36.2 ms | 35.4-36.6 ms | 35.9-37.7 ms |
+
+- Off, Chrome gets the same commands and sends the same events as before the tool existed; a unit test compares the command list exactly. An event returns after one lookup in an empty `Map`, about 20 ns (Node 22).
+- Off is not free of size: `runtime.js` grew from 258 KB to 279 KB (85 to 93 KB gzipped) and the worker's heap by 0.04 MB. Waking the worker took no longer.
+- On, the added events are Chrome's own network events. The buffer held its limit of 300 messages and 300 requests, and the 1,852 older ones were dropped. Filled with messages and addresses of 100,000 characters each, it takes about 2 MB (Node 22), because each is cut to 2,000 or 4,000 characters when it is kept.
+- Reading takes 5-8 ms end to end for 50 of the 600 entries (3,900 characters) and for 200 of them (15,000 characters). The worst case, 600 entries at full length, took about 65 ms to redact and print (Node 22).
+- Offering the tool adds 908 characters to a model request, only while it is on.
