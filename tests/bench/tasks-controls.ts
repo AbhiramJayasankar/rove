@@ -349,7 +349,7 @@ export const CONTROL_TASKS: BenchTask[] = [
     tests: "cards that use the browser's own drag and drop (draggable, dragover, drop)",
     prompt: (o) => `On the board at ${o}/t/board-drag/ move the card "Fix the login page" to Done.`,
     pages: () => ({
-      "": html("Board", `<h1>Board</h1><div style="display:flex;gap:16px">${["To do", "Doing", "Done"].map((name) => `<section data-column="${name}" aria-label="${name}" tabindex="0" style="width:220px;min-height:260px;border:1px solid #888;padding:8px"><h2>${name}</h2>${name === "To do" ? ["Fix the login page", "Fix the sign-up page"].map((card) => `<div draggable="true" tabindex="0" role="button" data-card="${card}" style="border:1px solid #aaa;padding:12px;margin:8px 0">${card}</div>`).join("") : ""}</section>`).join("")}</div>${script(() => {
+      "": html("Board", `<h1>Board</h1><div style="display:flex;gap:16px">${["To do", "Doing", "Done"].map((name) => `<section data-column="${name}" style="width:220px;min-height:260px;border:1px solid #888;padding:8px"><h2>${name}</h2>${name === "To do" ? ["Fix the login page", "Fix the sign-up page"].map((card) => `<div draggable="true" tabindex="0" role="button" data-card="${card}" style="border:1px solid #aaa;padding:12px;margin:8px 0">${card}</div>`).join("") : ""}<button>Add a card to ${name}</button></section>`).join("")}</div>${script(() => {
         let card: HTMLElement | null = null;
         document.addEventListener("dragstart", (event) => {
           card = (event.target as HTMLElement).closest("[data-card]");
@@ -368,7 +368,7 @@ export const CONTROL_TASKS: BenchTask[] = [
     }),
     check: (r) => r.posts.length === 1 && r.posts[0].card === "Fix the login page" && r.posts[0].column === "Done",
     wrong: [{ what: "dropped a column early", posts: [{ card: "Fix the login page", column: "Doing" }] }],
-    oracle: [{ tool: "navigate", path: "" }, { tool: "drag", from: { name: "Fix the login page" }, to: { name: "Done" } }, { tool: "answer", text: "Moved it to Done." }],
+    oracle: [{ tool: "navigate", path: "" }, { tool: "drag", from: { name: "Fix the login page" }, to: { name: "Add a card to Done" } }, { tool: "answer", text: "Moved it to Done." }],
   },
   {
     id: "keyboard-widget",
