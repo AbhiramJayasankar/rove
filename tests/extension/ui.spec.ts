@@ -170,7 +170,7 @@ test("connection settings use unsaved credentials for discovery and retain only 
   await ui.getByRole("button", { name: "Settings", exact: true }).click();
   // The overview lists every section and reads back how Rove is set up.
   await expect(ui.getByRole("heading", { name: "Settings", level: 1 })).toBeVisible();
-  for (const name of ["Model", "Instructions", "Browsing", "Tools and sites", "Search and voice", "Connected apps", "Appearance", "Backup"])
+  for (const name of ["Model", "Instructions", "Browsing", "Orchestration", "Tools and sites", "Search and voice", "Connected apps", "Appearance", "Backup"])
     await expect(ui.locator(".settings-groups").getByRole("button", { name, exact: true })).toBeVisible();
   await expect(ui.locator(".settings-readout")).toContainText("tools");
   const version = await ui.evaluate(() => chrome.runtime.getManifest().version);

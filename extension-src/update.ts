@@ -1,7 +1,7 @@
 /** Rove runs from a folder, and Chrome goes on running the version it loaded when newer files are put there. This
  *  notices them. A copy from the Chrome Web Store is updated by Chrome itself and never gets here. */
 export const UPDATE_ALARM = "rove-update";
-const TRIED_KEY = "updateTried";
+const TRIED_KEY = "updateTried", SEEN_KEY = "updateSeen";
 /** Copying a version into the folder takes a moment: it has to look the same twice, this far apart. */
 const SETTLED_MS = 20_000;
 
@@ -30,7 +30,6 @@ export async function versionInFolder(): Promise<{ version: string; mark: string
 }
 
 export class Updates {
-  private seen: { mark: string; at: number } | null = null;
   private checking = false;
   /** idle: nothing runs, no page of Rove is open and no tab is being controlled. */
   constructor(private deps: { idle: () => boolean; restart?: () => void; now?: () => number }) {}
@@ -45,10 +44,12 @@ export class Updates {
     try {
       const found = await versionInFolder();
       const now = (this.deps.now ?? Date.now)();
-      if (!found) return void (this.seen = null);
-      if (this.seen?.mark !== found.mark) return void (this.seen = { mark: found.mark, at: now });
+      // Kept outside the worker: with nothing to do, Chrome ends it before the next look.
+      const { [SEEN_KEY]: seen } = (await chrome.storage.session.get(SEEN_KEY)) as { [SEEN_KEY]?: { mark: string; at: number } };
+      if (!found) return void (seen && (await chrome.storage.session.remove(SEEN_KEY)));
+      if (seen?.mark !== found.mark) return void (await chrome.storage.session.set({ [SEEN_KEY]: { mark: found.mark, at: now } }));
       // One that asks for more permissions is left to the user, who sees a notice in the panel.
-      if (now - this.seen.at < SETTLED_MS || !found.samePermissions) return;
+      if (now - seen.at < SETTLED_MS || !found.samePermissions) return;
       const { [TRIED_KEY]: tried } = await chrome.storage.local.get(TRIED_KEY);
       if (tried === found.version) return; // It did not take. Trying every minute would never end.
       await chrome.storage.local.set({ [TRIED_KEY]: found.version });

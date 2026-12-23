@@ -1,13 +1,16 @@
+import Markdown from "./markdown";
 import type { RunRecord } from "../shared/types";
-import { memo, useState, useEffect, useLayoutEffect, useRef, useMemo, useImperativeHandle, type Ref, type RefObject } from "react";
-import { Pencil, X, Check, FileText } from "lucide-react";
+import { Fragment, memo, useState, useEffect, useLayoutEffect, useRef, useMemo, useImperativeHandle, type Ref, type RefObject } from "react";
+import { Pencil, X, Check, CornerDownRight, FileText } from "lucide-react";
+import type { PeerMessage } from "../shared/peers";
 import ExecutionLog from "./ExecutionLog";
+import { CameFrom, SessionCards, type Family } from "./SessionLinks";
 import { AssistantMessage, CopyButton, MessageTime, tokensPerSecond } from "./ui";
 import { useT } from "./i18n";
 import { RunImage } from "./RunImage";
 import { tokenCount } from "./ModelPicker";
 export type ConversationHandle = { editLatest: () => void };
-type Turn = { id: number; prompt: string; events: RunRecord["events"]; time: string };
+type Turn = { id: number; prompt: string; events: RunRecord["events"]; time: string; /** Another session wrote this one, not the user. */ peer?: PeerMessage };
 /** Turns that fill the tallest window; the rest of a long chat follows a moment later. */
 const FIRST_TURNS = 3;
 export default memo(function Conversation({
@@ -20,6 +23,8 @@ export default memo(function Conversation({
   editorRef,
   scroller,
   follows,
+  family = "",
+  onOpen,
 }: {
   run: RunRecord;
   /** Only the newest events are here; the earlier ones follow. */
@@ -33,7 +38,11 @@ export default memo(function Conversation({
   /** The box this chat scrolls in, and whether that is held at its end. */
   scroller: RefObject<HTMLElement | null>;
   follows: RefObject<boolean>;
+  /** The sessions around this one, from useFamily. */
+  family?: string;
+  onOpen?: (id: string) => void;
 }) {
+  const kin = useMemo<Family>(() => (family ? JSON.parse(family) : { started: [] }), [family]);
   const [editing, setEditing] = useState<number | null>(null);
   // Split into turns once per change. A turn whose events did not change keeps the same array, so
   // it does not render again for every new event of the turn that is being written.
@@ -42,7 +51,7 @@ export default memo(function Conversation({
     const next: Turn[] = [{ id: 0, prompt: run.prompt, events: [], time: run.createdAt }];
     for (const event of run.events) {
       if (event.type === "user_message")
-        next.push({ id: event.id, prompt: event.data.message, events: [], time: event.time });
+        next.push({ id: event.id, prompt: event.data.message, events: [], time: event.time, ...(event.data.from ? { peer: event.data as PeerMessage } : {}) });
       else next.at(-1)!.events.push(event);
     }
     // The first of the newest events are the end of a turn whose start is not here yet.
@@ -67,7 +76,7 @@ export default memo(function Conversation({
   );
   useImperativeHandle(editorRef, () => ({
     editLatest() {
-      setEditing(turns.at(-1)!.id);
+      setEditing((turns.findLast((turn) => !turn.peer) ?? turns.at(-1)!).id);
     },
   }));
   // A chat opens at its end, so its newest turns are what is on screen. Earlier ones are added above
@@ -111,11 +120,14 @@ export default memo(function Conversation({
   }, [missing, turns]);
   return (
     <>
+      {kin.from && onOpen && !missing && !partial && <CameFrom from={kin.from} kind={run.kind} onOpen={onOpen} />}
       {turns.slice(missing).map((turn, index, shown) => {
         const last = index === shown.length - 1;
+        const until = shown[index + 1]?.time;
+        const here = kin.started.filter((one) => one.createdAt >= turn.time && (!until || one.createdAt < until));
         return (
+          <Fragment key={`${run.id}:${turn.id}`}>
           <TurnView
-            key={`${run.id}:${turn.id}`}
             runId={run.id}
             turn={turn}
             runStatus={last ? run.status : undefined}
@@ -127,6 +139,8 @@ export default memo(function Conversation({
             onReply={onReply}
             replyPending={last && replyPending}
           />
+          {here.length > 0 && onOpen && <SessionCards started={here} all={kin.started} onOpen={onOpen} />}
+          </Fragment>
         );
       })}
     </>
@@ -178,7 +192,9 @@ const TurnView = memo(function TurnView({
   }, [events]);
   return (
     <section className="conversation-turn">
-      {editing ? (
+      {turn.peer ? (
+        <PeerNote peer={turn.peer} time={turn.time} />
+      ) : editing ? (
         <MessageEditor turn={turn} disabled={disabled} onEdit={onEdit} close={() => setEditing(null)} />
       ) : (
         <div className="message-row user">
@@ -260,6 +276,28 @@ const TurnView = memo(function TurnView({
   );
 });
 
+/** What another session wrote: on Rove's side of the chat, as it is not the user's, and folded when it is long. */
+function PeerNote({ peer, time }: { peer: PeerMessage; time: string }) {
+  const t = useT();
+  const long = peer.message.length > 360;
+  const title = peer.from.role === "main" ? t("From the main session") : peer.kind === "result" ? t("Result of {name}", { name: peer.from.handle ?? "" }) : t("From {name}", { name: peer.from.handle ?? "" });
+  return (
+    <div className="peer-note">
+      <div className="peer-from">
+        <CornerDownRight size={13} aria-hidden="true" className={peer.from.role === "main" ? "" : "up"} />
+        <strong>{title}</strong>
+        <span title={peer.from.name}>{peer.from.name}</span>
+        <MessageTime time={time} />
+      </div>
+      {long ? (
+        <details>
+          <summary>{`${peer.message.slice(0, 200).trimEnd()}…`}</summary>
+          <Markdown content={peer.message} />
+        </details>
+      ) : <Markdown content={peer.message} />}
+    </div>
+  );
+}
 /** The user's message, being changed. */
 function MessageEditor({ turn, disabled, onEdit, close }: {
   turn: Turn;

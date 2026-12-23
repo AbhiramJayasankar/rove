@@ -30,6 +30,7 @@ vi.mock("../../extension-src/store", () => ({
   ExtensionStore: class {
     settings: Settings = { ...structuredClone(DEFAULT_SETTINGS), model: "fixture", approvalMode: "never" };
     runs = new Map<string, RunRecord>();
+    interruptedIds: string[] = [];
     init = async () => {};
     flush = fixture.flush;
     hasRun(id: string) { return this.runs.has(id); }
@@ -41,6 +42,15 @@ vi.mock("../../extension-src/store", () => ({
     image = async () => undefined;
     withImages = async (run: RunRecord) => run;
     migrateImages = async () => {};
+    migrateTalk = async () => {};
+    patch = async (id: string, change: Partial<RunRecord>) => {
+      const run = this.runs.get(id);
+      if (run) Object.assign(run, change);
+    };
+    createQueued = async (record: RunRecord) => { this.runs.set(record.id, structuredClone(record)); };
+    findSessions = async () => ({ results: [] });
+    readSession = async () => ({ text: "" });
+    briefFor = async () => "";
     saveRun(run: RunRecord) {
       this.runs.set(run.id, structuredClone({ ...run, events: [...(this.runs.get(run.id)?.events ?? []), ...run.events] }));
     }

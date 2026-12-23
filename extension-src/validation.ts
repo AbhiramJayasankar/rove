@@ -1,5 +1,5 @@
 import * as z from "zod/mini";
-import { DEFAULT_PROMPT, DEFAULT_SETTINGS, MAX_STEP_LIMIT, PREVIOUS_PROMPTS } from "../shared/defaults";
+import { DEFAULT_PROMPT, DEFAULT_SETTINGS, MAX_AT_ONCE_LIMIT, MAX_SESSION_LIMIT, MAX_SESSION_RESTART_LIMIT, MAX_STEP_LIMIT, PREVIOUS_PROMPTS } from "../shared/defaults";
 import type { Settings } from "../shared/types";
 const automaticSettings = {
   contextMode: "auto",
@@ -15,9 +15,12 @@ const OFF_WHEN_NEW: [number, string][] = [[1, "browser_logs"]];
 /** `disabledTools` names what is off, so a tool the saved list has never heard of would start switched on. */
 function withNewToolsOff(settings: Record<string, unknown>) {
   if (!Array.isArray(settings.disabledTools)) return settings;
+  // Saved lists from the first orchestration version used start_task.
+  const mapped = (settings.disabledTools as unknown[]).map((name) => (name === "start_task" ? "start_session" : name));
+  const deduped = [...new Set(mapped)];
   const known = Number(settings.toolDefaults) || 0;
-  const added = OFF_WHEN_NEW.filter(([since, name]) => since > known && !(settings.disabledTools as unknown[]).includes(name)).map(([, name]) => name);
-  return { ...settings, disabledTools: [...settings.disabledTools, ...added], toolDefaults: DEFAULT_SETTINGS.toolDefaults };
+  const added = OFF_WHEN_NEW.filter(([since, name]) => since > known && !deduped.includes(name)).map(([, name]) => name);
+  return { ...settings, disabledTools: [...deduped, ...added], toolDefaults: DEFAULT_SETTINGS.toolDefaults };
 }
 // zod/mini, like the request schemas in schemas.ts: same checks as Zod's chained API, a fraction of its size.
 export const settingsSchema = z.pipe(
@@ -50,6 +53,10 @@ export const settingsSchema = z.pipe(
     ),
     // 0 means no step limit.
     maxSteps: intBetween(0, MAX_STEP_LIMIT),
+    orchestration: z._default(z.boolean(), DEFAULT_SETTINGS.orchestration),
+    maxAtOnce: z._default(intBetween(1, MAX_AT_ONCE_LIMIT), DEFAULT_SETTINGS.maxAtOnce),
+    maxSessions: z._default(intBetween(0, MAX_SESSION_LIMIT), DEFAULT_SETTINGS.maxSessions),
+    maxSessionRestarts: z._default(intBetween(0, MAX_SESSION_RESTART_LIMIT), DEFAULT_SETTINGS.maxSessionRestarts),
     contextMode: z._default(z.literal("auto"), "auto"),
     contextWindow: z._default(intBetween(4096, 4000000), DEFAULT_SETTINGS.contextWindow),
     maxOutputTokens: z._default(intBetween(256, 256000), DEFAULT_SETTINGS.maxOutputTokens),

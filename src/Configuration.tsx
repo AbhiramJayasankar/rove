@@ -12,6 +12,7 @@ import {
   LayoutGrid,
   LoaderCircle,
   Minus,
+  Network,
   Palette,
   Plug,
   Plus,
@@ -23,7 +24,7 @@ import {
   X,
 } from "lucide-react";
 import type { AppState, ModelInfo, Settings } from "../shared/types";
-import { DEFAULT_PROMPT, MAX_STEP_LIMIT } from "../shared/defaults";
+import { DEFAULT_PROMPT, MAX_AT_ONCE_LIMIT, MAX_SESSION_LIMIT, MAX_STEP_LIMIT } from "../shared/defaults";
 import WebSearchSettings, { useSearchKey } from "./WebSearchSettings";
 import BackupSettings from "./BackupSettings";
 import ModelChecklist from "./ModelChecklist";
@@ -85,6 +86,7 @@ const SECTIONS: Section[][] = [
   ],
   [
     { id: "browsing", title: "Browsing", about: "How Rove works in your tabs, and how long a task may run.", Icon: Compass },
+    { id: "orchestration", title: "Orchestration", about: "Sessions that start others, write to each other and look up earlier ones.", Icon: Network },
     { id: "tools", title: "Tools and sites", about: "Which browser tools Rove may use, and rules for particular sites.", Icon: ShieldCheck },
   ],
   [
@@ -102,6 +104,7 @@ const SECTION_KEYS: Partial<Record<SettingsSection, (keyof Settings)[]>> = {
   model: ["baseUrl", "model", "reasoningEffort", "contextWindow", "maxOutputTokens", "maxImages", "vision", "stream", "modelTimeoutSeconds"],
   instructions: ["systemPrompt", "memory"],
   browsing: ["maxSteps", "autoCompact", "checkAnswers", "backgroundTabs", "groupTabs", "keepGoingOnBarClose"],
+  orchestration: ["orchestration", "maxAtOnce", "maxSessions", "maxSessionRestarts"],
   tools: ["disabledTools", "siteRules"],
   search: ["webSearch"],
   apps: ["mcpEnabled", "mcpBrowserTools", "mcpRunTasks"],
@@ -117,6 +120,39 @@ function fill(template: string, parts: Record<string, ReactNode>) {
 }
 /** "anthropic/claude-sonnet-4" reads as "claude-sonnet-4". */
 const shortModel = (id: string) => id.split("/").pop() || id;
+
+/** A number with a button on either side. Past the highest number the limit is off, stored as 0 and shown as ∞. */
+function LimitStepper({ id, note, value, max, disabled, canLift = true, names: [fewer, more, none], onChange }: {
+  id: string;
+  note: string;
+  value: number;
+  max: number;
+  disabled: boolean;
+  /** Whether going past the highest number lifts the limit. */
+  canLift?: boolean;
+  names: [string, string, string];
+  onChange: (value: number) => void;
+}) {
+  return (
+    <div className="stepper">
+      <button type="button" className="icon-button" aria-label={fewer} disabled={disabled || value === 1} onClick={() => onChange(value === 0 ? max : Math.max(1, value - 1))}><Minus size={14} /></button>
+      <input
+        id={id}
+        type="text"
+        inputMode="numeric"
+        aria-describedby={note}
+        value={value === 0 ? "∞" : String(value)}
+        disabled={disabled}
+        onChange={(event) => {
+          const digits = event.target.value.replace(/\D/g, "");
+          if (!digits) return;
+          onChange(Number(digits) > max ? (canLift ? 0 : max) : Math.max(1, Number(digits)));
+        }}
+      />
+      <button type="button" className="icon-button" aria-label={value === max && canLift ? none : more} disabled={disabled || value === 0 || (value === max && !canLift)} onClick={() => onChange(value >= max ? 0 : value + 1)}><Plus size={14} /></button>
+    </div>
+  );
+}
 
 export default function Configuration({
   appearance,
@@ -212,6 +248,7 @@ export default function Configuration({
       steps: draft.maxSteps === 0 ? t("No step limit") : t("Up to {n} steps", { n: draft.maxSteps }),
       tabs: draft.backgroundTabs ? t("in background tabs") : t("in the tab in front"),
     }),
+    orchestration: draft.orchestration ? t("Up to {n} at once", { n: draft.maxAtOnce }) : t("Off, sessions work alone"),
     tools: t("{tools}, {rules}", { tools: toolsText, rules: rulesText }),
     search: t("{search}, {voice}", {
       search: draft.webSearch === "off" ? t("Web search off") : t("Search with {name}", { name: SEARCH_NAMES[draft.webSearch] }),
@@ -435,25 +472,7 @@ export default function Configuration({
             <div className="panel steps-panel">
               <div className="tool-round-limit">
                 <label htmlFor="step-limit">{t("Step limit")}</label>
-                <div className="stepper">
-                  <button type="button" className="icon-button" aria-label={t("Fewer steps")} disabled={!!state.activeRunId || draft.maxSteps === 1} onClick={() => update("maxSteps", draft.maxSteps === 0 ? MAX_STEP_LIMIT : Math.max(1, draft.maxSteps - 1))}><Minus size={14} /></button>
-                  <input
-                    id="step-limit"
-                    type="text"
-                    inputMode="numeric"
-                    aria-describedby="step-limit-note"
-                    value={draft.maxSteps === 0 ? "∞" : String(draft.maxSteps)}
-                    disabled={!!state.activeRunId}
-                    onChange={(event) => {
-                      const digits = event.target.value.replace(/\D/g, "");
-                      if (!digits) return;
-                      const steps = Number(digits);
-                      // Past the highest number the limit turns off.
-                      update("maxSteps", steps > MAX_STEP_LIMIT ? 0 : Math.max(1, steps));
-                    }}
-                  />
-                  <button type="button" className="icon-button" aria-label={draft.maxSteps === MAX_STEP_LIMIT ? t("No step limit") : t("More steps")} disabled={!!state.activeRunId || draft.maxSteps === 0} onClick={() => update("maxSteps", draft.maxSteps >= MAX_STEP_LIMIT ? 0 : draft.maxSteps + 1)}><Plus size={14} /></button>
-                </div>
+                <LimitStepper id="step-limit" note="step-limit-note" value={draft.maxSteps} max={MAX_STEP_LIMIT} disabled={!!state.activeRunId} names={[t("Fewer steps"), t("More steps"), t("No step limit")]} onChange={(steps) => update("maxSteps", steps)} />
               </div>
               <p className="step-limit-note" id="step-limit-note">
                 {draft.maxSteps === 0
@@ -475,6 +494,32 @@ export default function Configuration({
                 ["groupTabs", t("Group Rove's tabs"), t("Tabs Rove opens go into one Chrome tab group per task, so you can see them and close them together.")],
                 ["keepGoingOnBarClose", t("Keep going if I close Chrome's debugging bar"), t("An extension cannot hide that bar. If you close it, Rove reconnects at its next action and the bar returns. Turn this off to stop the task instead.")],
               ] as const)}
+            </div>
+          </>
+        );
+      case "orchestration":
+        return (
+          <>
+            <div className="panel behavior-panel">
+              {toggleRows([
+                ["orchestration", t("Sessions can work together"), t("A session can start others when you ask, write to them, and find and read your earlier sessions. Off, it works alone and its model is not sent any of these tools, which keeps a small model quick.")],
+              ] as const)}
+            </div>
+            <h2 className="settings-title">{t("Limits")}</h2>
+            <div className="panel steps-panel">
+              {([
+                ["maxAtOnce", t("Working at the same time"), t("More wait in line and start by themselves. Each one has its own tabs, and all share your model's request limit."), MAX_AT_ONCE_LIMIT, false],
+                ["maxSessions", t("Started for one message of yours"), t("Subs of subs count too. ∞ means no limit."), MAX_SESSION_LIMIT, true],
+                ["maxSessionRestarts", t("Restarts by messages"), t("How often messages from other sessions may set a finished one going again, until you write in it. This ends loops in which two sessions keep answering each other."), MAX_SESSION_LIMIT, true],
+              ] as const).map(([key, title, note, max, canLift]) => (
+                <div className="tool-round-limit orchestration-limit" key={key}>
+                  <div className="behavior-text">
+                    <label htmlFor={`limit-${key}`}><strong>{title}</strong></label>
+                    <small id={`limit-${key}-note`}>{note}</small>
+                  </div>
+                  <LimitStepper id={`limit-${key}`} note={`limit-${key}-note`} value={draft[key]} max={max} canLift={canLift} disabled={!!state.activeRunId || (!draft.orchestration && key !== "maxAtOnce")} names={[t("Fewer"), t("More"), t("No limit")]} onChange={(limit) => update(key, limit)} />
+                </div>
+              ))}
             </div>
           </>
         );

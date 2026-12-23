@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { Check, ChevronDown, CornerDownRight, Square, TriangleAlert, X } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Check, ChevronDown, Square, TriangleAlert, X } from "lucide-react";
 import type { RunRecord, RunTab, TabInfo } from "../shared/types";
 import { api } from "./transport";
 import { useLanguage, useT } from "./i18n";
@@ -44,11 +44,17 @@ function Ago({ time, language }: { time: string; language: string }) {
 /** The tabs a session works in. The one in use is marked; a press brings a tab to the front. */
 function SessionTabs({ run, open, inPanel, onError }: { run: RunRecord; open: TabInfo[]; inPanel: boolean; onError: (message: string) => void }) {
   const t = useT();
-  if (!run.tabs?.length) return null;
   const running = isRunning(run);
+  const inUseChip = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    void inUseChip.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [running, run.currentTab]);
+  if (!run.tabs?.length) return null;
+  // Chrome gives the numbers of closed tabs out again, so an ended session's tab has to show the same site still.
+  const isOpen = (tab: RunTab) => open.some((item) => item.id === tab.tabId && (running || (siteOf(tab.url) ? siteOf(item.url) === siteOf(tab.url) : item.url === tab.url)));
   const show = (tab: RunTab) => {
     // The panel belongs to single tabs: it goes along, which Chrome allows only within the click itself.
-    if (inPanel && open.some((item) => item.id === tab.tabId)) {
+    if (inPanel && isOpen(tab)) {
       void chrome.sidePanel.setOptions({ tabId: tab.tabId, path: "index.html", enabled: true });
       void chrome.sidePanel.open({ tabId: tab.tabId }).catch(() => {});
     }
@@ -59,7 +65,7 @@ function SessionTabs({ run, open, inPanel, onError }: { run: RunRecord; open: Ta
       {run.tabs.map((tab) => {
         const site = siteOf(tab.url);
         const inUse = running && tab.tabId === run.currentTab;
-        const gone = !open.some((item) => item.id === tab.tabId && (running || siteOf(item.url) === site));
+        const gone = !isOpen(tab);
         const name = tab.title || site || tab.url;
         return (
           <li key={tab.tabId}>
@@ -68,7 +74,7 @@ function SessionTabs({ run, open, inPanel, onError }: { run: RunRecord; open: Ta
               className={`session-tab ${inUse ? "in-use" : ""} ${gone ? "gone" : ""}`}
               title={`${name}\n${tab.url}${gone ? `\n${t("Closed. Press to open it again.")}` : ""}`}
               aria-current={inUse ? "true" : undefined}
-              ref={inUse ? (chip) => chip?.scrollIntoView?.({ block: "nearest", inline: "nearest" }) : undefined}
+              ref={inUse ? inUseChip : undefined}
               onClick={() => show(tab)}
             >
               <span className="site-letter" aria-hidden="true">{(site || name).charAt(0)}</span>
@@ -79,6 +85,15 @@ function SessionTabs({ run, open, inPanel, onError }: { run: RunRecord; open: Ta
       })}
     </ul>
   );
+}
+
+/** What a queued session waits for. */
+export function useWaitsFor() {
+  const t = useT();
+  return (run: Pick<RunRecord, "after">, runs: readonly Pick<RunRecord, "id" | "handle" | "status">[]) => {
+    const names = (run.after ?? []).map((id) => runs.find((other) => other.id === id)).filter((other) => other && other.status !== "completed").map((other) => other!.handle).filter(Boolean);
+    return names.length ? t("Waits for {names}", { names: names.join(", ") }) : t("Waits for a free place");
+  };
 }
 
 /** Everything Rove works on, and what it has finished, at the top of every chat: what each session is, where it
@@ -108,28 +123,77 @@ export default function Sessions({
   const [closed, setClosed] = useState(() => {
     try { return localStorage.getItem(CLOSED_KEY) === "1"; } catch { return false; }
   });
+  // Subs fold away by themselves once all of them have ended, unless the user opened or folded them.
+  const [folds, setFolds] = useState<Record<string, boolean>>({});
+  const waitsFor = useWaitsFor();
   const active = activeIds.map((id) => runs.find((run) => run.id === id)).filter((run): run is RunRecord => !!run);
-  const ended = runs.filter((run) => run.listed && !activeIds.includes(run.id)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const queued = runs.filter((run) => run.status === "queued");
+  const ended = runs.filter((run) => run.listed && !activeIds.includes(run.id) && run.status !== "queued").sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const fresh = ended.filter((run) => run.unseen);
   const finished = ended.filter((run) => run.unseen || ended.filter((other) => !other.unseen).indexOf(run) < RECENT);
-  const all = [...active, ...finished];
+  const all = [...active, ...queued, ...finished];
   if (!all.some((run) => run.id !== selectedId)) {
     // Only the session on screen, which the chat below already shows: just its tabs, while it works.
     const only = active[0];
     return only?.tabs?.length ? <div className="sessions only-tabs"><SessionTabs run={only} open={tabs} inPanel={inPanel} onError={onError} /></div> : null;
   }
-  // A session that another one started stands under it.
-  const childOf = (run: RunRecord) => (run.startedBy && all.some((other) => other.id === run.startedBy) ? run.startedBy : undefined);
-  const ordered = all.filter((run) => !childOf(run)).flatMap((run) => [run, ...all.filter((other) => childOf(other) === run.id)]);
+  // A sub-session stands under the one it works for. A separate one stands alone, whoever started it.
+  const childOf = (run: RunRecord) => (run.startedBy && run.kind !== "separate" && all.some((other) => other.id === run.startedBy) ? run.startedBy : undefined);
+  const subsOf = (run: RunRecord) => all.filter((one) => childOf(one) === run.id).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const under = (run: RunRecord): RunRecord[] => subsOf(run).flatMap((sub) => [sub, ...under(sub)]);
+  const isEnded = (run: RunRecord) => !isRunning(run) && run.status !== "queued";
   const asking = active.filter((run) => run.status === "awaiting_approval").length;
   const summary = [
     active.length - asking > 0 && t("{n} working", { n: active.length - asking }),
     asking > 0 && t("{n} waiting for you", { n: asking }),
+    queued.length > 0 && t("{n} queued", { n: queued.length }),
     finished.length > 0 && t("{n} finished", { n: finished.length }),
   ].filter(Boolean).join(", ");
   const toggle = () => {
     setClosed(!closed);
     try { localStorage.setItem(CLOSED_KEY, closed ? "0" : "1"); } catch {}
+  };
+  const row = (run: RunRecord, depth: number): ReactNode => {
+    const running = isRunning(run), waiting = run.status === "awaiting_approval", done = run.status === "completed", held = run.status === "queued";
+    const state = waiting ? "waiting" : running ? "running" : held ? "queued" : done ? "finished" : "failed";
+    const short = run.prompt.slice(0, 60);
+    const subs = subsOf(run), busy = subs.filter((sub) => !isEnded(sub)).length;
+    const folded = folds[run.id] ?? (subs.length > 0 && !busy && !under(run).some((sub) => sub.id === selectedId));
+    return (
+      <li key={run.id} className="session-group">
+        <div className={`session ${state} ${run.unseen ? "fresh" : ""} ${run.id === selectedId ? "selected" : ""}`}>
+          <div className="session-line">
+            <button type="button" className="session-open" title={run.prompt} aria-current={run.id === selectedId ? "true" : undefined} onClick={() => onOpen(run.id)}>
+              <span className="session-state" aria-hidden="true">{running || held ? null : done ? <Check size={13} /> : <TriangleAlert size={13} />}</span>
+              {depth > 0 && run.handle && <span className="session-handle" aria-hidden="true">{run.handle}</span>}
+              <span className="session-name">{run.prompt}</span>
+              <span className="visually-hidden">{waiting || held ? "" : running ? t("Working") : done ? t("Finished") : t("Did not finish")}</span>
+              {waiting ? <em>{t("Needs you")}</em> : held ? <span className="session-waits">{waitsFor(run, runs)}</span> : running ? <Elapsed since={run.turnAt ?? run.createdAt} /> : <Ago time={run.updatedAt} language={language} />}
+            </button>
+            {running || held ? (
+              <button type="button" className="session-act" aria-label={t("Stop {name}", { name: short })} title={t("Stop")} onClick={() => onStop(run.id)}>
+                <Square size={10} fill="currentColor" />
+              </button>
+            ) : (
+              <button type="button" className="session-act" aria-label={t("Dismiss {name}", { name: short })} title={t("Dismiss")} onClick={() => onDismiss([run, ...under(run).filter(isEnded)].map((one) => one.id))}>
+                <X size={13} />
+              </button>
+            )}
+          </div>
+          <SessionTabs run={run} open={tabs} inPanel={inPanel} onError={onError} />
+        </div>
+        {subs.length > 0 && (
+          <>
+            <button type="button" className="session-fold" aria-expanded={!folded} onClick={() => setFolds({ ...folds, [run.id]: !folded })}>
+              <ChevronDown size={12} aria-hidden="true" />
+              {subs.length === 1 ? t("1 sub-session") : t("{n} sub-sessions", { n: subs.length })}
+              {folded && busy > 0 && `, ${t("{n} working", { n: busy })}`}
+            </button>
+            {!folded && <ul className="session-subs">{subs.map((sub) => row(sub, depth + 1))}</ul>}
+          </>
+        )}
+      </li>
+    );
   };
   return (
     <nav className="sessions" aria-label={t("Sessions")}>
@@ -147,34 +211,7 @@ export default function Sessions({
       </div>
       {!closed && (
         <ul className="session-list">
-          {ordered.map((run) => {
-            const running = isRunning(run), waiting = run.status === "awaiting_approval", done = run.status === "completed";
-            const state = waiting ? "waiting" : running ? "running" : done ? "finished" : "failed";
-            const short = run.prompt.slice(0, 60);
-            return (
-              <li key={run.id} className={`session ${state} ${run.unseen ? "fresh" : ""} ${childOf(run) ? "child" : ""} ${run.id === selectedId ? "selected" : ""}`}>
-                <div className="session-line">
-                  <button type="button" className="session-open" title={run.prompt} aria-current={run.id === selectedId ? "true" : undefined} onClick={() => onOpen(run.id)}>
-                    {childOf(run) && <CornerDownRight className="child-mark" size={13} aria-hidden="true" />}
-                    <span className="session-state" aria-hidden="true">{running ? null : done ? <Check size={13} /> : <TriangleAlert size={13} />}</span>
-                    <span className="session-name">{run.prompt}</span>
-                    <span className="visually-hidden">{waiting ? "" : running ? t("Working") : done ? t("Finished") : t("Did not finish")}</span>
-                    {waiting ? <em>{t("Needs you")}</em> : running ? <Elapsed since={run.turnAt ?? run.createdAt} /> : <Ago time={run.updatedAt} language={language} />}
-                  </button>
-                  {running ? (
-                    <button type="button" className="session-act" aria-label={t("Stop {name}", { name: short })} title={t("Stop")} onClick={() => onStop(run.id)}>
-                      <Square size={10} fill="currentColor" />
-                    </button>
-                  ) : (
-                    <button type="button" className="session-act" aria-label={t("Dismiss {name}", { name: short })} title={t("Dismiss")} onClick={() => onDismiss([run.id])}>
-                      <X size={13} />
-                    </button>
-                  )}
-                </div>
-                <SessionTabs run={run} open={tabs} inPanel={inPanel} onError={onError} />
-              </li>
-            );
-          })}
+          {all.filter((run) => !childOf(run)).map((run) => row(run, 0))}
         </ul>
       )}
     </nav>

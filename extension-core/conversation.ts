@@ -1,3 +1,4 @@
+import { peerText, type PeerMessage } from "../shared/peers";
 import { formatResult } from "./observation";
 import type { RunEvent, RunRecord } from "../shared/types";
 
@@ -227,7 +228,7 @@ export function conversationHistory(run: RunRecord, used?: Set<number>): any[] {
   }
   // A stopped turn may have attachments but no model request yet.
   for (const event of tail) {
-    if (event.type === "user_message") messages.push({ role: "user", content: event.data.message });
+    if (event.type === "user_message") messages.push({ role: "user", content: event.data.from ? peerText(event.data as PeerMessage) : event.data.message });
     if (event.type === "attachment") {
       const user = messages.at(-1);
       if (user?.role !== "user") continue;

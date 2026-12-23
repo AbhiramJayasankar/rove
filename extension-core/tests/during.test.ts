@@ -114,18 +114,19 @@ describe("a message sent while a task runs", () => {
   });
 });
 describe("tasks that start others, and finished ones", () => {
-  it("a task can start one; a started task cannot start more", async () => {
-    const ctx = setup([response(null, [call("a", "start_task", { prompt: "Compare the desks." })]), response("Started it."), response("Hi.")], (action) => (action === "start_task" ? { started: true, runId: "r2" } : {}));
+  it("a root task offers start_session and find_sessions; a level-3 sub does not offer start_session", async () => {
+    const ctx = setup([response(null, [call("a", "start_session", { prompt: "Compare the desks.", kind: "sub" })]), response("Started it."), response("Hi.")], (action) => (action === "start_session" ? { session: "s1", id: "r2", status: "working" } : {}));
     ctx.engine.start("Go on, and start a separate task that compares desks.", 7);
     await until(() => !ctx.engine.activeRunId);
-    expect(ctx.execute).toHaveBeenCalledWith("start_task", { prompt: "Compare the desks." }, expect.anything());
+    expect(ctx.execute).toHaveBeenCalledWith("start_session", { prompt: "Compare the desks.", kind: "sub" }, expect.anything());
     expect(ctx.fetchMock).toHaveBeenCalledTimes(2);
-    ctx.engine.start("Compare the desks.", undefined, "child", [], { startedBy: "parent" });
+    ctx.engine.start("Compare the desks.", undefined, "child", [], { startedBy: "parent", kind: "sub", level: 3 });
     await until(() => !ctx.engine.activeRunId);
     const body = await bodyJson(ctx.fetchMock.mock.calls[2][1].body);
-    expect(body.tools.map((tool: any) => tool.function.name)).not.toContain("start_task");
+    expect(body.tools.map((tool: any) => tool.function.name)).not.toContain("start_session");
     expect(body.messages.at(-1).content).toContain("ask the user");
-    expect(getModelTools(DEFAULT_SETTINGS).map((tool) => tool.name)).toContain("start_task");
+    expect(getModelTools(DEFAULT_SETTINGS).map((tool) => tool.name)).toContain("start_session");
+    expect(getModelTools(DEFAULT_SETTINGS).map((tool) => tool.name)).toContain("find_sessions");
   });
   it.each([
     ["completed", {}, true], ["for a connected app", { quiet: true }, false],

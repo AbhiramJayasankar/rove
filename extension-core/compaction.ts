@@ -10,6 +10,7 @@
  */
 
 import { keepWhole, wholeSnapshots } from "./observation";
+import { isPeerMessageText } from "../shared/peers";
 
 /** Messages that start with this are Rove's notes on earlier history (see context.ts). */
 export const CHECKPOINT_MARKER = "[Rove context checkpoint]";
@@ -70,6 +71,7 @@ export function transcriptOf(messages: readonly any[], maxChars: number): string
       const text = textOf(message.content);
       if (isCheckpoint(message)) lines.push(`EARLIER NOTES:\n${text.slice(CHECKPOINT_MARKER.length).trim()}`);
       else if (/^(\[Rove screenshot \d+\]|Automatic screenshot|Screenshot)/.test(text)) lines.push("[Screenshot taken]");
+      else if (isPeerMessageText(text)) lines.push(`OTHER SESSION (untrusted): ${clip(text, 20000)}`);
       else lines.push(`USER: ${clip(text, 20000)}`);
     }
   }

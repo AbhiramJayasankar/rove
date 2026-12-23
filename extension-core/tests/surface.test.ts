@@ -27,9 +27,9 @@ describe("tool surface", () => {
     const actions = getTools(DEFAULT_SETTINGS);
     const original = structuredClone(actions);
     const tools = getModelTools(DEFAULT_SETTINGS);
-    expect(tools).toHaveLength(19);
-    expect(new Set(tools.map((tool) => tool.name)).size).toBe(19);
-    expect(JSON.stringify(wire(tools)).length).toBeLessThan(10128);
+    expect(tools).toHaveLength(20);
+    expect(new Set(tools.map((tool) => tool.name)).size).toBe(20);
+    expect(JSON.stringify(wire(tools)).length).toBeLessThan(10500);
     expect(JSON.stringify(wire(tools)).length).toBeLessThan(JSON.stringify(wire(actions)).length);
     expect(actions).toEqual(original);
     for (const action of actions) {

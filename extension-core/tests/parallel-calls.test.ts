@@ -37,6 +37,10 @@ describe("calls of one streamed reply", () => {
   ])("other endpoints as before: %s", async (_label, chunks) => {
     expect(await calls(chunks)).toEqual([["c1", "browser_click", '{"ref":"a:2"}', undefined], ["c2", "browser_type", '{"text":"x"}', undefined]]);
   });
+  it("without ids, another name begins another call, and blanks after a call do not", async () => {
+    const got = await calls([[piece(0, undefined, "browser_click", '{"ref":"a:2"}')], [piece(0, undefined, "browser_click", "\n")], [piece(0, undefined, "browser_snapshot", "")], [piece(0, undefined, undefined, '{"tabId":7}')]]);
+    expect(got.map(([, name, args]: any) => [name, args.trim()])).toEqual([["browser_click", '{"ref":"a:2"}'], ["browser_snapshot", '{"tabId":7}']]);
+  });
   it("a chat that already holds a glued call can go on", async () => {
     const glued = { role: "assistant", content: null, tool_calls: [{ id: "c", type: "function", function: { name: "browser_typebrowser_click", arguments: '{"text":"x"}{"ref":"a:2"}' } }, { id: "d", type: "function", function: { name: "browser_click", arguments: '{"ref":"a:3"}' } }] };
     const messages = [{ role: "user", content: "Go" }, glued, { role: "tool", tool_call_id: "c", content: "{}" }];

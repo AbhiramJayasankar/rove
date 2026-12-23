@@ -35,7 +35,7 @@ test.beforeAll(async () => {
     if (hold) await new Promise<void>((resolve) => { release.set(hold, resolve); response.on("close", resolve); });
     if (response.destroyed) return;
     if (/start a separate task/.test(users[0]) && !results)
-      return void response.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: null, tool_calls: [{ id: "s", type: "function", function: { name: "start_task", arguments: JSON.stringify({ prompt: "Compare standing desks hold child" }) } }] }, finish_reason: "tool_calls" }] }));
+      return void response.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: null, tool_calls: [{ id: "s", type: "function", function: { name: "start_session", arguments: JSON.stringify({ prompt: "Compare standing desks hold child", kind: "separate" }) } }] }, finish_reason: "tool_calls" }] }));
     response.end(say(`Answer to: ${last.split("\n")[0]}`));
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));

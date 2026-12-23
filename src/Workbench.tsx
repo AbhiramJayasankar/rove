@@ -1,3 +1,4 @@
+import { useFamily } from "./SessionLinks";
 import {
   useEffect,
   useLayoutEffect,
@@ -168,6 +169,14 @@ export default function Workbench({
   const [slashDismissed, setSlashDismissed] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
   const conversationRef = useRef<ConversationHandle>(null);
+  /** What the boxes hold now, for calls that began with something else in it; and the message being started. */
+  const latest = useRef(drafts);
+  latest.current = drafts;
+  const starting = useRef("");
+  const family = useFamily(run, state.runs);
+  const opener = useRef(selectRun);
+  opener.current = selectRun;
+  const openSession = useRef((id: string) => opener.current(id)); // The same function between renders.
   const [retryEditRequested, setRetryEditRequested] = useState(false);
   useEffect(() => {
     if (retryEditRequested && activityView === "activity") {
@@ -335,6 +344,7 @@ export default function Workbench({
     // New Tab beside Chrome's empty New Tab page: Rove may use that tab rather than open another.
     // The worker checks the tab is still empty before using it.
     const reuse = tabId === undefined && typeof homeTab === "number" ? { reuseTabId: homeTab } : {};
+    starting.current = message.trim();
     await action("run", async () => {
       const created = await api<RunRecord>(
         run ? `/api/runs/${run.id}/messages` : "/api/runs",
@@ -360,7 +370,8 @@ export default function Workbench({
       );
       mergeRun(created);
       selectRun(created.id);
-      if (editMessageId === undefined) {
+      // What was typed since goes on being a draft.
+      if (editMessageId === undefined && (latest.current[draftId] ?? "").trim() === message.trim()) {
         setPrompt("");
         setAttachments([]);
       }
@@ -395,15 +406,18 @@ export default function Workbench({
         method: "POST",
         body: json({ message, when, ...(attachments.length ? { attachments: attachmentPayload(attachments) } : {}) }),
       });
-      if (result.ended) return void setTimeout(() => sendAfterEnd.current(), 0);
+      // The task ended while the message was on its way: it is an ordinary follow-up in that same chat then.
+      if (result.ended)
+        mergeRun(await api<RunRecord>(`/api/runs/${run.id}/messages`, {
+          method: "POST",
+          body: json({ message, tabId: tabId ?? null, ...(attachments.length ? { attachments: attachmentPayload(attachments) } : {}) }),
+        }));
+      if ((latest.current[draftId] ?? "").trim() !== message) return;
       setPrompt("");
       setAttachments([]);
       follows.current = true;
     });
   }
-  // The task ended while the message was on its way: it is an ordinary follow-up then.
-  const sendAfterEnd = useRef(() => {});
-  sendAfterEnd.current = () => void startRun();
   const changeWaiting = (id: string, change: "remove" | "now") =>
     void action("waiting", async () => {
       await api(`/api/runs/${run!.id}/waiting`, { method: "POST", body: json({ id, change }) });
@@ -411,15 +425,17 @@ export default function Workbench({
   const waitingMessages: WaitingMessage[] = busy ? chat!.events.findLast((event) => event.type === "waiting_messages")?.data.items ?? [] : [];
   // Messages the task never got to come back to the box, to be sent or changed.
   const ending = run && !busy ? run.events.findLast((event) => event.type === "status") : undefined;
-  const givenBack = useRef("");
   useEffect(() => {
-    const unsent: string[] = ending?.data.unsent ?? [], key = `${run?.id}:${ending?.id}`;
-    if (!unsent.length || givenBack.current === key) return;
-    givenBack.current = key;
+    const unsent: string[] = ending?.data.unsent ?? [], key = `rove.givenBack:${run?.id}:${ending?.id}`;
+    try {
+      // Once only: what the user then did with them counts, also after a look at another chat.
+      if (!unsent.length || sessionStorage.getItem(key)) return;
+      sessionStorage.setItem(key, "1");
+    } catch { return; }
     setPrompt([...unsent, prompt.trim()].filter(Boolean).join("\n\n"));
   }, [run?.id, ending?.id]);
   // Also in the moment after a task was started, while its start is still being confirmed.
-  const canSendDuring = busy && !question && !!prompt.trim() && (!pending || pending === "run") && !compactCommand;
+  const canSendDuring = busy && !question && !!prompt.trim() && (!pending || (pending === "run" && prompt.trim() !== starting.current)) && !compactCommand;
   function submit() {
     if (canSendDuring) void sendDuring("now");
     else if (compactCommand && !pending) void compactChat(compactCommand[1]);
@@ -684,6 +700,8 @@ export default function Workbench({
                   onReply={reply}
                   scroller={scrollRef}
                   follows={follows}
+                  family={family}
+                  onOpen={openSession.current}
                 />
               )}
               {run.status === "stopped" && (

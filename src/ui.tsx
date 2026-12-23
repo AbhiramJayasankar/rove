@@ -106,7 +106,7 @@ export function CopyButton({ text, label }: { text: string; label?: string }) {
   );
 }
 /** The settings sections, each its own page under the Settings overview ("settings"). */
-export type SettingsSection = "model" | "instructions" | "browsing" | "tools" | "search" | "apps" | "appearance" | "backup";
+export type SettingsSection = "model" | "instructions" | "browsing" | "orchestration" | "tools" | "search" | "apps" | "appearance" | "backup";
 export type SettingsPage = "settings" | SettingsSection;
 export type Page = "workbench" | "schedules" | SettingsPage;
 export type Shot = {
@@ -164,7 +164,12 @@ export function toolTitle(
     browser_evaluate: "Run page script",
     browser_cdp: "Run browser command",
     ask_user: "Ask a question",
-    start_task: args.prompt ? t("Start a task: {name}", { name: String(args.prompt).slice(0, 80) }) : "Start another task",
+    start_session: args.prompt ? t("Start a session: {name}", { name: String(args.prompt).slice(0, 80) }) : "Start another session",
+    find_sessions: args.query ? t("Find sessions about {name}", { name: String(args.query).slice(0, 60) }) : "Find sessions",
+    read_session: "Read a session",
+    message_session: args.session === "main" ? "Write to the main session" : args.session ? t("Write to session {name}", { name: String(args.session).slice(0, 12) }) : "Write to a session",
+    wait_for_sessions: "Wait for sessions",
+    stop_session: args.session ? t("Stop session {name}", { name: String(args.session).slice(0, 12) }) : "Stop a session",
   };
   return titles[name] ? t(titles[name]) : name;
 }

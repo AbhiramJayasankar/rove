@@ -3,14 +3,14 @@ import { Updates, versionInFolder } from "../../extension-src/update";
 
 // A newer version in Rove's own folder: noticed once it is complete, loaded when Rove has nothing to do.
 const running = { name: "Rove", version: "2.17.0", manifest_version: 3, permissions: ["tabs"], host_permissions: ["https://*/*"], background: { service_worker: "runtime.js" } };
-let folder: Record<string, string>, stored: Record<string, unknown>, manifest: Record<string, unknown>;
+let session: Record<string, unknown>, folder: Record<string, string>, stored: Record<string, unknown>, manifest: Record<string, unknown>;
 const put = (change: object = {}) => { folder["manifest.json"] = JSON.stringify({ ...running, version: "2.18.0", ...change }); };
 beforeEach(() => {
   folder = { "manifest.json": JSON.stringify(running), "runtime.js": "worker", "index.html": "<html></html>" };
-  stored = {}; manifest = { ...running };
+  stored = {}; session = {}; manifest = { ...running };
   vi.stubGlobal("chrome", {
     runtime: { getManifest: () => manifest, getURL: (name: string) => name },
-    storage: { local: { get: async (key: string) => ({ [key]: stored[key] }), set: async (value: object) => void Object.assign(stored, value) } },
+    storage: { session: { get: async (key: string) => ({ [key]: session[key] }), set: async (value: object) => void Object.assign(session, value), remove: async (key: string) => void delete session[key] }, local: { get: async (key: string) => ({ [key]: stored[key] }), set: async (value: object) => void Object.assign(stored, value) } },
   });
   vi.stubGlobal("fetch", async (name: string) => (name in folder ? new Response(folder[name]) : new Response("", { status: 404 })));
 });
@@ -18,7 +18,8 @@ afterEach(() => vi.unstubAllGlobals());
 function setup() {
   const at = { now: 0, idle: true };
   const restart = vi.fn();
-  const updates = new Updates({ idle: () => at.idle, restart, now: () => at.now });
+  // A new worker for every look, as when Chrome has ended the last one.
+  const updates = { check: () => new Updates({ idle: () => at.idle, restart, now: () => at.now }).check() };
   return { at, restart, minute: async () => { at.now += 60_000; await updates.check(); } };
 }
 

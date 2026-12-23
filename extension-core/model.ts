@@ -182,7 +182,8 @@ function startsAnother(open: any, piece: any): boolean {
   const name = piece.function?.name;
   if (!name || !open.function.name || !isObject(open.function.arguments || "{}")) return false;
   if (piece.id && open.id) return piece.id !== open.id && (!!open.function.arguments || name !== open.function.name);
-  return !!open.function.arguments && !!piece.function.arguments;
+  // Without ids, another name is another call; the same name is one only when it brings arguments of its own.
+  return !!open.function.arguments && (name !== open.function.name || !!piece.function.arguments?.trim());
 }
 const repaired = new WeakMap<object, any>();
 /** The conversation as an endpoint takes it: arguments that are not a JSON object, which some refuse outright and

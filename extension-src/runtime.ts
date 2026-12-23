@@ -1,5 +1,7 @@
+import { FAMILY_TOOLS, ORCH_TOOLS, type PeerMessage } from "../shared/peers";
+import { Family } from "./family";
 import { Validator } from "@cfworker/json-schema";
-import { AgentEngine, MAX_CONCURRENT_RUNS, askLanding, blockedLanding, contextBaseline, withheld } from "../extension-core/agent";
+import { AgentEngine, MAX_CONCURRENT_RUNS, askLanding, blockedLanding, contextBaseline, withheld, type Origin } from "../extension-core/agent";
 import { conversationHistory, expandedRequests, historyBeforeEdit } from "../extension-core/conversation";
 import { publicEvent } from "../shared/runEvents";
 import { ModelCatalogue, effectiveSettings } from "../extension-core/catalogue";
@@ -166,25 +168,29 @@ function leaseFor(runId?: string, signal?: AbortSignal) {
   };
 }
 const MAX_RUN_TABS = 40;
+const usedLast = new Map<string, number>();
 /** Keeps what the panel shows of a running task's tabs: which ones, what they show, and the one in use. */
 function noteTab(runId: string, tabId: number, inUse: boolean) {
+  // A tab opened a moment ago has no page yet: that it is the one in use is kept until it has.
+  if (inUse) usedLast.set(runId, tabId);
   const run = engine.record(runId), tab = tabs.find((item) => item.id === tabId);
   if (!run || !tab || isBlankPage(tab.url)) return;
   const known = run.tabs?.find((item) => item.tabId === tabId);
   const next = { tabId, title: tab.title, url: tab.url };
-  const current = inUse || !known ? tabId : run.currentTab;
+  const current = usedLast.get(runId) ?? run.currentTab ?? tabId;
   if (known && known.title === next.title && known.url === next.url && run.currentTab === current) return;
   run.tabs = known ? run.tabs!.map((item) => (item === known ? next : item)) : [...(run.tabs ?? []), next].slice(-MAX_RUN_TABS);
   run.currentTab = current;
   broadcast("run_tabs", { id: runId, tabs: run.tabs, currentTab: run.currentTab });
 }
 /** Brings a tab of a task to the front, or opens its page again when the tab is gone. */
-async function showRunTab(run: Pick<RunRecord, "tabs">, tabId: number) {
+async function showRunTab(run: Pick<RunRecord, "id" | "tabs">, tabId: number) {
   const known = run.tabs?.find((item) => item.tabId === tabId);
   if (!known) throw new Error("That tab is not one of this task's tabs.");
   const tab = await chrome.tabs.get(tabId).catch(() => undefined);
   // Chrome gives the numbers of closed tabs out again after a restart.
-  if (tab && (tabLeases.has(tabId) || hostOf(tab.url ?? "") === hostOf(known.url))) {
+  const site = hostOf(known.url);
+  if (tab && (tabLeases.get(tabId) === run.id || (site ? hostOf(tab.url ?? "") === site : tab.url === known.url))) {
     await chrome.tabs.update(tabId, { active: true });
     await chrome.windows.update(tab.windowId, { focused: true });
     return { tabId };
@@ -322,6 +328,7 @@ chrome.tabs.onCreated.addListener((tab) => {
   }
 });
 async function releaseRun(runId: string) {
+  usedLast.delete(runId);
   blankTabs.delete(runId);
   for (const [tabId, recent] of recentActions) if (recent.runId === runId) recentActions.delete(tabId);
   forgetGroup(runId);
@@ -373,20 +380,112 @@ function ruleRefusal(url: string, approvedPattern?: string): Error | undefined {
   return undefined;
 }
 /** What only a task's own model can use: a connected app has its own ways to ask, plan and start tasks. */
-const AGENT_ONLY = ["ask_user", "update_plan", "start_task"];
-const MAX_STARTED = 5;
-/** A task that another one starts for the user. It has a chat and a tab of its own, and ends in the row of tasks. */
-async function startTask(parent: string, prompt: string) {
-  const runs = store.summaries().filter((run) => run.startedBy === parent && engine.isActive(run.id));
-  if (runs.length >= MAX_STARTED) throw new Error("This task has started enough others. Wait until one is done.");
-  const run = await route("/api/runs", "POST", { prompt, tabId: null }, false, undefined, { startedBy: parent });
-  return { started: true, runId: run.id, message: "The task is running on its own. The user sees it in Rove and gets its answer there; carry on with yours." };
+const AGENT_ONLY = ["ask_user", "update_plan", ...ORCH_TOOLS];
+const currentMaxAtOnce = () => Math.max(1, Math.min(20, store.settings.maxAtOnce || MAX_CONCURRENT_RUNS));
+const isTabWakeError = (error: unknown) =>
+  error instanceof Error && /owned by another task|working in this tab|Invalid selected tab|tab.*closed|Cannot attach|debugger|No tab with id/i.test(error.message);
+/** Match a requested model name/id against the active provider's listed models. */
+async function resolveActiveProviderModel(requested: string) {
+  const models = await catalogue.list(store.settings, apiKey, false);
+  const needle = requested.trim().toLowerCase();
+  const exact = models.find((m) => m.id.toLowerCase() === needle);
+  if (exact) return { id: exact.id, modelChoice: exact.id };
+  const partial = models.find((m) => m.id.toLowerCase().includes(needle) || m.name.toLowerCase().includes(needle));
+  if (partial) return { id: partial.id, modelChoice: partial.id };
+  const sample = models.slice(0, 8).map((m) => m.id).join(", ");
+  throw new Error(
+    sample
+      ? `Model ${JSON.stringify(requested)} was not found on the active provider. Available models: ${sample}.`
+      : `Model ${JSON.stringify(requested)} was not found on the active provider.`,
+  );
 }
+/** Sessions that start others, search/read history, write to each other and get each other's results. */
+const family: Family = new Family({
+  record: (id) => engine.record(id),
+  meta: (id) => engine.record(id) ?? (store.meta(id) as RunRecord | undefined),
+  all: () => store.summaries().map((run) => engine.record(run.id) ?? run),
+  patch: (id, change) => store.patch(id, change),
+  createQueued: async (record) => {
+    const made = await store.createQueued(record);
+    const { mail: _mail, brief: _brief, ...shown } = { ...store.meta(record.id)!, events: [] } as unknown as RunRecord;
+    broadcast("run", shown); // The panel lists it while it waits.
+    return made;
+  },
+  broadcastFields: (id, fields) => broadcast("run_fields", { id, ...fields }),
+  startQueued: (run, prompt) =>
+    route(
+      "/api/runs",
+      "POST",
+      { prompt: run.prompt, tabId: null },
+      false,
+      undefined,
+      {
+        startedBy: run.startedBy,
+        handle: run.handle,
+        kind: run.kind,
+        level: run.level,
+        reportTo: run.reportTo,
+        approvalMode: run.approvalMode,
+        brief: run.brief,
+        modelChoice: run.modelChoice,
+      },
+      undefined,
+      { id: run.id, initialMessage: prompt },
+    ),
+  receive: (id, message) => engine.receive(id, message),
+  wake: async (id, mail) => {
+    // On in the tab it used last, if that is still there and free; retry without a tab if that tab fails.
+    const last = store.meta(id)?.currentTab;
+    const tabId = last !== undefined && tabs.some((tab) => tab.id === last) && !busyWithAnotherRun(last, id) ? last : null;
+    try {
+      return await route(`/api/runs/${id}/messages`, "POST", { message: mail[0]?.message ?? "Continue.", tabId }, false, undefined, undefined, mail);
+    } catch (error) {
+      if (tabId !== null && isTabWakeError(error)) {
+        return route(`/api/runs/${id}/messages`, "POST", { message: mail[0]?.message ?? "Continue.", tabId: null }, false, undefined, undefined, mail);
+      }
+      throw error;
+    }
+  },
+  stop: (id, message) => engine.stop(id, message ?? "Stopped by the session that started it."),
+  outcome: async (id) => {
+    await store.flush();
+    const [answer] = await store.lastEvents(id, ["assistant"]), [error] = await store.lastEvents(id, ["error"]);
+    const status = store.meta(id)?.status;
+    return {
+      ...(typeof answer?.data.content === "string" && (status === "completed" || !error) ? { answer: answer.data.content } : {}),
+      ...(status === "failed" && error ? { error: String(error.data.message) } : {}),
+    };
+  },
+  brief: (id) => store.briefFor(id),
+  resolveModel: resolveActiveProviderModel,
+  find: (askingId, query, limit) => store.findSessions(askingId, query, limit),
+  read: (targetId, args) => store.readSession(targetId, args),
+  hasNews: (id) => engine.hasNews(id),
+  onlyAsked: (id) => engine.isOnlyAsked(id),
+  approvalMode: (id) => engine.approvalModeFor(id) ?? engine.record(id)?.approvalMode ?? store.settings.approvalMode,
+  isInterrupted: (id) => store.interruptedIds.includes(id),
+  noteError: async (id, message) => {
+    broadcast("browser_notice", { event: "error", message: `${id.slice(0, 8)}: ${redact(message)}` });
+  },
+  freeSlots: () => Math.max(0, currentMaxAtOnce() - engine.activeRunIds.length - admitting.size),
+  warn: (value) => injectionWarning(value),
+  settings: () => ({
+    orchestration: store.settings.orchestration,
+    maxAtOnce: currentMaxAtOnce(),
+    maxSessions: store.settings.maxSessions,
+    maxSessionRestarts: store.settings.maxSessionRestarts,
+  }),
+});
 function transportForRun(runId?: string): BrowserTransport {
   return {
     status: () => ({ connected: true, browser: "Chrome", tabs: tabsFor(runId) }),
     execute: (action, args, signal) => {
-      if (action === "start_task") return startTask(runId ?? "", String(args.prompt));
+      if (action === "start_session") return family.start(runId ?? "", args as any);
+      if (action === "find_sessions") return family.find(runId ?? "", args as any);
+      if (action === "read_session") return family.read(runId ?? "", args as any);
+      if (action === "message_session") return family.message(runId ?? "", args as any);
+      if (action === "wait_for_sessions") return family.wait(runId ?? "", args as any, signal);
+      if (action === "stop_session") return family.stop(runId ?? "", args as any);
       // Web search talks to a search API, not the browser, so it does not wait for browser work.
       if (action === "web_search") return runWebSearch(args, signal);
       const job = async () => {
@@ -456,12 +555,32 @@ function transportForRun(runId?: string): BrowserTransport {
   };
 }
 const transport = transportForRun();
-const engine = new AgentEngine({
+const engine: AgentEngine = new AgentEngine({
   transport,
   transportForRun,
   getSettings: () => structuredClone(store.settings),
   getApiKey: () => apiKey,
   checkpoint: (runId) => store.flush(runId),
+  familyState: (runId) => ({
+    hasFound: family.hasFound(runId),
+    hasChildren: family.hasChildren(runId),
+    hasSubs: family.hasSubs(runId),
+  }),
+  onAsks: (runId, asks) => {
+    broadcast("run_asks", { id: runId, asks });
+    broadcast("run_fields", { id: runId, asks });
+  },
+  onUserMessage: (runId) => {
+    family.clearWakeFailure(runId);
+    const idx = store.interruptedIds.indexOf(runId);
+    if (idx >= 0) store.interruptedIds.splice(idx, 1);
+    const root = family.rootOf(runId);
+    if (root && root.id !== runId) {
+      const live = engine.record(root.id);
+      if (live) live.auto = { started: 0, woken: 0 };
+      else void store.patch(root.id, { auto: { started: 0, woken: 0 } });
+    }
+  },
   resolveModel: (settings, key, signal) =>
     catalogue.resolve(settings, key, signal),
   learnContextBudget: (settings, key, budget, maxImages) => {
@@ -512,6 +631,7 @@ const engine = new AgentEngine({
               });
             }
           }, lanesOfRun(runId)).then(releaseIdleBrowser);
+          void family.onEnd(runId).catch((error: unknown) => broadcast("browser_notice", { event: "error", message: redact(String(error)) }));
         });
       }
     }
@@ -536,17 +656,19 @@ function clip(text: string, length = 240) {
 /** Starts Rove again from its folder. Which chat belongs to which tab lives only as long as Rove runs, so it is
  *  put aside for the new version. */
 async function restart() {
+  await Promise.all([store.flush(), catalogue.flush(), settingsQueue, tabChatsWrite]).catch(() => {});
   await chrome.storage.local.set({ [TAB_CHATS_KEY]: tabChats });
+  if (engine.activeRunIds.length || admissions || working) return; // Something began meanwhile: the next look tries again.
   chrome.runtime.reload();
 }
-const updates = new Updates({ idle: () => !engine.activeRunIds.length && !admissions && !ports.size && !controlsTabs(), restart: () => void restart() });
+const updates = new Updates({ idle: () => !engine.activeRunIds.length && !admissions && !working && !mcpBatchTabs.size && !ports.size && !controlsTabs(), restart: () => void restart() });
 const scheduler = new Scheduler({
   startRun: (prompt, register) => route("/api/runs", "POST", { prompt, tabId: null }, false, register),
   guideFor: async (runId) => {
     const run = await store.getRun(runId);
     return run?.status === "completed" ? scheduleGuide(run.events, run.updatedAt) : undefined;
   },
-  canStart: () => engine.activeRunIds.length + admissions < MAX_CONCURRENT_RUNS,
+  canStart: () => engine.activeRunIds.length + admissions < currentMaxAtOnce(),
   changed: (schedules) => broadcast("schedules", schedules),
   notify: (schedule, title, message, runId) => {
     void chrome.notifications?.create(`${schedule.id}|${runId ?? ""}|${Date.now()}`, {
@@ -963,8 +1085,9 @@ const ready = (async () => {
     ) as Record<string, string>;
   }
   await store.init();
-  // Pictures saved inside events by older versions move to their own store in the background.
+  // Pictures and talk rows saved inside older events move to their own stores in the background.
   setTimeout(() => void store.migrateImages().catch(() => {}), 3000);
+  setTimeout(() => void store.migrateTalk().catch(() => {}), 4500);
   await providers.init(store.settings, apiKey);
   await catalogue.init();
   await recoverSessions();
@@ -982,6 +1105,8 @@ const ready = (async () => {
   if (Number.isInteger(savedPort) && savedPort >= 1024 && savedPort <= 65535) mcpPort = savedPort;
   await mcp.refresh();
   await updates.watch();
+  // Report interrupted sub-sessions to their recipients and resume queued/mail work.
+  void family.onStartup([...store.interruptedIds]).catch((error: unknown) => broadcast("browser_notice", { event: "error", message: redact(String(error)) }));
 })();
 function state(): AppState {
   return {
@@ -991,10 +1116,10 @@ function state(): AppState {
     hasApiKey: !!apiKey,
     searchKeys: searchKeyState(),
     bridge: transport.status(),
-    runs: store.summaries(),
+    runs: store.summaries().map(({ mail: _mail, brief: _brief, ...rest }) => rest),
     activeRunId: engine.activeRunId,
     activeRunIds: engine.activeRunIds,
-    tools: BUILTIN_TOOLS,
+    tools: BUILTIN_TOOLS.filter((tool) => !FAMILY_TOOLS.includes(tool.name)),
     tabChats,
     contextBaseline: contextBaseline(store.settings),
     schedules: scheduler.schedules,
@@ -1021,11 +1146,12 @@ function settingsResult() {
   };
 }
 function reserveAdmission(runId: string) {
+  const maxAtOnce = currentMaxAtOnce();
   if (engine.isActive(runId) || admitting.has(runId))
     throw new Error("Stop the current response before continuing this chat.");
   // Connection probes also hold idle cleanup, but do not consume a task slot.
-  if (engine.activeRunIds.length + admitting.size >= MAX_CONCURRENT_RUNS)
-    throw new Error(`Up to ${MAX_CONCURRENT_RUNS} tasks can run at once.`);
+  if (engine.activeRunIds.length + admitting.size >= maxAtOnce)
+    throw new Error(`Up to ${maxAtOnce} tasks can run at once.`);
   admitting.add(runId);
   admissions++;
 }
@@ -1129,7 +1255,7 @@ async function restore(body: unknown) {
     values.voiceApiKey = "";
   await chrome.storage.local.set(values);
 }
-async function route(path: string, method: string, body: any, settingsLocked = false, onStart?: (id: string) => void, origin?: Pick<RunRecord, "startedBy" | "quiet">): Promise<any> {
+async function route(path: string, method: string, body: any, settingsLocked = false, onStart?: (id: string) => void, origin?: Origin, peer?: PeerMessage | PeerMessage[], queued?: { id: string; initialMessage: string }): Promise<any> {
   const url = new URL(path, "https://rove.invalid");
   path = url.pathname;
   if (!settingsLocked && ((method === "PUT" && ["/api/settings", "/api/approval-mode", "/api/run-options"].includes(path)) ||
@@ -1177,13 +1303,17 @@ async function route(path: string, method: string, body: any, settingsLocked = f
     mcp.toolsChanged();
     const result = settingsResult();
     broadcast("settings", result);
+    void family.kick();
     return result;
   }
   if (method === "PUT" && path === "/api/approval-mode") {
     const mode = schemas.approvalMode.parse(body.mode);
     const runId = schemas.optionalRunId.parse(body.runId);
-    if (runId !== undefined) engine.setApprovalMode(mode, runId);
-    else {
+    if (runId !== undefined) {
+      engine.setApprovalMode(mode, runId);
+      // A main made stricter while its subs run makes them stricter too.
+      for (const subId of family.subIds(runId)) engine.tightenApprovalMode(subId, mode);
+    } else {
       await store.saveSettings({ ...store.settings, approvalMode: mode });
       engine.setApprovalMode(mode);
     }
@@ -1306,6 +1436,7 @@ async function route(path: string, method: string, body: any, settingsLocked = f
       mcp.toolsChanged();
       const result = settingsResult();
       broadcast("settings", result);
+      void family.kick();
       return { ok: true, ...result };
     } finally { admissions--; }
   }
@@ -1347,7 +1478,7 @@ async function route(path: string, method: string, body: any, settingsLocked = f
   }
   if (method === "POST" && path === "/api/runs") {
     const input = schemas.newRun.parse(body);
-    const runId = crypto.randomUUID();
+    const runId = queued?.id ?? crypto.randomUUID();
     reserveAdmission(runId);
     let reserved = true;
     try {
@@ -1362,7 +1493,7 @@ async function route(path: string, method: string, body: any, settingsLocked = f
       const run = await changeSettings(async () => {
         if (!store.settings.model.trim()) throw new Error("Choose a model in settings first.");
         onStart?.(runId);
-        const run = engine.start(input.prompt, selected.tabId, runId, input.attachments, origin);
+        const run = engine.start(input.prompt, selected.tabId, runId, input.attachments, origin, queued?.initialMessage);
         endAdmission(runId); reserved = false;
         return run;
       });
@@ -1447,7 +1578,7 @@ async function route(path: string, method: string, body: any, settingsLocked = f
           if (!store.settings.model.trim()) throw new Error("Choose a model in settings first.");
           const run = input.editMessageId === 0
             ? engine.restart(previous, input.message, selected.tabId)
-            : engine.continue(previous, input.message, selected.tabId, input.attachments);
+            : engine.continue(previous, input.message, selected.tabId, input.attachments, peer);
           endAdmission(id); reserved = false;
           return run;
         });
@@ -1499,8 +1630,18 @@ async function route(path: string, method: string, body: any, settingsLocked = f
     if (method === "POST" && action === "waiting") {
       const input = schemas.changeWaiting.parse(body);
       engine.changeWaiting(id, input.id, input.change);
-    } else if (method === "POST" && action === "stop") engine.stop(id);
-    else if (method === "POST" && action === "approval") {
+    } else if (method === "POST" && action === "stop") {
+      const meta = store.meta(id);
+      if (!engine.isActive(id) && meta?.status === "queued") {
+        await store.patch(id, { status: "stopped", endedBy: "user", reportTo: [], after: undefined });
+        broadcast("run_fields", { id, status: "stopped", endedBy: "user", reportTo: [], after: undefined });
+        await family.stopSubs(id);
+      } else {
+        engine.stop(id);
+        // Stopping a main by hand stops its subs at every depth, queued ones too, without reporting.
+        void family.stopSubs(id).catch((error: unknown) => broadcast("browser_notice", { event: "error", message: redact(String(error)) }));
+      }
+    } else if (method === "POST" && action === "approval") {
       const input = schemas.approval.parse(body);
       engine.approve(id, input.approvalId, input.approved);
     } else if (method === "POST" && action === "reply")

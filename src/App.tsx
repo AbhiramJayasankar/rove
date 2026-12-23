@@ -30,7 +30,6 @@ import Sessions from "./Sessions";
 import { useHomeTab } from "./homeTab";
 import { useT } from "./i18n";
 
-const MAX_TASKS = 5;
 /** A chat with more events than this first shows its newest ones, while the rest is read. */
 const LONG_CHAT = 400;
 const CHAT_END = 200;
@@ -147,7 +146,7 @@ export default function App() {
   const activeIds = activeIdsOf(state);
   const busy = !!run && activeIds.includes(run.id) && ["running", "awaiting_approval"].includes(run.status);
   const activeRun = busy ? run : undefined;
-  const atCapacity = activeIds.length >= MAX_TASKS;
+  const atCapacity = activeIds.length >= (state?.settings.maxAtOnce ?? 5);
   const [runModes, setRunModes] = useState<Record<string, Settings["approvalMode"]>>({});
   function mergeRun(incoming: RunRecord) {
     whenIdle(() => shareTools(incoming.events));
@@ -334,6 +333,12 @@ export default function App() {
           const { id, dismissed } = (event as MessageEvent).data;
           setState((old) => (old ? { ...old, runs: old.runs.map((r) => (r.id === id ? { ...r, unseen: false, listed: dismissed ? false : r.listed } : r)) } : old));
         });
+        // Queued, asking, linked: what changes about a session outside its own events.
+        for (const type of ["run_fields", "run_asks"])
+          source.addEventListener(type, (event) => {
+            const { id, ...fields } = (event as MessageEvent).data;
+            setState((old) => (old ? { ...old, runs: old.runs.map((r) => (r.id === id ? { ...r, ...fields } : r)) } : old));
+          });
         source.addEventListener("run_tabs", (event) => {
           const { id, tabs, currentTab } = (event as MessageEvent).data;
           setState((old) => (old ? { ...old, runs: old.runs.map((r) => (r.id === id ? { ...r, tabs, currentTab } : r)) } : old));
@@ -500,8 +505,8 @@ export default function App() {
   // and drop the task-limit error as soon as a slot frees up.
   useEffect(() => setError(""), [selectedId, home.tabId]);
   useEffect(() => {
-    if (activeIds.length < MAX_TASKS) setError((old) => (/tasks can run at once/.test(old) ? "" : old));
-  }, [activeIds.length]);
+    if (activeIds.length < (state?.settings.maxAtOnce ?? 5)) setError((old) => (/tasks can run at once/.test(old) ? "" : old));
+  }, [activeIds.length, state?.settings.maxAtOnce]);
   /** Looked at, or put away for good: then it leaves the list of sessions and is only in the history. */
   function markSeen(ids: string[], dismiss = false) {
     setState((old) => (old ? { ...old, runs: old.runs.map((r) => (ids.includes(r.id) ? { ...r, unseen: false, listed: dismiss ? false : r.listed } : r)) } : old));
@@ -739,7 +744,7 @@ export default function App() {
             <button
               className="icon-button"
               aria-label={t("New task")}
-              title={atCapacity ? t("Up to {n} tasks can run at once.", { n: MAX_TASKS }) : t("New task")}
+              title={atCapacity ? t("Up to {n} tasks can run at once.", { n: state?.settings.maxAtOnce ?? 5 }) : t("New task")}
               onClick={() =>
                 leaveSettings(() => {
                   chooseChat(null);
@@ -793,7 +798,7 @@ export default function App() {
               className="text-button"
               disabled={activeIds.length > 0}
               title={activeIds.length ? t("Available once the running tasks are done") : undefined}
-              onClick={() => void api("/api/update", { method: "POST" }).catch((e) => setError(e.message))}
+              onClick={() => leaveSettings(() => void api("/api/update", { method: "POST" }).catch((e) => setError(e.message)))}
             >
               {t("Restart Rove")}
             </button>

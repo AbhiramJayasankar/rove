@@ -1,3 +1,4 @@
+import type { PeerMessage } from "./peers";
 export type JsonSchema = Record<string, unknown>;
 /** One step of a user-defined reasoning control. `body` is a JSON object merged into the request. */
 export interface ReasoningLevel {
@@ -58,6 +59,14 @@ export interface Settings {
   siteRules: { pattern: string; action: "allow" | "ask" | "block" }[];
   /** Model turns per task; 0 means no limit. */
   maxSteps: number;
+  /** Whether Rove can start, search, read, message, wait for, and stop other sessions. */
+  orchestration: boolean;
+  /** Sessions that may work at the same time (1 to 20). */
+  maxAtOnce: number;
+  /** Sessions that may be started for one message of the user's across the whole tree. 0: no limit. */
+  maxSessions: number;
+  /** How often messages may set a finished session going again. 0: no limit. */
+  maxSessionRestarts: number;
   contextWindow: number;
   contextMode: "auto";
   maxOutputTokens: number;
@@ -69,6 +78,8 @@ export interface Settings {
   approvalMode: "always" | "risky" | "never";
   vision: boolean;
   disabledTools: string[];
+  /** Set by the agent, never saved: the tools for other sessions that this one has a use for now. */
+  familyTools?: string[];
   /** Which tools added after the first release and off by default `disabledTools` already accounts for.
    *  A list saved before one existed gets it switched off once (extension-src/validation.ts). */
   toolDefaults: number;
@@ -112,6 +123,7 @@ export interface ToolDefinition {
   risk: "read" | "write" | "danger";
 }
 export type RunStatus =
+  | "queued"
   | "running"
   | "awaiting_approval"
   | "completed"
@@ -143,6 +155,32 @@ export interface RunRecord {
   turnAt?: string;
   /** It ended and stays in the panel's list of sessions until the user dismisses it. */
   listed?: boolean;
+  /** "sub": nested under its main session, reports back; "separate": stands alone. */
+  kind?: "sub" | "separate";
+  /** What the session that started this one calls it: "s1", "s1.1", "x1". */
+  handle?: string;
+  /** How many sessions it has started (legacy/counter). */
+  started?: number;
+  /** Session IDs that receive this session's next result. */
+  reportTo?: string[];
+  /** Session IDs this queued session waits for before starting. */
+  after?: string[];
+  /** Nesting depth of a sub-session (0 when absent or separate). */
+  level?: number;
+  /** Messages not delivered to this session yet. */
+  mail?: PeerMessage[];
+  /** Copied conversation text from the session that started this one. */
+  brief?: string;
+  /** Model id chosen when starting this session. */
+  modelChoice?: string;
+  /** Effective approval mode floor for this session (never looser than starter's). */
+  approvalMode?: Settings["approvalMode"];
+  /** Set while the session waits for the user to approve an action or answer a question. */
+  asks?: { id: string; kind: "approval" | "question"; text: string };
+  /** Set when the user stopped it by hand: other sessions leave it alone then. */
+  endedBy?: "user";
+  /** What it did among sessions since the user last wrote in it. */
+  auto?: { started: number; woken: number };
   /** The task that started this one, when the user asked it to. */
   startedBy?: string;
   /** It ended and nobody has looked at it yet. */

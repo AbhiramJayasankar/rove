@@ -2,6 +2,22 @@ const e=`# Changelog
 
 Rove follows [semantic versioning](https://semver.org). The version lives in \`package.json\`; the build copies it into the extension manifest and the app.
 
+## 2.19.0 - 2026-12-23
+
+### Added
+- **Sessions that work together.** Ask Rove to split a job, and the main session starts **sub-sessions**: each has its own tab, stands under it in the list, and sends its result back, also after the main one has finished. You can open and steer any of them. Ask for something unrelated and it starts a **separate session** that stands alone and keeps its answer.
+- They write to each other while they work, and a message sets a finished session going again. A sub can wait for others ("start s3 after s1") and gets their results. More than five at once wait in line, also through a restart of Chrome.
+- **Earlier sessions:** "find the session about microphones and tell it to check the price again" works. Rove looks through your sessions, reads what was said (not the clicks and pages, unless it needs them) and writes to the one you meant.
+- **Cards in the chat** show where each sub stands, and what it asks can be allowed or denied right there. A started session says whose work it is.
+- **Settings > Orchestration:** a switch that turns all of this off, so that a small model is sent none of these tools, and three limits: at the same time (5), started for one message of yours (12), restarts by messages (12).
+- **You stay in charge.** A started session asks for approval at least as often as the one that started it. What another session writes never counts as your yes. Stopping a session stops its subs, and one you stopped is left alone.
+
+### Fixed
+- A message sent just as a task ended could go to another chat if you had switched meanwhile, and pressing Enter twice could send it twice.
+- Restarting Rove for a new version asks about unsaved settings first, and waits for what is still being saved. The new version is also noticed when Chrome had put Rove to sleep.
+- A tab chip never leads to another site's tab that got the same number.
+- Calls of one reply without ids are kept apart by their names.
+
 ## 2.18.0 - 2026-12-23
 
 ### Added

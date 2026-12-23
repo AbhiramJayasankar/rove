@@ -66,7 +66,10 @@ Up to five tasks run at once, each leasing its own tabs. Stop (or Escape) preven
 - **Alt+Enter** (or the button beside the send button) leaves a message for when the task is done. Rove then goes on with it in the same chat. Several are taken in order.
 - Messages Rove has not got to yet stand above the message box. The arrow sends one now, the cross takes it back.
 - After **Stop**, your next message goes on with the task that was stopped, unless it asks for something else.
-- Ask a task to **start a separate task** and it runs in a chat and a tab of its own. At most five run at the same time.
+- **Split a job:** "Compare these five laptops, each in its own sub-session, and tell me which to buy." The main session starts them, answers their questions and gets their results. Open any of them to steer it yourself.
+- **Start something else:** "Carry on, and start a separate session to find flower shops." It stands alone and keeps its own answer.
+- **Look back:** "Find the session about microphones and tell it to check the price again." Rove searches words, so name something that was said there.
+- **Settings > Orchestration** switches all of this off, for a small model that should stay quick, and holds the limits.
 - The **sessions panel** at the top lists what runs and what has finished, each with the tabs it works in. Press a session to open it, a tab to go there, the square to stop one, the cross to dismiss a finished one; it stays in the history either way. Press the line at the top to fold the panel.
 
 ### Which chat the side panel shows

@@ -1,3 +1,4 @@
+import { FAMILY_TOOLS, ORCH_TOOLS } from "../shared/peers";
 import { Validator } from "@cfworker/json-schema";
 import type {
   BrowserTransport,
@@ -288,11 +289,60 @@ export const BUILTIN_TOOLS: ToolDefinition[] = [
     ["steps"],
   ),
   tool(
-    "start_task",
-    "Start a separate Rove task that works in a tab of its own while you carry on, when the user asks for one. prompt: all it needs to know, as it does not see this chat.",
-    { prompt: { type: "string", minLength: 1, maxLength: 8000 } },
-    ["prompt"],
+    "start_session",
+    "Use only when the user asks for separate or parallel work. Sub reports back; separate stands alone.",
+    {
+      prompt: { type: "string", minLength: 1, maxLength: 8000 },
+      kind: { enum: ["sub", "separate"] },
+      after: { type: "array", items: str, maxItems: 12, description: "Handles." },
+      copy: { type: "boolean" },
+      model: { type: "string", maxLength: 200 },
+    },
+    ["prompt", "kind"],
     "write",
+  ),
+  tool(
+    "find_sessions",
+    "Search past sessions. Without query, lists the 15 newest.",
+    {
+      query: { type: "string", maxLength: 300 },
+      limit: { type: "integer", minimum: 1, maximum: 8 },
+    },
+  ),
+  tool(
+    "read_session",
+    "Read what was said in a session, newest part first.",
+    {
+      session: str,
+      query: { type: "string", maxLength: 300 },
+      before: { type: "integer", minimum: 1 },
+      steps: { type: "boolean" },
+    },
+    ["session"],
+  ),
+  tool(
+    "message_session",
+    "Write to another session, or \"main\". reply sends its next result back.",
+    {
+      session: str,
+      message: { type: "string", minLength: 1, maxLength: 8000 },
+      reply: { type: "boolean" },
+    },
+    ["session", "message"],
+  ),
+  tool(
+    "wait_for_sessions",
+    "Wait for your sub-sessions to finish. seconds 0 only checks.",
+    {
+      sessions: { type: "array", items: str, maxItems: 12 },
+      seconds: { type: "integer", minimum: 0, maximum: 600, default: 120 },
+    },
+  ),
+  tool(
+    "stop_session",
+    "Stop one of your sub-sessions, including queued ones.",
+    { session: str },
+    ["session"],
   ),
   tool(
     "ask_user",
@@ -303,9 +353,14 @@ export const BUILTIN_TOOLS: ToolDefinition[] = [
 ];
 
 export function getTools(settings: Settings): ToolDefinition[] {
+  const orchOn = settings.orchestration !== false;
   return BUILTIN_TOOLS.filter(
     (tool) =>
       !settings.disabledTools.includes(tool.name) &&
+      // Orchestration off hides all six session tools completely.
+      (orchOn || !(ORCH_TOOLS as readonly string[]).includes(tool.name)) &&
+      // Of use only to a session that has others to work with.
+      (!FAMILY_TOOLS.includes(tool.name) || !!settings.familyTools?.includes(tool.name)) &&
       // A model that never receives images has no use for screenshots.
       !(tool.name === "browser_screenshot" && settings.vision === false) &&
       // Web search needs a search provider and its key, chosen in Settings.

@@ -27,7 +27,7 @@ test.beforeAll(async () => {
     const first = messages.find((message: any) => message.role === "user").content, prompt: string = typeof first === "string" ? first : first[0].text;
     const step = messages.filter((message: any) => message.role === "assistant").length;
     const open = (...names: string[]) => names.map((name, index) => ({ id: `${name}${index}`, type: "function", function: { name: "browser_navigate", arguments: JSON.stringify({ url: `${origin}/p/${name}`, newTab: true }) } }));
-    const plan: any[] = /^Compare/.test(prompt) ? [[...open("oak", "ikea", "reviews"), { id: "s", type: "function", function: { name: "start_task", arguments: JSON.stringify({ prompt: "Find an ergonomic chair that fits the desk" }) } }]] : /^Find an ergonomic/.test(prompt) ? [open("chairs")] : [open("flights")];
+    const plan: any[] = /^Compare/.test(prompt) ? [[...open("oak", "ikea", "reviews"), { id: "s", type: "function", function: { name: "start_session", arguments: JSON.stringify({ prompt: "Find an ergonomic chair that fits the desk", kind: "sub" }) } }]] : /^Find an ergonomic/.test(prompt) ? [open("chairs")] : [open("flights")];
     if (step >= plan.length && !/^Check/.test(prompt)) await new Promise<void>((resolve) => { release.set(prompt.slice(0, 7), resolve); response.on("close", resolve); });
     if (response.destroyed) return;
     response.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: step < plan.length ? null : "Done.", ...(step < plan.length ? { tool_calls: plan[step] } : {}) }, finish_reason: "stop" }] }));
@@ -49,12 +49,12 @@ test("each session names its tabs, marks the one in use, and a press brings a ta
   await expect(ui.getByRole("button", { name: "Stop generation" })).toBeVisible();
   await rpc("/api/runs", "POST", { prompt: "Check flights from Kochi to Delhi on 2 January", tabId: null });
   const list = ui.getByRole("navigation", { name: "Sessions" });
-  const session = (name: string) => list.getByRole("listitem").filter({ has: ui.getByRole("button", { name: new RegExp(`^${name}`) }) }).first();
+  const session = (name: string) => list.locator(".session").filter({ has: ui.getByRole("button", { name: new RegExp(`^${name}`) }) });
   const desks = session("Compare standing"), chair = session("Find an ergonomic"), flights = session("Check flights");
   await expect(desks.locator(".session-tab")).toHaveText([/Oak standing desks/, /TROTTEN/, /Best standing desks/]);
   await expect(desks.locator(".session-tab.in-use")).toHaveText(/Best standing desks/);
   await expect(chair.locator(".session-tab")).toHaveText([/Ergonomic chairs/]);
-  await expect(chair).toHaveClass(/child/);
+  await expect(list.locator(".session-subs .session")).toHaveCount(1);
   await expect(flights).toHaveClass(/finished/);
   await expect(flights.locator(".session-tab")).toHaveText([/Kochi to Delhi/]);
   await expect(list.getByRole("button", { name: "2 working, 1 finished" })).toBeVisible();
@@ -85,8 +85,8 @@ test("each session names its tabs, marks the one in use, and a press brings a ta
   // Stopped by hand, a session is not news: it leaves the list.
   await chair.getByRole("button", { name: /^Stop/ }).click();
   await expect(chair).toHaveCount(0);
-  release.get("Compare")!();
-  await expect(desks).toHaveClass(/finished/);
+  // Its main session hears of it, and goes on once more.
+  await expect(async () => { release.get("Compare")?.(); await expect(desks).toHaveClass(/finished/, { timeout: 200 }); }).toPass({ timeout: 8000 });
   await flights.getByRole("button", { name: /^Dismiss/ }).click();
   await expect(flights).toHaveCount(0);
 });

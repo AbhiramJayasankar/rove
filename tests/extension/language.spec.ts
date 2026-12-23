@@ -21,7 +21,7 @@ test("follows the browser language, can be switched in Settings, and the choice 
   await expect(ui.locator("html")).toHaveAttribute("lang", "zh-CN");
   await ui.getByRole("button", { name: "设置", exact: true }).click();
   const titles = ui.locator(".settings-groups .row-title");
-  await expect(titles).toHaveText(["模型", "指令", "浏览", "工具与网站", "搜索与语音", "已连接的应用", "外观", "备份"]);
+  await expect(titles).toHaveText(["模型", "指令", "浏览", "协作编排", "工具与网站", "搜索与语音", "已连接的应用", "外观", "备份"]);
   await ui.locator(".settings-groups").getByRole("button", { name: "工具与网站", exact: true }).click();
   await expect(ui.locator(".tool-row", { hasText: "读取控制台和网络记录" })).toHaveCount(1);
   await ui.getByRole("button", { name: "全部设置", exact: true }).click();
@@ -34,7 +34,7 @@ test("follows the browser language, can be switched in Settings, and the choice 
   await ui.getByRole("option", { name: "English" }).click();
   await expect(ui.getByRole("heading", { name: "Appearance", level: 1 })).toBeVisible();
   await ui.getByRole("button", { name: "All settings", exact: true }).click();
-  await expect(titles).toHaveText(["Model", "Instructions", "Browsing", "Tools and sites", "Search and voice", "Connected apps", "Appearance", "Backup"]);
+  await expect(titles).toHaveText(["Model", "Instructions", "Browsing", "Orchestration", "Tools and sites", "Search and voice", "Connected apps", "Appearance", "Backup"]);
   await ui.reload();
   await expect(ui.locator("html")).toHaveAttribute("lang", "en");
   await expect(ui.getByRole("button", { name: "Settings", exact: true })).toBeVisible();

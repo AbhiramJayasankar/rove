@@ -453,6 +453,15 @@
   font-weight: 500;
   color: var(--ink);
 }
+.settings-page .orchestration-limit {
+  gap: 18px;
+}
+.settings-page .orchestration-limit + .orchestration-limit {
+  margin-top: 4px;
+}
+.settings-page .orchestration-limit .stepper {
+  flex: none;
+}
 .stepper {
   display: flex;
   align-items: center;

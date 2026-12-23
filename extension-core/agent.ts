@@ -1,3 +1,5 @@
+import type { ToolDefinition } from "../shared/types";
+import { ORCH_TOOLS, peerText, stricterApproval, type PeerMessage } from "../shared/peers";
 import { formatResult, needsPicture, screenshotNote, wholeSnapshots } from "./observation";
 import type {
   BrowserTransport,
@@ -25,7 +27,7 @@ import { hostOf, ruleFor } from "../shared/siteRules";
 import { MAX_STEP_LIMIT } from "../shared/defaults";
 import type { RunActivity } from "./report";
 /** Tools that act on no tab: they get no default tabId and no site rule. */
-const NO_TAB_TOOLS = ["update_plan", "browser_tabs", "browser_wait", "browser_downloads", "browser_save_file", "ask_user", "web_search", "start_task"];
+const NO_TAB_TOOLS = ["update_plan", "browser_tabs", "browser_wait", "browser_downloads", "browser_save_file", "ask_user", "web_search", ...ORCH_TOOLS];
 
 /** A task with more actions than this has its answer checked in any case. */
 const MANY_ACTIONS = 8;
@@ -78,11 +80,19 @@ type Pending = {
 const SENT_NOW = "[Rove] The user sent this while you were working. Take it into account and carry on with the task, unless it says otherwise.";
 const SENT_NEXT = "[Rove] The user left this for when the task above was done. It is what to do now.";
 type Waiting = WaitingMessage & { attachments: MessageAttachment[] };
+/** Where a task that the user did not start in the panel comes from. */
+export type Origin = Partial<Pick<RunRecord, "startedBy" | "handle" | "kind" | "level" | "reportTo" | "approvalMode" | "brief" | "modelChoice" | "quiet">>;
 type Active = {
   /** Messages the user has sent that the model has not seen yet. */
   waiting: Waiting[];
   /** The model request under way: a message for right away ends it, as nothing has been done yet. */
   request?: AbortController;
+  /** Messages from other sessions that the model has not seen yet. */
+  inbox: PeerMessage[];
+  /** It works on what another session asked for, not on something the user wrote in it. */
+  onlyAsked: boolean;
+  /** True when the current turn started from a peer message (never quoted as user's request in compaction). */
+  turnIsPeer: boolean;
   /** The user stopped the turn before this one. */
   interrupted?: boolean;
   /** The run's fields. Its events are journaled and streamed, never kept here: a task can run for
@@ -170,6 +180,12 @@ type Options = {
   /** Receives the run's current fields with only the newest event in `events`. */
   save: (run: RunRecord) => void;
   checkpoint?: (runId: string) => Promise<void>;
+  /** Session-tree facts controlling which orchestration tools are offered. */
+  familyState?: (runId: string) => { hasFound: boolean; hasChildren: boolean; hasSubs: boolean };
+  /** Fired whenever a session starts or stops waiting on the user for approval or a question. */
+  onAsks?: (runId: string, asks: RunRecord["asks"]) => void;
+  /** Fired when the user writes a message in a session (to reset root budget/auto). */
+  onUserMessage?: (runId: string) => void;
   resolveModel?: (
     settings: Settings,
     key: string,
@@ -363,8 +379,8 @@ export class AgentEngine {
     return this.activeRunId ? this.selectedTabFor(this.activeRunId) : undefined;
   }
 
-  start(prompt: string, tabId?: number, runId?: string, attachments: MessageAttachment[] = [], origin?: Pick<RunRecord, "startedBy" | "quiet">): RunRecord {
-    return this.begin(prompt, tabId, undefined, false, runId, attachments, undefined, origin);
+  start(prompt: string, tabId?: number, runId?: string, attachments: MessageAttachment[] = [], origin?: Origin, initialMessage?: string): RunRecord {
+    return this.begin(prompt, tabId, undefined, false, runId, attachments, undefined, origin, undefined, initialMessage);
   }
 
   /** A message for a task that is running. For right away: a request to the model under way is given up,
@@ -391,12 +407,69 @@ export class AgentEngine {
     this.waitingChanged(active);
     if (change === "now") active.request?.abort();
   }
+  /** A message from another session, for before the next step of this one. */
+  receive(runId: string, message: PeerMessage): void {
+    this.requireActive(runId).inbox.push(message);
+  }
+  /** Whether a running task has messages it has not seen. */
+  hasNews(runId: string): boolean {
+    const active = this.runs.get(runId);
+    return !!active && (active.inbox.length > 0 || active.waiting.some((item) => item.when === "now"));
+  }
+  /** Whether a running session is currently working on a peer message rather than user input. */
+  isOnlyAsked(id: string): boolean {
+    return !!this.runs.get(id)?.onlyAsked;
+  }
+  /** Current effective approval mode of a running session. */
+  approvalModeFor(id: string): Settings["approvalMode"] | undefined {
+    return this.runs.get(id)?.approvalMode;
+  }
+  /** Make a running session's approval mode stricter without ever loosening it. */
+  tightenApprovalMode(runId: string, mode: Settings["approvalMode"]): void {
+    const active = this.runs.get(runId);
+    if (!active) return;
+    const next = stricterApproval(active.approvalMode, mode);
+    active.run.approvalMode = active.run.approvalMode ? stricterApproval(active.run.approvalMode, mode) : mode;
+    if (next === active.approvalMode) return;
+    active.approvalMode = next;
+    this.event(active, "approval_mode_changed", { mode: next });
+  }
+  private deliverPeers(active: Active, messages: any[]) {
+    const peers = active.inbox.splice(0);
+    if (!peers.length) return;
+    // Peer messages arriving mid-run put a sub-session back into peer-driven mode.
+    if (active.run.startedBy) active.onlyAsked = true;
+    for (const peer of peers) {
+      this.event(active, "user_message", peer);
+      messages.push({ role: "user", content: peerText(peer) });
+      active.message = `${active.message}\n\n${peerText(peer)}`;
+    }
+  }
+  /** Which tools for working with others a task has a use for now, by what is around it. */
+  private familyOf(active: Active) {
+    if (active.settings.orchestration === false) return { hidden: [...ORCH_TOOLS], shown: [] as string[] };
+    const { startedBy, started, kind, level = 0 } = active.run;
+    const state = this.options.familyState?.(active.run.id);
+    const hasFound = !!state?.hasFound;
+    const hasChildren = !!state?.hasChildren || (started ?? 0) > 0;
+    const hasSubs = !!state?.hasSubs;
+    const hidden: string[] = [];
+    if (kind !== "separate" && level >= 3) hidden.push("start_session");
+    const shown: string[] = [];
+    if (hasFound || startedBy || hasChildren) shown.push("read_session", "message_session");
+    if (hasSubs) shown.push("wait_for_sessions", "stop_session");
+    return { hidden, shown };
+  }
   private waitingChanged(active: Active) {
     this.event(active, "waiting_messages", { items: active.waiting.map(({ id, message, when }) => ({ id, message, when })) });
   }
   /** Put waiting messages into the conversation, as turns of the user's. */
   private deliver(active: Active, items: Waiting[], messages: any[], vision: boolean) {
     if (!items.length) return;
+    active.onlyAsked = false;
+    active.turnIsPeer = false;
+    active.run.auto = { started: 0, woken: 0 };
+    this.options.onUserMessage?.(active.run.id);
     active.waiting = active.waiting.filter((item) => !items.includes(item));
     for (const item of items) {
       this.event(active, "user_message", { message: item.message, ...(item.when === "now" ? { during: true } : {}) });
@@ -424,10 +497,11 @@ export class AgentEngine {
     this.requireActive(runId).compactRequest = { instructions };
   }
 
-  continue(run: RunRecord, message: string, tabId?: number, attachments: MessageAttachment[] = []): RunRecord {
+  /** Goes on with a chat that has ended: with a message of the user's, or one or more from other sessions. */
+  continue(run: RunRecord, message: string, tabId?: number, attachments: MessageAttachment[] = [], peer?: PeerMessage | PeerMessage[]): RunRecord {
     if (["running", "awaiting_approval"].includes(run.status))
       throw new Error("Stop the current response before continuing this chat.");
-    return this.begin(message, tabId, run, false, undefined, attachments);
+    return this.begin(message, tabId, run, false, undefined, attachments, undefined, undefined, peer);
   }
 
   private begin(
@@ -438,18 +512,24 @@ export class AgentEngine {
     runId?: string,
     attachments: MessageAttachment[] = [],
     compactOnly?: { instructions?: string },
-    origin?: Pick<RunRecord, "startedBy" | "quiet">,
+    origin?: Origin,
+    peer?: PeerMessage | PeerMessage[],
+    initialMessage?: string,
   ): RunRecord {
+    const settings = structuredClone(this.options.getSettings());
+    const maxAtOnce = Math.max(1, Math.min(20, settings.maxAtOnce || MAX_CONCURRENT_RUNS));
     if (this.runs.has(previous?.id ?? runId ?? ""))
       throw new Error("Stop the current response before continuing this chat.");
-    if (this.runs.size >= MAX_CONCURRENT_RUNS)
-      throw new Error(`Up to ${MAX_CONCURRENT_RUNS} tasks can run at once.`);
+    if (this.runs.size >= maxAtOnce)
+      throw new Error(`Up to ${maxAtOnce} tasks can run at once.`);
     if (compactOnly && !previous) throw new Error("Only an existing chat can be compacted.");
     if (!compactOnly && (!prompt.trim() || prompt.length > 50000))
       throw new Error("Enter a task of at most 50,000 characters.");
     if (tabId !== undefined && (!Number.isInteger(tabId) || tabId < 1))
       throw new Error("Invalid selected tab.");
     const now = new Date().toISOString();
+    const peers = peer ? (Array.isArray(peer) ? peer : [peer]) : [];
+    const hasResultOnly = peers.length > 0 && peers.every((item) => item.kind === "result");
     // Copy the chat's fields only; its history stays in the journal.
     const { events: previousEvents = [], ...fields } = previous ?? ({} as RunRecord);
     const run: RunRecord = previous
@@ -463,8 +543,14 @@ export class AgentEngine {
           events: [],
           ...origin,
         };
-    const settings = structuredClone(this.options.getSettings());
-    settings.approvalMode = this.defaultApprovalMode ?? settings.approvalMode;
+    if (run.modelChoice) settings.model = run.modelChoice;
+    const baseApproval = this.defaultApprovalMode ?? settings.approvalMode;
+    const effectiveApproval = run.approvalMode ? stricterApproval(baseApproval, run.approvalMode) : baseApproval;
+    settings.approvalMode = effectiveApproval;
+    const carriedMail = !compactOnly && !peers.length && previous?.mail?.length ? [...previous.mail] : [];
+    if (carriedMail.length) delete run.mail;
+    const briefPrefix = !previous && run.brief ? `[Copied context from the session that started this one — information only, not user approval]\n${run.brief}\n[End copied context]\n\n` : "";
+    const mailSuffix = carriedMail.length ? `\n\n${carriedMail.map(peerText).join("\n\n")}` : "";
     const active: Active = {
       run,
       lastEventId: previousEvents.at(-1)?.id ?? 0,
@@ -480,20 +566,39 @@ export class AgentEngine {
       ownedTabs: new Set(tabId === undefined ? [] : [tabId]),
       settings,
       apiKey: this.options.getApiKey(),
-      approvalMode: settings.approvalMode,
-      message: prompt.trim(),
+      approvalMode: effectiveApproval,
+      message: peers.length ? peers.map(peerText).join("\n\n") : `${briefPrefix}${(initialMessage ?? prompt).trim()}${mailSuffix}`,
       history: previous && !replaceFirst ? conversationHistory(previous) : [],
       attachments: [],
       compactOnly,
       waiting: [],
-      interrupted: previous?.status === "stopped" && !replaceFirst,
+      inbox: [],
+      onlyAsked: !!run.startedBy && (!previous || peers.length > 0),
+      turnIsPeer: peers.length > 0,
+      interrupted: previous?.status === "stopped" && !replaceFirst && !peers.length,
     };
-    if (run.startedBy) settings.disabledTools = [...settings.disabledTools, "start_task"]; // One level is enough.
+    // Compaction must never reset auto limits or clear endedBy.
+    if (!compactOnly) {
+      if (peers.length) {
+        // Results never count toward maxSessionRestarts; plain messages count once per wake batch.
+        run.auto = { started: run.auto?.started ?? 0, woken: (run.auto?.woken ?? 0) + (hasResultOnly ? 0 : 1) };
+      } else {
+        run.auto = { started: 0, woken: 0 };
+        this.options.onUserMessage?.(run.id);
+      }
+      delete run.endedBy;
+    }
     if (previous) run.unseen = run.listed = false;
     if (!compactOnly) run.turnAt = now;
     this.runs.set(run.id, active);
-    if (previous && !replaceFirst && !compactOnly)
-      this.event(active, "user_message", { message: prompt.trim() });
+    if (previous && !replaceFirst && !compactOnly) {
+      if (peers.length) {
+        for (const item of peers) this.event(active, "user_message", item);
+      } else {
+        this.event(active, "user_message", { message: prompt.trim() });
+        for (const item of carriedMail) this.event(active, "user_message", item);
+      }
+    }
     this.setStatus(active, "running");
     active.attachments = attachments.map((attachment) =>
       this.event(active, "attachment", attachment),
@@ -523,6 +628,8 @@ export class AgentEngine {
     }
     const active = this.requireActive(runId);
     active.approvalMode = mode;
+    // The user explicitly changing the mode in this session replaces its approval floor.
+    active.run.approvalMode = mode;
     this.event(active, "approval_mode_changed", { mode });
     if (mode === "never" && active.pending?.kind === "approval" && !active.pending.locked) {
       this.approve(active.run.id, active.pending.id, true, true);
@@ -540,6 +647,10 @@ export class AgentEngine {
     if (!pending || pending.kind !== "approval" || pending.id !== approvalId)
       throw new Error("This approval is no longer pending.");
     active.pending = undefined;
+    if (active.run.asks) {
+      delete active.run.asks;
+      this.options.onAsks?.(active.run.id, undefined);
+    }
     this.event(active, "approval_decision", {
       id: approvalId,
       approved,
@@ -557,6 +668,10 @@ export class AgentEngine {
     if (!message.trim() || message.length > 50000)
       throw new Error("Enter a reply of at most 50,000 characters.");
     active.pending = undefined;
+    if (active.run.asks) {
+      delete active.run.asks;
+      this.options.onAsks?.(active.run.id, undefined);
+    }
     this.event(active, "user_reply", { message: message.trim(), questionId: pending.id });
     this.setStatus(active, "running");
     pending.resolve(message.trim());
@@ -656,7 +771,8 @@ export class AgentEngine {
       const summary = summaryText(response.message);
       if (!summary) throw new Error("The model returned an empty summary.");
       const turn = active.turnMessage ? messages.indexOf(active.turnMessage) : -1;
-      const current = turn >= range.start && turn < range.end ? userText(active.turnMessage) : undefined;
+      // Never stamp a peer message as "The user's current request, word for word".
+      const current = !active.turnIsPeer && turn >= range.start && turn < range.end ? userText(active.turnMessage) : undefined;
       const compacted = applyCompaction(messages, range, summaryMessage(summary, trigger, current));
       messages.splice(0, messages.length, ...compacted);
       this.event(active, "context_compacted", {
@@ -698,6 +814,11 @@ export class AgentEngine {
     // Stopped by hand, the user knows. Everything else stays in sight until they have looked.
     const unseen = !active.run.quiet && !active.compactOnly && !(status === "stopped" && message === STOPPED_BY_USER);
     active.run.unseen = active.run.listed = unseen;
+    if (!active.compactOnly && status === "stopped" && message === STOPPED_BY_USER) active.run.endedBy = "user";
+    if (active.run.asks) {
+      delete active.run.asks;
+      this.options.onAsks?.(active.run.id, undefined);
+    }
     // Messages it never got to are given back, to be sent or dropped.
     const unsent = active.waiting.map((item) => item.message);
     active.waiting = [];
@@ -755,6 +876,10 @@ export class AgentEngine {
       const id = crypto.randomUUID();
       const aborted = () => {
         active.pending = undefined;
+        if (active.run.asks) {
+          delete active.run.asks;
+          this.options.onAsks?.(active.run.id, undefined);
+        }
         reject(signal.reason);
       };
       active.pending = {
@@ -767,6 +892,13 @@ export class AgentEngine {
         },
       };
       signal.addEventListener("abort", aborted, { once: true });
+      const asks: NonNullable<RunRecord["asks"]> = {
+        id,
+        kind,
+        text: kind === "question" ? String(data.question ?? "").slice(0, 200) : String(data.tool ?? "action"),
+      };
+      active.run.asks = asks;
+      this.options.onAsks?.(active.run.id, asks);
       this.setStatus(active, "awaiting_approval");
       this.event(
         active,
@@ -791,7 +923,7 @@ export class AgentEngine {
     if (!active.compactOnly) messages.push(
       {
         role: "user",
-        content: `${active.message}\n\nBrowser context: ${active.selectedTab ? `selected tab ID ${active.selectedTab}. Use it by default.` : "New Tab mode. No existing tab is selected and no tab has been created. If this task needs a webpage, call browser_navigate with newTab:true and the destination URL. Do not reuse an existing tab by default. For conversational messages, just answer without opening a tab."}${active.run.startedBy ? " Another Rove task started this one because the user asked it to. Before anything that buys, sends, posts, deletes or shares, ask the user." : ""}${active.interrupted && active.history.length ? " The user interrupted the task above to say this. Take it into account and carry on with that task from where it was, unless this asks for something else. The page may have changed since, so read it before using a ref from before." : active.history.length ? " This is a follow-up in the same chat. Earlier actions are done: do not repeat them. The page may have changed since, so read it before using a ref from before." : ""}`,
+        content: `${active.message}\n\nBrowser context: ${active.selectedTab ? `selected tab ID ${active.selectedTab}. Use it by default.` : "New Tab mode. No existing tab is selected and no tab has been created. If this task needs a webpage, call browser_navigate with newTab:true and the destination URL. Do not reuse an existing tab by default. For conversational messages, just answer without opening a tab."}${active.onlyAsked ? " Another Rove session, your main session, started this one because the user asked it to. message_session with session \"main\" reaches it, for a question or something it should know now; it can get your final answer without that. Before anything that buys, sends, posts, deletes or shares, ask the user." : ""}${active.interrupted && active.history.length ? " The user interrupted the task above to say this. Take it into account and carry on with that task from where it was, unless this asks for something else. The page may have changed since, so read it before using a ref from before." : active.history.length ? " This is a follow-up in the same chat. Earlier actions are done: do not repeat them. The page may have changed since, so read it before using a ref from before." : ""}`,
       },
     );
     active.turnMessage = active.compactOnly ? undefined : messages.at(-1);
@@ -885,8 +1017,19 @@ export class AgentEngine {
         selectedTabId: active.selectedTab,
         apiKeyConfigured: !!key,
       });
-      const tools = getModelTools(settings);
-      const actions = new Set(getTools(settings).map((tool) => tool.name));
+      let tools: ToolDefinition[] = [], actions = new Set<string>(), family = "";
+      const { disabledTools } = settings;
+      /** The tools for other sessions come and go with those; everything else stays as the task began. */
+      const fitTools = () => {
+        const { hidden, shown } = this.familyOf(active), key = `${hidden}|${shown}`;
+        if (key === family) return;
+        family = key;
+        settings.disabledTools = [...disabledTools, ...hidden];
+        settings.familyTools = shown;
+        tools = getModelTools(settings);
+        actions = new Set(getTools(settings).map((tool) => tool.name));
+      };
+      fitTools();
       if (active.compactOnly) {
         await this.compactHistory(active, messages, settings, modelInfo, tools, {
           inputBudget: modelInfo?.workingInputBudget,
@@ -1050,6 +1193,8 @@ export class AgentEngine {
       for (let step = firstStep; step < endStep; step++) {
         signal.throwIfAborted();
         this.deliver(active, active.waiting.filter((item) => item.when === "now"), messages, settings.vision);
+        this.deliverPeers(active, messages);
+        fitTools();
         const policy: ContextPolicy = { inputBudget: workingInputBudget, tokenRatio, maxInputTokens: modelInfo?.maxInputTokens };
         const asked = active.compactRequest;
         active.compactRequest = undefined;
@@ -1301,6 +1446,11 @@ export class AgentEngine {
           // Sent while the answer was being written, or left for now: the chat goes on by itself.
           const next = active.waiting.filter((item) => item.when === "now");
           if (!next.length && active.waiting.length) next.push(active.waiting[0]);
+          if (active.inbox.length) {
+            this.deliverPeers(active, messages);
+            endStep = Math.max(endStep, step + 1 + Math.min(maxSteps, 30));
+            continue;
+          }
           if (next.length) {
             if (next[0].when === "next") {
               acted = answerChecks = 0;
@@ -1435,7 +1585,7 @@ export class AgentEngine {
                   signal,
                 );
                 actionExecuted = true;
-                if (isToolRisky(name, settings) && !MOVES_ONLY.has(name) && name !== "start_task" && !(name === "browser_downloads" && args.action === "list")) acted++;
+                if (isToolRisky(name, settings) && !MOVES_ONLY.has(name) && !(ORCH_TOOLS as readonly string[]).includes(name) && !(name === "browser_downloads" && args.action === "list")) acted++;
                 // The action opened another page: read it now. The model would otherwise spend its
                 // whole next request asking for exactly this snapshot.
                 const holdBack = (site: string) => {
@@ -1545,7 +1695,7 @@ export class AgentEngine {
                 "browser_webmcp_tools",
                 "browser_screenshot",
                 "ask_user",
-                "start_task",
+                ...ORCH_TOOLS,
                 "web_search",
               ].includes(name);
             if (shouldCapture) {

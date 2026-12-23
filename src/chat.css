@@ -798,9 +798,6 @@
 .app-shell .session.selected {
   background: var(--accent-soft);
 }
-.app-shell .session.child {
-  margin-left: 14px;
-}
 .app-shell .session-line {
   display: flex;
   align-items: center;
@@ -814,10 +811,11 @@
   min-height: 30px;
   text-align: left;
 }
-.app-shell .child-mark {
+.app-shell .session-handle {
   flex: none;
-  margin-right: -3px;
   color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 .app-shell .session-state {
   display: grid;
@@ -911,9 +909,6 @@
   /* A long line of tabs runs out softly on both sides; unscrolled, the left side is empty anyway. */
   mask-image: linear-gradient(90deg, transparent, #000 14px, #000 calc(100% - 14px), transparent);
 }
-.app-shell .session.child .session-tabs {
-  padding-left: 40px;
-}
 .app-shell .sessions.only-tabs {
   padding: 0;
   background: none;
@@ -973,6 +968,181 @@
   .app-shell .session.running .session-state {
     animation: none;
   }
+}
+/* Subs hang on a thin line under the session they work for. */
+.app-shell .session-group {
+  min-width: 0;
+}
+.app-shell .session-subs {
+  margin: 0 0 4px 14px;
+  padding: 0 0 0 6px;
+  border-left: 1px solid var(--line);
+  list-style: none;
+}
+.app-shell .session-fold {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0 0 2px 8px;
+  padding: 3px 8px 3px 4px;
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.app-shell .session-fold:hover {
+  color: var(--ink);
+}
+.app-shell .session-fold > svg {
+  transition: transform 160ms;
+}
+.app-shell .session-fold[aria-expanded="false"] > svg {
+  transform: rotate(-90deg);
+}
+.app-shell .session-waits {
+  flex: none;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.app-shell .session.queued .session-state {
+  width: 10px;
+  height: 10px;
+  margin: 2px;
+  border: 1.5px solid var(--dot-idle);
+  border-radius: 50%;
+}
+/* Whose work a chat is, and the sessions it has started. */
+.app-shell .came-from {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.app-shell .came-from > svg,
+.app-shell .came-from > span {
+  flex: none;
+}
+.app-shell .came-from > u {
+  overflow: hidden;
+  color: var(--ink);
+  text-decoration-color: var(--line);
+  text-overflow: ellipsis;
+  text-underline-offset: 3px;
+  white-space: nowrap;
+}
+.app-shell .session-cards {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  margin: 0 0 16px;
+  padding: 0;
+  list-style: none;
+}
+.app-shell .session-card {
+  padding: 0;
+  background: var(--panel);
+}
+.app-shell .session-card-open {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 38px;
+  padding: 6px 14px;
+  border-radius: 14px;
+  font-size: 13px;
+  text-align: left;
+}
+.app-shell .session-card-open:hover {
+  background: var(--accent-soft);
+}
+.app-shell .session-card-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.app-shell .session-card small {
+  flex: none;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.app-shell .session-asks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 14px 11px 36px;
+  font-size: 13px;
+}
+.app-shell .session-asks > p {
+  flex: 1 0 100%;
+  margin: 0 0 2px;
+  overflow-wrap: anywhere;
+}
+.app-shell .session-asks > button {
+  padding: 5px 14px;
+  border-radius: 999px;
+  background: var(--field);
+  font-weight: 600;
+}
+.app-shell .session-asks > .session-allow {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+/* What another session wrote into this chat. */
+.app-shell .peer-note {
+  width: fit-content;
+  max-width: 92%;
+  margin: 4px 0 14px;
+  padding: 10px 14px 11px;
+  border-radius: 6px 18px 18px;
+  background: var(--panel);
+  font-size: 13.5px;
+}
+.app-shell .peer-from {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.app-shell .peer-from > svg {
+  flex: none;
+  color: var(--accent);
+}
+.app-shell .peer-from > svg.up {
+  transform: scaleY(-1);
+}
+.app-shell .peer-from > strong {
+  flex: none;
+  color: var(--ink);
+  font-weight: 600;
+}
+.app-shell .peer-from > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.app-shell .peer-from > time {
+  flex: none;
+  white-space: nowrap;
+}
+.app-shell .peer-note summary {
+  cursor: pointer;
+}
+.app-shell .peer-note details[open] > summary {
+  color: var(--muted);
+  font-size: 12px;
+}
+.app-shell .peer-note p {
+  margin: 0;
+}
+.app-shell .peer-note p + p {
+  margin-top: 8px;
 }
 /* An answer that Rove revised by itself: kept, out of the way of the one that counts. */
 .app-shell .replaced-answer {
