@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { memo, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Box,
@@ -21,7 +21,7 @@ export const tokenCount = (count: number) =>
     : count >= 1000
       ? `${(count / 1000).toFixed(1).replace(/\.0$/, "")}k`
       : String(count);
-export default function ModelPicker({
+export default memo(function ModelPicker({
   model,
   onSelect,
   label,
@@ -93,10 +93,10 @@ export default function ModelPicker({
   useEffect(() => {
     if (popup.open) searchRef.current?.focus();
   }, [popup.open]);
-  const showProviders = new Set(models.map(model => model.providerId)).size > 1;
+  const showProviders = popup.open && new Set(models.map(model => model.providerId)).size > 1;
   const isCurrent = (info: ModelInfo) =>
     info.id === model && (!providerId || info.providerId === providerId);
-  const filtered = models.filter(
+  const filtered = !popup.open ? [] : models.filter(
     (info) =>
       (choices
         ? !freeOnly || info.free
@@ -240,4 +240,4 @@ export default function ModelPicker({
         )}
     </>
   );
-}
+});

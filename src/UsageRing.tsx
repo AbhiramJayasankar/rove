@@ -1,4 +1,4 @@
-import { useId, useEffect } from "react";
+import { memo, useId, useEffect, useMemo } from "react";
 import { createPortal } from "react-dom";
 import type { ModelInfo, RunRecord } from "../shared/types";
 import { chatUsage } from "../shared/usage";
@@ -7,7 +7,7 @@ import { usePopover } from "./Popover";
 import { speedText } from "./ui";
 import { useT } from "./i18n";
 const format = (value: number) => value.toLocaleString();
-export default function UsageRing({
+export default memo(function UsageRing({
   run,
   model,
   connected,
@@ -30,11 +30,14 @@ export default function UsageRing({
   useEffect(() => {
     if (popup.open) popup.panel.current?.focus();
   }, [popup.open]);
-  const usage = chatUsage(run?.events || [], model, baseline);
-  const responses = (run?.events || []).filter((event) => event.type === "model_response");
-  const outTokens = responses.reduce((sum, event) => sum + (Number(event.data.usage?.completion_tokens) || 0), 0);
-  const outSeconds = responses.reduce((sum, event) => sum + (Number(event.data.usage?.completion_tokens) > 0 ? Number(event.data.durationMs) || 0 : 0), 0) / 1000;
-  const speed = outTokens > 0 && outSeconds > 0 ? outTokens / outSeconds : null;
+  const events = run?.events;
+  const usage = useMemo(() => chatUsage(events || [], model, baseline), [events, model, baseline]);
+  const speed = useMemo(() => {
+    const responses = (events || []).filter((event) => event.type === "model_response");
+    const outTokens = responses.reduce((sum, event) => sum + (Number(event.data.usage?.completion_tokens) || 0), 0);
+    const outSeconds = responses.reduce((sum, event) => sum + (Number(event.data.usage?.completion_tokens) > 0 ? Number(event.data.durationMs) || 0 : 0), 0) / 1000;
+    return outTokens > 0 && outSeconds > 0 ? outTokens / outSeconds : null;
+  }, [events]);
   const percent = Math.min(100, (usage.current / usage.contextWindow) * 100);
   const total = (value: number, reports: number) =>
     usage.requests && !reports
@@ -174,4 +177,4 @@ export default function UsageRing({
         )}
     </>
   );
-}
+});
