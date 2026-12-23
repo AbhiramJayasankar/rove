@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   useMemo,
@@ -49,12 +50,15 @@ import { runToMarkdown } from "../shared/markdown";
 import type { AppState, RunRecord, Settings } from "../shared/types";
 import { api, json, toolTitle, type Action, type Page, type Shot } from "./ui";
 import { useT } from "./i18n";
+import { useStable } from "./fill";
 import { lastTabOf } from "./homeTab";
 type Props = {
   newChatVersion: number;
   state: AppState;
   setState: Dispatch<SetStateAction<AppState | null>>;
   run?: RunRecord;
+  /** The newest events of a long chat whose events are still being read. */
+  chatEnd?: RunRecord;
   activeRun?: RunRecord;
   busy: boolean;
   pending: string;
@@ -79,6 +83,7 @@ export default function Workbench({
   state,
   setState,
   run,
+  chatEnd,
   activeRun,
   busy,
   pending,
@@ -104,14 +109,18 @@ export default function Workbench({
   const attachments = attachDrafts[draftId] || [];
   const setAttachments = (items: Attachment[]) =>
     setAttachDrafts((previous) => ({ ...previous, [draftId]: items }));
-  const tabs = state.bridge.tabs.filter((tab) => {
-    try {
-      const url = new URL(tab.url);
-      return ["http:", "https:", "file:"].includes(url.protocol);
-    } catch {
-      return false;
-    }
-  });
+  const tabs = useMemo(
+    () =>
+      state.bridge.tabs.filter((tab) => {
+        try {
+          const url = new URL(tab.url);
+          return ["http:", "https:", "file:"].includes(url.protocol);
+        } catch {
+          return false;
+        }
+      }),
+    [state.bridge.tabs],
+  );
   const isOpen = (id: number | null | undefined): id is number =>
     typeof id === "number" && tabs.some((tab) => tab.id === id);
   const [tabId, setTabId] = useState<number | undefined>(
@@ -165,6 +174,12 @@ export default function Workbench({
   }, [retryEditRequested, activityView]);
   const follows = useRef(true);
   const followsBrowser = useRef(true);
+  // Another chat opens at its end. Known before it renders, as that decides what it renders first.
+  const followed = useRef(run?.id);
+  if (followed.current !== run?.id) {
+    followed.current = run?.id;
+    follows.current = true;
+  }
   const browserRef = useRef<HTMLElement>(null);
   // Newest screenshot of each tab, from every chat this page has loaded. Chats that are not shown
   // drop their events, so remember where their screenshots are (a few numbers each, no pictures).
@@ -208,9 +223,11 @@ export default function Workbench({
   // arrive after every action, so the preview shows the newest one instead of failing.
   const workingRun = tabId !== undefined ? state.tabChats?.[String(tabId)] : undefined;
   const tabBusy = !!workingRun && state.activeRunIds.includes(workingRun);
+  /** What the conversation shows. */
+  const chat = chatEnd ?? run;
   // Why a chat stopped, when it was not the person's own Stop.
   const stopMessage = run?.status === "stopped"
-    ? run.events.findLast((e) => e.type === "status" && e.data.status === "stopped")?.data.message
+    ? chat!.events.findLast((e) => e.type === "status" && e.data.status === "stopped")?.data.message
     : undefined;
   const stopReason = typeof stopMessage === "string" && stopMessage !== "Stopped by the user." ? stopMessage : "";
   const pause = (run?.events || [])
@@ -317,10 +334,10 @@ export default function Workbench({
     setManualShot(null);
     if (followsBrowser.current && runShot?.tabId) setTabId(runShot.tabId);
   }, [shots.length, run?.id]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (follows.current && scrollRef.current)
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-  }, [run?.events.length, activityView, visible]);
+  }, [chat?.events.length, activityView, visible]);
   async function startRun(message = prompt, editMessageId?: number) {
     if (!message.trim()) return false;
     let saved = false;
@@ -409,6 +426,37 @@ export default function Workbench({
       setPrompt("");
     });
   }
+  // The chat and the trace render only when what they show changes: what they are given has to stay
+  // the same while someone types.
+  const editMessage = useStable((id: number, message: string) => startRun(message, id));
+  const reply = useStable((message: string) =>
+    action("reply", async () => {
+      await api(`/api/runs/${run!.id}/reply`, {
+        method: "POST",
+        body: json({ message }),
+      });
+    }),
+  );
+  const exportMarkdown = useStable(() => {
+    void action("export-markdown", async () => {
+      const record = await api<RunRecord>(`/api/runs/${run!.id}?compact=1`);
+      await downloadText(
+        runToMarkdown(record, (name, args) => toolTitle(name, args, t), { app: "Rove", version: __APP_VERSION__ }),
+        `rove-chat-${record.id.slice(0, 8)}.md`,
+        "text/markdown",
+      );
+    });
+  });
+  const exportRun = useStable(() => {
+    void action("export-run", async () => {
+      const record = await api<RunRecord>(
+        `/api/runs/${run!.id}/export`,
+      );
+      await downloadJson(record, `rove-run-${record.id}.json`);
+    });
+  });
+  const selectModel = useStable((model: string, _context?: number, providerId?: string) => runOptions({ model, providerId }));
+  const compactNow = useStable(() => void compactChat());
   const canRun =
     !!prompt.trim() &&
     !!state.settings.model &&
@@ -592,41 +640,24 @@ export default function Workbench({
                   events={run.events}
                   runId={run.id}
                   exportPending={!!pending}
-                  onExportMarkdown={() => {
-                    void action("export-markdown", async () => {
-                      const record = await api<RunRecord>(`/api/runs/${run.id}?compact=1`);
-                      await downloadText(
-                        runToMarkdown(record, (name, args) => toolTitle(name, args, t), { app: "Rove", version: __APP_VERSION__ }),
-                        `rove-chat-${run.id.slice(0, 8)}.md`,
-                        "text/markdown",
-                      );
-                    });
-                  }}
-                  onExport={() => {
-                    void action("export-run", async () => {
-                      const record = await api<RunRecord>(
-                        `/api/runs/${run.id}/export`,
-                      );
-                      await downloadJson(record, `rove-run-${run.id}.json`);
-                    });
-                  }}
+                  onExportMarkdown={exportMarkdown}
+                  onExport={exportRun}
+                  scroller={scrollRef}
+                  follows={follows}
                 />
               ) : (
                 <Conversation
                   editorRef={conversationRef}
-                  key={`${run.id}:${run.revision || 0}`}
-                  run={run}
+                  // Anew once the events are here: until then there is only the first message.
+                  key={`${run.id}:${run.revision || 0}:${chat!.events.length ? "" : "reading"}`}
+                  run={chat!}
+                  partial={!!chatEnd}
                   disabled={busy || !!pending}
-                  onEdit={(id, message) => startRun(message, id)}
+                  onEdit={editMessage}
                   replyPending={!!pending}
-                  onReply={(message) =>
-                    action("reply", async () => {
-                      await api(`/api/runs/${run!.id}/reply`, {
-                        method: "POST",
-                        body: json({ message }),
-                      });
-                    })
-                  }
+                  onReply={reply}
+                  scroller={scrollRef}
+                  follows={follows}
                 />
               )}
               {run.status === "stopped" && (
@@ -767,7 +798,7 @@ export default function Workbench({
                   : undefined
               }
               disabled={busy || pending === "run-options"}
-              onSelect={(model, _context, providerId) => runOptions({ model, providerId })}
+              onSelect={selectModel}
             />
 
             {reasoningChoices.length > 1 && <ChoiceMenu
@@ -812,7 +843,7 @@ export default function Workbench({
               connected={streamConnected}
               baseline={state.contextBaseline}
               autoCompact={state.settings.autoCompact}
-              onCompact={run && !pending ? () => compactChat() : undefined}
+              onCompact={run && !pending ? compactNow : undefined}
             />
             <AttachButton
               tabId={tabId}

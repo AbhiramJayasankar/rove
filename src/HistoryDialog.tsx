@@ -1,21 +1,43 @@
-import { useState, type RefObject } from "react";
+import { memo, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
 import { Search, X } from "lucide-react";
 import type { RunRecord } from "../shared/types";
 import { statusLabels } from "./ui";
 import { useT } from "./i18n";
 
-export default function HistoryDialog({
-  dialogRef,
+export type HistoryHandle = { open: () => void };
+/** While it is closed it does not follow the list of chats, which changes with every step of a task. */
+const History = memo(HistoryDialog, (before, after) => !after.open && !before.open);
+export default function HistoryPanel({ handle, ...props }: {
+  handle: Ref<HistoryHandle>;
+  runs: RunRecord[];
+  selectedId: string | null;
+  onSelect: (id: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  useImperativeHandle(handle, () => ({ open: () => setOpen(true) }), []);
+  return <History {...props} open={open} onClosed={() => setOpen(false)} />;
+}
+function HistoryDialog({
+  open,
+  onClosed,
   runs,
   selectedId,
   onSelect,
 }: {
-  dialogRef: RefObject<HTMLDialogElement | null>;
+  open: boolean;
+  onClosed: () => void;
   runs: RunRecord[];
   selectedId: string | null;
   onSelect: (id: string) => void;
 }) {
   const [query, setQuery] = useState("");
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  // Its content is made the first time it opens, and stays, with its place in the list.
+  const used = useRef(false);
+  used.current ||= open;
+  useLayoutEffect(() => {
+    if (open && !dialogRef.current?.open) dialogRef.current?.showModal();
+  }, [open]);
   const t = useT();
   const filtered = runs.filter((run) =>
     run.prompt.toLowerCase().includes(query.toLowerCase()),
@@ -25,11 +47,15 @@ export default function HistoryDialog({
       ref={dialogRef}
       className="history-dialog"
       aria-label={t("Task history")}
-      onClose={() => setQuery("")}
+      onClose={() => {
+        setQuery("");
+        onClosed();
+      }}
       onClick={(event) => {
         if (event.target === event.currentTarget) dialogRef.current?.close();
       }}
     >
+      {used.current && <>
       <div className="dialog-heading">
         <h2>{t("History")}</h2>
         <button
@@ -81,6 +107,7 @@ export default function HistoryDialog({
           </p>
         )}
       </div>
+      </>}
     </dialog>
   );
 }

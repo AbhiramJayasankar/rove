@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   CalendarClock,
@@ -18,9 +18,11 @@ import { DEFAULT_SETTINGS, GEMINI_STUDIO_BASE_URL, VERTEX_EXPRESS_BASE_URL } fro
 import { api, json, type Action, type Page, type SettingsPage } from "./ui";
 import { RuntimeEventSource as EventSource } from "./transport";
 import Workbench from "./Workbench";
-import Configuration from "./Configuration";
-import HistoryDialog from "./HistoryDialog";
-import Schedules from "./Schedules";
+import HistoryPanel, { type HistoryHandle } from "./HistoryDialog";
+import { lazy, whenIdle } from "./lazy";
+import { markdown } from "./markdown";
+import { awaitState, startState } from "./start";
+import { joinEnd, shareTools } from "./events";
 import { useAppearance } from "./theme";
 import { readVisibleModels } from "./modelVisibility";
 import ActiveTasks from "./ActiveTasks";
@@ -28,6 +30,15 @@ import { useHomeTab } from "./homeTab";
 import { useT } from "./i18n";
 
 const MAX_TASKS = 3;
+/** A chat with more events than this first shows its newest ones, while the rest is read. */
+const LONG_CHAT = 400;
+const CHAT_END = 200;
+const providerNameOf = (state: Pick<AppState, "providers" | "activeProviderId">) =>
+  state.providers.find((provider) => provider.id === state.activeProviderId)?.name || "Provider";
+/** Settings and the schedule list are read when they are first opened, or once the page is idle. */
+const configuration = lazy(() => import("./Configuration"));
+const schedules = lazy(() => import("./Schedules"));
+const partOf = (page: Page) => (page === "workbench" ? undefined : page === "schedules" ? schedules : configuration);
 /** JSON with sorted keys, to compare a settings draft with the saved settings. */
 function stableJson(value: unknown): string {
   return JSON.stringify(value, (_key, item) =>
@@ -89,12 +100,27 @@ export default function App() {
   const appearance = useAppearance();
   const theme = appearance.mode;
   const t = useT();
-  const historyDialog = useRef<HTMLDialogElement>(null);
-  const [state, setState] = useState<AppState | null>(null);
-  const [draft, setDraft] = useState<Settings>(DEFAULT_SETTINGS);
-  const [providerName, setProviderName] = useState("");
-  const providerRef = useRef<string | undefined>(undefined);
-  const [page, setPage] = useState<Page>("workbench");
+  const historyDialog = useRef<HistoryHandle>(null);
+  // Usually here before the first render; otherwise "Connecting…" shows until it is.
+  const [atStart] = useState(startState);
+  const [state, setState] = useState<AppState | null>(atStart ?? null);
+  const [draft, setDraft] = useState<Settings>(atStart?.settings ?? DEFAULT_SETTINGS);
+  const [providerName, setProviderName] = useState(() => (atStart ? providerNameOf(atStart) : ""));
+  const providerRef = useRef<string | undefined>(atStart?.activeProviderId);
+  const [page, showPage] = useState<Page>("workbench");
+  const nextPage = useRef<Page>("workbench");
+  /** Shows a page, keeping the present one on screen for the moment the new one takes to read. */
+  function setPage(next: Page) {
+    nextPage.current = next;
+    const part = partOf(next);
+    if (!part || part.get()) return showPage(next);
+    part.load().then(
+      () => { if (nextPage.current === next) showPage(next); },
+      (e) => setError(e instanceof Error ? e.message : String(e)),
+    );
+  }
+  const Configuration = configuration.get()?.default;
+  const Schedules = schedules.get()?.default;
   const settingsOpen = page !== "workbench" && page !== "schedules";
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [newChatVersion, setNewChatVersion] = useState(0);
@@ -111,17 +137,22 @@ export default function App() {
   const selectedRef = useRef<string | null>(null);
   const reconciling = useRef(false);
   const reconcileRef = useRef<() => Promise<void>>(async () => {});
-  useEffect(() => {
+  useLayoutEffect(() => {
     stateRef.current = state;
     selectedRef.current = selectedId;
   });
   const run = state?.runs.find((r) => r.id === selectedId);
+  /** The newest part of a long chat, on screen until the whole of it is here. */
+  const [chatEnd, setChatEnd] = useState<RunRecord | null>(null);
+  /** The chat being read right now, and whether something asked to compare it meanwhile. */
+  const reading = useRef<{ id: string; again: boolean } | null>(null);
   const activeIds = activeIdsOf(state);
   const busy = !!run && activeIds.includes(run.id) && ["running", "awaiting_approval"].includes(run.status);
   const activeRun = busy ? run : undefined;
   const atCapacity = activeIds.length >= MAX_TASKS;
   const [runModes, setRunModes] = useState<Record<string, Settings["approvalMode"]>>({});
   function mergeRun(incoming: RunRecord) {
+    whenIdle(() => shareTools(incoming.events));
     setState((previous) => {
       if (!previous) return previous;
       const existing = previous.runs.find((r) => r.id === incoming.id);
@@ -163,6 +194,11 @@ export default function App() {
       for (const id of wanted) {
         const stored = fresh.runs.find((r) => r.id === id);
         if (!stored) continue;
+        // On its way already: look again when it is here, rather than read a long chat twice.
+        if (reading.current?.id === id) {
+          reading.current.again = true;
+          continue;
+        }
         const mine = local.runs.find((r) => r.id === id);
         if (
           !mine ||
@@ -214,16 +250,26 @@ export default function App() {
       window.removeEventListener("focus", back);
     };
   }, []);
+  // Everything the first screen can do without: read it while nobody is waiting for it, so that it is
+  // there when it is asked for.
+  useEffect(() => {
+    if (!state) return;
+    return whenIdle(() => {
+      for (const part of [markdown, configuration, schedules]) void part.load().catch(() => {});
+    });
+  }, [!!state]);
   useEffect(() => {
     let source: EventSource | undefined;
     let cancelled = false;
-    api<AppState>("/api/state")
-      .then((initial) => {
+    (atStart ? Promise.resolve() : awaitState().then((initial) => {
+      if (cancelled) return;
+      setState(initial);
+      providerRef.current = initial.activeProviderId;
+      setDraft(initial.settings);
+      setProviderName(providerNameOf(initial));
+    }))
+      .then(() => {
         if (cancelled) return;
-        setState(initial);
-        providerRef.current = initial.activeProviderId;
-        setDraft(initial.settings);
-        setProviderName(initial.providers.find(provider => provider.id === initial.activeProviderId)?.name || "Provider");
         source = new EventSource("/api/events");
         source.onopen = () => setStreamConnected(true);
         source.onerror = () => setStreamConnected(false);
@@ -353,7 +399,9 @@ export default function App() {
           if (gap) setTimeout(() => void reconcileRef.current(), 0);
         };
         source.addEventListener("event", (event) => {
-          queued.push((event as MessageEvent).data);
+          const update: { runId: string; event: RunEvent } = (event as MessageEvent).data;
+          shareTools([update.event]);
+          queued.push(update);
           flushing ||= window.setTimeout(flush, 16);
         });
       })
@@ -389,18 +437,40 @@ export default function App() {
         : old,
     );
   }, [keepIds]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!selectedId) return;
     let cancelled = false;
-    api<RunRecord>(runPath(selectedId, stateRef.current?.runs.find((r) => r.id === selectedId)))
-      .then((record) => {
-        if (!cancelled) mergeRun(record);
-      })
-      .catch((e) => {
-        if (!cancelled) setError(e.message);
-      });
+    const mine = stateRef.current?.runs.find((r) => r.id === selectedId);
+    const read = (reading.current = { id: selectedId, again: false });
+    // An answer needs the Markdown parser: read both at once, and show the chat when both are here.
+    const parser = markdown.get() ? undefined : markdown.load().catch(() => {});
+    void (async () => {
+      try {
+        let end: RunRecord | undefined;
+        const last = mine?.lastEventId ?? 0;
+        if (!mine?.events.length && last > LONG_CHAT) {
+          end = await api<RunRecord>(`/api/runs/${selectedId}?compact=1&after=${last - CHAT_END}`);
+          await parser;
+          if (cancelled) return;
+          // It has to hold at least one whole turn, or there is nothing to show yet.
+          if (end.events.some((event) => event.type === "user_message")) setChatEnd(end);
+        }
+        const record = await api<RunRecord>(runPath(selectedId, mine));
+        await parser;
+        if (cancelled) return;
+        mergeRun(joinEnd(record, end));
+        setChatEnd(null);
+      } catch (e) {
+        if (!cancelled) setError(e instanceof Error ? e.message : String(e));
+      } finally {
+        if (reading.current === read) reading.current = null;
+        if (read.again && !cancelled) setTimeout(() => void reconcileRef.current(), 0);
+      }
+    })();
     return () => {
       cancelled = true;
+      if (reading.current === read) reading.current = null;
+      setChatEnd(null);
     };
   }, [selectedId]);
   // Which chat to show. The side panel shows the chat bound to the tab beside it, or a fresh chat for
@@ -409,7 +479,7 @@ export default function App() {
   const boundRaw = home.panel && home.tabId !== undefined ? state?.tabChats?.[String(home.tabId)] : undefined;
   const boundId = boundRaw && state?.runs.some((r) => r.id === boundRaw) ? boundRaw : null;
   const pagePlaced = useRef(false);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!state || !home.ready) return;
     if (home.panel) {
       if (boundId !== selectedRef.current) {
@@ -627,7 +697,7 @@ export default function App() {
             className="icon-button"
             aria-label={t("Task history")}
             title={t("History")}
-            onClick={() => historyDialog.current?.showModal()}
+            onClick={() => historyDialog.current?.open()}
           >
             <History size={18} />
           </button>
@@ -651,6 +721,7 @@ export default function App() {
             className={`icon-button ${settingsOpen ? "selected" : ""}`}
             aria-label={t("Settings")}
             title={t("Settings")}
+            onPointerEnter={() => void configuration.load().catch(() => {})}
             aria-pressed={settingsOpen}
             onClick={() =>
               !settingsOpen ? setPage("settings") : leaveSettings(() => setPage("workbench"))
@@ -706,6 +777,7 @@ export default function App() {
                 state={state}
                 setState={setState}
                 run={run}
+                chatEnd={run && !run.events.length && chatEnd?.id === run.id ? chatEnd : undefined}
                 activeRun={activeRun}
                 busy={busy}
                 pending={pending}
@@ -720,7 +792,7 @@ export default function App() {
                 visible={page === "workbench"}
               />
             </div>
-            {page === "schedules" && (
+            {page === "schedules" && Schedules && (
               <Schedules
                 state={state}
                 openRun={(id) => {
@@ -729,7 +801,7 @@ export default function App() {
                 }}
               />
             )}
-            {settingsOpen && (
+            {settingsOpen && Configuration && (
               <Configuration
                 appearance={appearance}
                 providerName={providerName}
@@ -777,8 +849,8 @@ export default function App() {
           </button>
         </div>
       </dialog>
-      <HistoryDialog
-        dialogRef={historyDialog}
+      <HistoryPanel
+        handle={historyDialog}
         runs={state?.runs || []}
         selectedId={selectedId}
         onSelect={(id) =>
