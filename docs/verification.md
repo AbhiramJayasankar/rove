@@ -38,6 +38,7 @@ npm run test:e2e
 | `tests/extension/native.spec.ts`       | Actual worker/model/browser loop, streaming Stop, approvals/questions, worker restart recovery, lost debugger detection and fresh-task reconnection without replay |
 | `tests/extension/tools.spec.ts`        | Cross-origin frames, refs/pagination, native pointer/keyboard operations, dialogs, navigation/history, screenshots and protected target rejection                                |
 | `tests/extension/reading.spec.ts` | The page reader against the one in 2.15.0, both in the same page: nothing lost or changed without a reason on 150 generated documents, sizes and correctness on 21 pages built like real sites, each naming, state, ordering and leaving-out rule, and the time a big page takes |
+| `tests/extension/names.spec.ts` | Names, roles and states against Chrome's own accessibility tree, on the 21 pages built like real sites and 3 of less usual controls, on 13 pages of the web standards' naming tests, and on plain links, buttons and fields of 60 generated pages: any difference that is not a known one fails |
 | `tests/extension/ui.spec.ts`           | Unsaved connection discovery, composer controls, custom keyboard menus, trace, history, light/dark persistence, 320/360/400/1280px layouts, full-browser credential persistence, key clearing, anchored menus/ring, chronological follow-ups and settings-return draft preservation                    |
 
 The browser-core suite has been run successfully during implementation. The real extension suites use local pages and an OpenAI-compatible fixture, allowing reproducible checks without paid credentials. They exercise native browser effects and inspect the resulting page rather than substituting a fake browser transport.
@@ -63,6 +64,11 @@ Black or blank tab after switching to it (fixed in 2.6.2). Measured on 2026-11-1
 
 - **Speed:** milliseconds inside the page for one read, median of 15 in turns with the old reader, each sent as new text as Rove does. `big.ts` builds the pages. Timings of one GitHub runner vary by 10 to 20% between runs; the ratio is what to compare.
 - **Samples:** `pages.ts` holds 21 pages written by hand to be built like common sites (search results, mail, docs, shop, tables, forums, app shells, a long article, web components, pop-ups just opened). They are not downloads of real sites. In each, the controls a person would name are marked with that name and the states that show; a control counts as right when one line of the list that is it, holds it or goes where it goes has the name and every state. The characters are the whole read as a model gets it, each reader with its own version's formatting.
+
+`npx playwright test names` compares what the reader says about each control with Chrome's accessibility tree (`Accessibility.getFullAXTree`).
+
+- **When it fails,** it prints each new difference with the element and what is around it. Fix the reader, or, if a model is better served by what Rove says, add the kind and the reason to `KEPT` in `tests/extension/reading/chrome.ts`. `reading/kept.json` counts the known ones on each page; when those counts change for a good reason, the test prints the new content to paste. A new Chrome can change them too.
+- **Pages:** 13 files of web-platform-tests, unchanged, with their licence and source in `tests/extension/reading/wpt`. To run against all of its `accname` and `html-aam` pages, check that repository out and set `WPT=<folder>`.
 
 ## Voice input verification
 
