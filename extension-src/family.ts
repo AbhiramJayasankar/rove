@@ -244,26 +244,13 @@ export class Family {
   }
 
   private nextHandle(parent: RunRecord, kind: "sub" | "separate"): string {
-    const all = this.deps.all();
-    if (kind === "separate") {
-      // Unique across the whole tree (and globally among separate sessions to avoid ambiguity).
-      let max = 0;
-      for (const run of all) {
-        const match = /^x(\d+)$/i.exec(run.handle ?? "");
-        if (match) max = Math.max(max, Number(match[1]));
-      }
-      return `x${max + 1}`;
-    }
-    const prefix = parent.startedBy && isSub(parent) && parent.handle ? `${parent.handle}.` : "s";
-    const escaped = prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const re = new RegExp(`^${escaped}(\\d+)$`, "i");
-    let max = parent.started ?? 0;
-    for (const run of all) {
-      if (run.startedBy !== parent.id || !isSub(run)) continue;
-      const match = re.exec(run.handle ?? "");
-      if (match) max = Math.max(max, Number(match[1]));
-    }
-    return `${prefix}${max + 1}`;
+    const prefix = kind === "separate" ? "x" : isSub(parent) && parent.handle ? `${parent.handle}.` : "s";
+    // Numbered for each kind, and never twice: a deleted session's name could still stand in the conversation.
+    const last = Math.max(parent.lastHandle?.[kind] ?? 0, ...this.deps.all()
+      .filter((run) => run.startedBy === parent.id && run.handle?.startsWith(prefix))
+      .map((run) => Number(run.handle!.slice(prefix.length)) || 0));
+    parent.lastHandle = { ...parent.lastHandle, [kind]: last + 1 };
+    return `${prefix}${last + 1}`;
   }
 
   private waitsForLabels(run: RunRecord): string[] {
@@ -558,7 +545,7 @@ export class Family {
       ? args.sessions.map((ref) => {
           const target = this.resolve(parentId, ref);
           if (target.startedBy !== parentId || !isSub(target))
-            throw new Error(`${ref} is not one of your sub-sessions.`);
+            throw new Error(`${ref} is not one of your sub-sessions. A separate session keeps its answer: there is nothing to wait for.`);
           return target;
         })
       : allSubs.filter((run) => !this.isEnded(run) || run.reportTo?.includes(parentId));

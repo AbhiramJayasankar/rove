@@ -294,7 +294,7 @@ export const BUILTIN_TOOLS: ToolDefinition[] = [
     {
       prompt: { type: "string", minLength: 1, maxLength: 8000 },
       kind: { enum: ["sub", "separate"] },
-      after: { type: "array", items: str, maxItems: 12, description: "Handles." },
+      after: { type: "array", items: str, maxItems: 12, description: "Names of subs to wait for, such as s1; it starts by itself once they are done, with their results." },
       copy: { type: "boolean" },
       model: { type: "string", maxLength: 200 },
     },

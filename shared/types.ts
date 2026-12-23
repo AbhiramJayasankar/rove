@@ -159,6 +159,8 @@ export interface RunRecord {
   kind?: "sub" | "separate";
   /** What the session that started this one calls it: "s1", "s1.1", "x1". */
   handle?: string;
+  /** The last number given to a session it started, for each kind. */
+  lastHandle?: { sub?: number; separate?: number };
   /** How many sessions it has started (legacy/counter). */
   started?: number;
   /** Session IDs that receive this session's next result. */

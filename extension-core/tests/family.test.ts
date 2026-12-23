@@ -182,6 +182,15 @@ describe("tool definitions and offering", () => {
 });
 
 describe("handles, resolver, nesting and start_session", () => {
+  it("numbers subs and separate ones apart, and gives no name twice", async () => {
+    const { family, add, runs } = setup({ maxAtOnce: 10 });
+    add("m");
+    const names: string[] = [];
+    for (const kind of ["sub", "separate", "sub"] as const) names.push((await family.start("m", { prompt: "x", kind })).session);
+    expect(names).toEqual(["s1", "x1", "s2"]);
+    for (const [id, run] of runs) if (run.handle === "s2") runs.delete(id); // Deleted from the history.
+    expect((await family.start("m", { prompt: "x", kind: "sub" })).session).toBe("s3");
+  });
   it("assigns s1, s2, s1.1, x1 handles and caps nesting at level 3", async () => {
     const { family, add, runs } = setup({ maxAtOnce: 10 });
     add("m");

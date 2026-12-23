@@ -2,6 +2,12 @@ const e=`# Changelog
 
 Rove follows [semantic versioning](https://semver.org). The version lives in \`package.json\`; the build copies it into the extension manifest and the app.
 
+## 2.19.1 - 2026-12-23
+
+### Fixed
+- Sub-sessions and separate ones are numbered apart: s1, s2 and x1, without gaps.
+- The model is told what waiting for another session does, so it uses it instead of keeping the order by hand.
+
 ## 2.19.0 - 2026-12-23
 
 ### Added
