@@ -3,6 +3,11 @@ export function readResult(content: string): any {
   try {
     return JSON.parse(content);
   } catch {}
+  // Open tabs, one a line.
+  if (/^\d+ tabs?: /.test(content))
+    return [...content.matchAll(/^\[(\d+)\](\*?) ("(?:[^"\\]|\\.)*") (\S*)(.*)$/gm)].map(([, id, active, title, url, rest]) => ({
+      id: Number(id), active: !!active, title: JSON.parse(title), url, controllable: !rest.includes("(cannot be controlled)"), busyWithAnotherTask: rest.includes("(busy with another task)"),
+    }));
   // An action that opened a page is JSON, then that page's snapshot.
   const [head, page] = content.split("\n\nThe page it opened:\n");
   if (page !== undefined) return { ...JSON.parse(head), ...readResult(page) };

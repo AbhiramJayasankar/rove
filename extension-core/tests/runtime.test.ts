@@ -75,6 +75,8 @@ async function start(prompt: string, tabId: number | null) {
 let tabRemoved: (tabId: number) => void = () => {};
 let tabCreated: (tab: Partial<chrome.tabs.Tab>) => void = () => {};
 let openTabs: number[] = [];
+let tabActivated: (info: { windowId: number; tabId: number }) => void = () => {};
+const tabUpdate = vi.fn(async (_id: number, _change: any) => ({}));
 let storage: Record<string, any> = {};
 let actionClicked: (tab: { id?: number }) => void = () => {};
 const sidePanel = { setPanelBehavior: vi.fn(async (_: any) => {}), setOptions: vi.fn(async (_: any) => {}), open: vi.fn(async (_: any) => {}) };
@@ -114,6 +116,8 @@ beforeEach(async () => {
     notifications,
     action: { onClicked: { addListener: (listener: typeof actionClicked) => { actionClicked = listener; } } },
     tabs: {
+      onActivated: { addListener: (listener: typeof tabActivated) => { tabActivated = listener; } },
+      update: tabUpdate,
       onRemoved: { addListener: (listener: (tabId: number) => void) => { tabRemoved = listener; } },
       onCreated: { addListener: (listener: typeof tabCreated) => { tabCreated = listener; } },
       query: async () => openTabs.map((id) => ({ id })),
@@ -357,6 +361,25 @@ describe("which tab a task works in", () => {
     const result = (await rpc(`/api/runs/${run.id}`)).events.find((event: any) => event.type === "tool_result" && event.data.name === "browser_click");
     expect(result.data.result).toMatchObject({ clicked: true, tabId: 7, openedTabs: [11] });
   });
+  it("knows a link's own tab without an opener: reads that one only, and gives the front back to the user's tab", async () => {
+    tabActivated({ windowId: 1, tabId: 9 });
+    vi.stubGlobal("chrome", { ...chrome, tabs: { ...chrome.tabs, get: async (id: number) => ({ id, url: id === 15 ? "https://example.com/notes" : "https://mail.example/inbox", active: id === 15, windowId: 1 }) } });
+    fixture.tabs.push({ id: 15, url: "https://example.com/notes", title: "Notes", windowId: 1 }, { id: 11, url: "https://mail.example/inbox", title: "Inbox", windowId: 1 });
+    fixture.perform.mockImplementation(async (action, args, claim) => {
+      claim(args.tabId);
+      if (action !== "browser_click") return { tabId: args.tabId, url: "https://example.com/notes", text: "notes", elements: [] };
+      // As in Chrome 159: no opener, no address yet. The other one is the user's own.
+      tabCreated({ id: 15, windowId: 1, active: true, groupId: -1, pendingUrl: "" });
+      tabCreated({ id: 11, windowId: 1, active: false, groupId: -1, pendingUrl: "https://mail.example/inbox" });
+      tabActivated({ windowId: 1, tabId: 15 });
+      return { clicked: true, tabId: args.tabId, [Symbol.for("rove.link")]: "https://example.com/notes" };
+    });
+    script([{ name: "browser_click", args: { tabId: 7, ref: "a:1" } }]);
+    const run = await rpc("/api/runs", "POST", { prompt: "click", tabId: 7 });
+    await vi.waitFor(async () => expect((await rpc(`/api/runs/${run.id}`)).status).toBe("awaiting_approval"));
+    expect(fixture.perform.mock.calls.filter(([action]) => action === "browser_snapshot").map(([, args]) => args.tabId)).toEqual([7, 15]); // The page the task began on, then the link's; never 11.
+    expect(tabUpdate.mock.calls).toEqual([[9, { active: true }]]);
+  });
   it("tabs opened while no task acts, or by reads, stay the user's", async () => {
     fixture.perform.mockImplementation(async (action, args, claim) => {
       claim(args.tabId);
@@ -481,7 +504,7 @@ describe("scheduled tasks", () => {
     await rpc("/api/schedules", "PUT", { id: saved.id, name: "Morning check", prompt: "Read the news", repeat: { kind: "hours", hours: 24, start: due } });
     await new Promise((resolve) => setTimeout(resolve, 400));
     alarmFired({ name: `rove-schedule:${saved.id}` });
-    await vi.waitFor(async () => expect((await rpc("/api/state")).schedules[0].lastRun?.outcome).toBe("running"));
+    await vi.waitFor(async () => expect((await rpc("/api/state")).schedules[0].lastRun?.outcome).toMatch(/^(running|awaiting_approval)$/)); // It asks its first question at once.
     const state = await rpc("/api/state");
     const runId = state.schedules[0].lastRun.runId;
     expect(state.activeRunIds).toContain(runId);
@@ -510,7 +533,7 @@ describe("scheduled tasks", () => {
     await new Promise((resolve) => setTimeout(resolve, 1600));
     alarmFired({ name: `rove-schedule:${saved.id}` });
     alarmFired({ name: `rove-schedule:${saved.id}` });
-    await vi.waitFor(async () => expect((await rpc("/api/state")).schedules[0].lastRun?.outcome).toBe("running"));
+    await vi.waitFor(async () => expect((await rpc("/api/state")).schedules[0].lastRun?.outcome).toMatch(/^(running|awaiting_approval)$/)); // It asks its first question at once.
     await new Promise((resolve) => setTimeout(resolve, 200));
     alarmFired({ name: `rove-schedule:${saved.id}` });
     await new Promise((resolve) => setTimeout(resolve, 200));

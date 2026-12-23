@@ -23,6 +23,14 @@ export function completionUrl(baseUrl: string): string {
   return url.href;
 }
 
+/** Most services reuse the unchanged start of a chat by themselves. Claude models do so only when asked;
+ *  without it, every step pays for the whole chat again. OpenRouter passes this on to Anthropic. */
+export function cacheHint(endpoint: string, model: string): Record<string, unknown> {
+  const host = new URL(endpoint).hostname;
+  return (host === "openrouter.ai" || host.endsWith(".openrouter.ai")) && /^~?anthropic\//.test(model)
+    ? { cache_control: { type: "ephemeral" } }
+    : {};
+}
 /** OpenCode Go and Zen reject requests without a per-conversation session ID, which they use to
  * route and cache prompts. Other providers never receive it. */
 export function sessionHeaders(endpoint: string, session?: string): Record<string, string> {
@@ -388,6 +396,7 @@ export async function complete(
           model.supportedParameters.includes("stream_options"))
           ? { stream_options: { include_usage: true } }
           : {}),
+        ...cacheHint(endpoint, settings.model),
         ...(tools.length
           ? {
               tools: tools.map(({ name, description, parameters }) => ({

@@ -18,7 +18,8 @@ export function normalizePattern(input: string): string | null {
 export function hostOf(url: string): string | undefined {
   try {
     const parsed = new URL(url);
-    return ["http:", "https:"].includes(parsed.protocol) ? parsed.hostname.toLowerCase() : undefined;
+    // "example.com." with its closing dot is the same site.
+    return ["http:", "https:"].includes(parsed.protocol) ? parsed.hostname.toLowerCase().replace(/\.+$/, "") || undefined : undefined;
   } catch {
     return undefined;
   }

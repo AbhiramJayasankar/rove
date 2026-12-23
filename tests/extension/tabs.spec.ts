@@ -119,4 +119,6 @@ test("a tab a click opens belongs to the task at once, joins its group and is re
   const record = await rpc(`/api/runs/${run.id}`);
   const clicked = record.events.find((event: any) => event.type === "tool_result" && event.data?.name === "browser_click");
   expect(JSON.stringify(clicked?.data)).toContain(`"openedTabs":[${opened!.id}]`);
+  // The user's own tab stays in front.
+  expect((await allTabs()).find((tab: any) => tab.id === opened!.id)).toMatchObject({ active: false });
 });

@@ -53,7 +53,7 @@ async function onMessage(message) {
         serverInfo: { name: "rove", title: "Rove", version: VERSION },
         instructions:
           "Rove drives the user's own Chrome, in their signed-in tabs. Use browser_* tools to act in a tab yourself " +
-          "(open one with browser_navigate and newTab:true, read it with browser_snapshot, then pass its tabId), or " +
+          "(open one with browser_navigate and newTab:true, read it with browser_snapshot, then pass its tabId; send steps you already know together with browser_batch), or " +
           "rove_run_task to hand a whole task to Rove's own model; it returns the answer and a report with time, model, steps, tokens and cost. " +
           "The user's Rove site rules apply to every call: blocked sites are refused, and sites set to Ask are refused until the user allows them. " +
           "Rove's approval setting applies only to tasks handed to rove_run_task; your direct browser_* calls are approved through your own app's permissions.",
@@ -90,6 +90,15 @@ function text(value, isError = false) {
 /** The extension answers {ok, result} or {ok:false, error}; screenshots come back as images. */
 function toContent(answer) {
   if (!answer.ok) return text(answer.error || "Rove reported an error.", true);
+  // A batch: one text for all its calls, then their pictures.
+  if (typeof answer.result?.mcpText === "string")
+    return {
+      content: [{ type: "text", text: answer.result.mcpText }, ...(answer.result.mcpImages ?? []).flatMap((url) => {
+        const [, mimeType, data] = /^data:(image\/[a-z]+);base64,(.*)$/s.exec(url) ?? [];
+        return mimeType ? [{ type: "image", mimeType, data }] : [];
+      })],
+      ...(answer.result.mcpError ? { isError: true } : {}),
+    };
   const content = [];
   const strip = (value) => {
     if (typeof value === "string" && /^data:image\/(png|jpe?g|webp);base64,/.test(value)) {

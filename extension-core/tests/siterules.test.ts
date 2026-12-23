@@ -26,6 +26,10 @@ describe("site rules", () => {
     expect(ruleFor(rules, "shop.example.com")?.action).toBe("block");
     expect(ruleFor([{ pattern: "a.com", action: "allow" as const }, { pattern: "a.com", action: "ask" as const }], "a.com")?.action).toBe("ask");
   });
+  it("knows a site written with its closing dot", () => {
+    expect(hostOf("https://bank.example./login")).toBe("bank.example");
+    expect(ruleFor([{ pattern: "bank.example", action: "block" }], hostOf("https://www.BANK.example./"))?.action).toBe("block");
+  });
   it("only reads http and https hosts", () => {
     expect(hostOf("https://Sub.Example.com/x")).toBe("sub.example.com");
     expect(hostOf("file:///c:/x")).toBeUndefined();

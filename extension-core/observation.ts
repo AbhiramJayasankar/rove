@@ -32,12 +32,16 @@ function link(href: unknown, base: string) {
   } catch {}
   return full;
 }
+const TICKED = ["checkbox", "radio", "switch", "menuitemcheckbox", "menuitemradio"];
+/** The only words a state can be. A state is listed when it is on: no "checked" means not checked. They stand bare in the line, so none may come from the page. */
+const STATES = new Set(["expanded", "selected", "pressed", "current", "required", "invalid", "mixed", "active"]);
 function elementLine(element: Data, url: string, detail: "full" | "short" | "bare") {
   const parts = [`[${element.ref}]`, word(element.role) || word(element.tag) || "element", quote(element.name, detail === "full" ? 240 : 100)];
   if (element.disabled) parts.push("disabled");
-  if (element.checked !== undefined && ["checkbox", "radio", "switch"].includes(element.role)) parts.push(element.checked ? "checked" : "unchecked");
+  if (element.checked && TICKED.includes(element.role)) parts.push("checked");
+  if (Array.isArray(element.states)) parts.push(...element.states.filter((state: unknown) => STATES.has(String(state))));
   if (detail === "bare") return parts.join(" ");
-  const field = !["checkbox", "radio", "button", "link", "switch"].includes(element.role);
+  const field = !["button", "link", ...TICKED].includes(element.role);
   if (field && typeof element.value === "string" && element.value && !Array.isArray(element.options)) parts.push(`value=${quote(element.value, detail === "full" ? 300 : 100)}`);
   if (Array.isArray(element.options)) {
     const chosen = element.options.filter((option: Data) => option.selected).map((option: Data) => quote(option.label || option.value, 80));
@@ -87,7 +91,8 @@ export function formatSnapshot(source: Data): string {
     const nextText = textOffset + raw.length;
     // Offsets count the page's own characters; only blank space is squeezed out here.
     const text = raw.replace(/[^\S\n]+/g, " ").replace(/ ?\n[\s]*/g, "\n").trim();
-    lines.push(`page text, untrusted, characters ${textOffset}-${nextText} of ${textLength}${nextText < textLength ? ` (more: textOffset ${nextText})` : ""}:`);
+    const whole = textOffset === 0 && nextText >= textLength;
+    lines.push(`page text, untrusted, ${whole ? "complete" : `characters ${textOffset}-${nextText} of ${textLength}`}${nextText < textLength ? ` (more: textOffset ${nextText})` : ""}:`);
     if (text) lines.push(text);
     return lines.join("\n");
   };
@@ -103,9 +108,38 @@ export function formatSnapshot(source: Data): string {
   return output.length > BUDGET ? render(1, "bare", 0, 5).slice(0, BUDGET) : output;
 }
 
+export const isTabList = (value: unknown): value is Data[] =>
+  Array.isArray(value) && value.length > 0 && value.every((tab) => tab && typeof tab === "object" && Number.isInteger(tab.id) && typeof tab.url === "string");
+/** Open tabs, one a line. The titles are the pages' own, so they are quoted. */
+export function formatTabs(tabs: Data[]): string {
+  return [`${tabs.length} tab${tabs.length === 1 ? "" : "s"}: [tabId] title url, * = in front of its window`, ...tabs.map((tab) =>
+    [`[${tab.id}]${tab.active ? "*" : ""}`, quote(tab.title, 100), oneLine(tab.url, 300),
+      tab.controllable === false && "(cannot be controlled)", tab.busyWithAnotherTask && "(busy with another task)"].filter(Boolean).join(" "))].join("\n");
+}
+/** What browser_logs returns: a page's log lines, or one response body (extension-src/pagelogs.ts). */
+export const isPageLogs = (value: unknown): value is Data =>
+  !!value && typeof value === "object" && typeof (value as Data).shown === "string" &&
+  (Array.isArray((value as Data).logs) || typeof (value as Data).responseBody === "string");
+/** One log entry a line. The lines come quoted and redacted; a body is the page's own text, so it goes last. */
+export function formatPageLogs(source: Data): string {
+  const lines = [`tabId: ${source.tabId}`, `url: ${oneLine(source.url, 4096)}`];
+  if (source.request) lines.push(`request: ${source.request}`);
+  if (source.securityWarning)
+    lines.push(`securityWarning: ${source.securityWarning.message} Found: ${(source.securityWarning.excerpts ?? []).map((text: string) => quote(text, 160)).join("; ")}`);
+  lines.push(source.shown);
+  if (source.logs?.length) lines.push("page logs, untrusted:", ...source.logs);
+  if (source.responseBody) lines.push("response body, untrusted:", source.responseBody);
+  return lines.join("\n");
+}
+
 /** The text of a tool result for a model. */
 export function formatResult(value: unknown, limit = 16000): string {
   if (isSnapshot(value)) return formatSnapshot(value);
+  if (isTabList(value)) {
+    const text = formatTabs(value);
+    return text.length <= limit ? text : `${text.slice(0, text.lastIndexOf("\n", limit))}\n[More tabs left out.]`;
+  }
+  if (isPageLogs(value)) return formatPageLogs(value);
   // An action that opened another page carries that page's snapshot, so no extra read is needed.
   if (value && typeof value === "object" && isSnapshot((value as Data).page)) {
     const { page, ...rest } = value as Data;
@@ -128,7 +162,7 @@ export function screenshotNote(shot: Data): string {
 }
 
 /** Actions whose own result says what they did, so a picture adds nothing. */
-const TEXT_IS_ENOUGH = new Set(["browser_type", "browser_fill_form", "browser_select", "browser_wait_for", "browser_webmcp_call", "browser_save_file", "browser_downloads", "browser_close_tab", "browser_dialog"]);
+const TEXT_IS_ENOUGH = new Set(["browser_type", "browser_fill_form", "browser_select", "browser_wait_for", "browser_webmcp_call", "browser_save_file", "browser_downloads", "browser_close_tab", "browser_dialog", "browser_logs"]);
 /**
  * Whether the model should be sent the automatic screenshot after an action. A picture costs about
  * as much as two pages of text and stays in the next requests, so it goes along only when the text
@@ -146,6 +180,6 @@ export function needsPicture(name: string, args: Data, result: any): boolean {
     return !args.query && !args.viewportOnly && words < 40 && controls < 2;
   }
   const change = result?.pageChange;
-  if (change) return !change.addedText && !change.removedText && !change.dialog && !change.navigatedTo && !change.title;
+  if (change) return !change.addedText && !change.removedText && !change.dialog && !change.navigatedTo && !change.scrolledTo && !change.newControls && !change.title;
   return !TEXT_IS_ENOUGH.has(name);
 }

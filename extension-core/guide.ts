@@ -39,7 +39,8 @@ function describe(name: string, args: Record<string, any>, refs: Map<string, Ele
       return `Type ${quote(args.text, 40)}${target ? ` into ${target}` : ""}${args.clear ? ", replacing what was there" : ""}`;
     case "browser_fill_form": {
       const fields = (Array.isArray(args.fields) ? args.fields : []).map((field: any) => refs.get(String(field?.ref))?.name).filter((name: unknown): name is string => !!name);
-      return fields.length ? `Fill the form fields ${fields.slice(0, 8).map((field: string) => quote(field, 30)).join(", ")}` : "Fill a form";
+      const sent = args.submit ? `, then press ${label(refs.get(String(args.submit)))}` : "";
+      return (fields.length ? `Fill the form fields ${fields.slice(0, 8).map((field: string) => quote(field, 30)).join(", ")}` : "Fill a form") + sent;
     }
     case "browser_select":
       return `Choose ${(args.values ?? []).map((value: unknown) => quote(value, 30)).join(", ")} in ${target ?? "a list"}`;

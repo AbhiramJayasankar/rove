@@ -317,6 +317,7 @@ const zhCN: Record<string, string> = {
   "Preview": "预览",
   "Prompt": "提示词",
   "Provider name": "服务商名称",
+  "Read console and network": "读取控制台和网络记录",
   "Read page": "读取页面",
   "Read tabs": "读取标签页",
   "Reasoning": "推理",

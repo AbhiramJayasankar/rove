@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   Check,
   ChevronRight,
@@ -7,10 +7,9 @@ import {
   LoaderCircle,
   MousePointer2,
 } from "lucide-react";
-import Markdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import type { RunEvent } from "../shared/types";
 import { useT } from "./i18n";
+import Markdown from "./markdown";
 export const statusLabels: Record<string, string> = {
   running: "Working",
   awaiting_approval: "Waiting for you",
@@ -24,16 +23,41 @@ export const time = (value: string) =>
     hour: "2-digit",
     minute: "2-digit",
   });
+// Made once: setting up a format costs far more than using it.
+const timeOfDay = new Intl.DateTimeFormat([], { hour: "numeric", minute: "2-digit" });
+const dayAndTime = new Intl.DateTimeFormat([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 /** Time of day for today, with the date for anything older. */
 export function formatTime(iso?: string): string {
   if (!iso) return "";
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
   const today = new Date().toDateString() === date.toDateString();
-  return today
-    ? date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
-    : date.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  return (today ? timeOfDay : dayAndTime).format(date);
 }
+/** Messages render once and stay, so the day changing has to reach the times on them. */
+const dayWatchers = new Set<() => void>();
+let midnight: number | undefined;
+const dayChanged = () => dayWatchers.forEach((watcher) => watcher());
+function awaitMidnight() {
+  const next = new Date();
+  next.setHours(24, 0, 1, 0);
+  midnight = window.setTimeout(() => { dayChanged(); awaitMidnight(); }, next.getTime() - Date.now());
+}
+function watchDay(watcher: () => void) {
+  if (!dayWatchers.size) {
+    awaitMidnight();
+    // A computer that slept through midnight finds out when the page is looked at again.
+    document.addEventListener("visibilitychange", dayChanged);
+  }
+  dayWatchers.add(watcher);
+  return () => {
+    dayWatchers.delete(watcher);
+    if (dayWatchers.size) return;
+    window.clearTimeout(midnight);
+    document.removeEventListener("visibilitychange", dayChanged);
+  };
+}
+const useToday = () => useSyncExternalStore(watchDay, () => new Date().toDateString());
 /** Output speed of one model response: completion tokens over the time the request took. */
 export function tokensPerSecond(response?: RunEvent): number | null {
   const tokens = Number(response?.data.usage?.completion_tokens);
@@ -136,13 +160,26 @@ export function toolTitle(
     browser_save_file: args.filename ? t("Save {name}", { name: String(args.filename).slice(0, 60) }) : "Save file",
     browser_dialog: "Handle dialog",
     browser_upload: "Upload file",
+    browser_logs: "Read console and network",
     browser_evaluate: "Run page script",
     browser_cdp: "Run browser command",
     ask_user: "Ask a question",
   };
   return titles[name] ? t(titles[name]) : name;
 }
-export function AssistantMessage({ content, meta }: { content: string; meta?: { time?: string; speed?: number | null } }) {
+/** The time a message was sent, with its date once that day is over. */
+export function MessageTime({ time }: { time: string }) {
+  useToday();
+  return <time dateTime={time} title={new Date(time).toLocaleString()}>{formatTime(time)}</time>;
+}
+export const AssistantMessage = memo(function AssistantMessage({ content, growing, time, speed }: {
+  content: string;
+  /** Still being written: more of the same text will follow. */
+  growing?: boolean;
+  /** A finished answer shows when it came, how fast, and a copy button. */
+  time?: string;
+  speed?: number | null;
+}) {
   const t = useT();
   return (
     <div className="assistant-block">
@@ -150,40 +187,19 @@ export function AssistantMessage({ content, meta }: { content: string; meta?: { 
         <span className="assistant-mark">
           <MousePointer2 size={15} />
         </span>
-        <div className="markdown">
-          <Markdown
-            remarkPlugins={[remarkGfm]}
-            components={{
-              a: (props) => (
-                <a {...props} target="_blank" rel="noreferrer noopener" />
-              ),
-              // Rove's pages never load remote images (a model could be steered into leaking data
-              // through an image URL), so show those as links rather than broken pictures.
-              img: ({ src, alt }) =>
-                typeof src === "string" && /^data:image\//.test(src) ? (
-                  <img src={src} alt={alt || ""} />
-                ) : (
-                  <a href={typeof src === "string" ? src : undefined} target="_blank" rel="noreferrer noopener">
-                    {t("Image: {name}", { name: alt || (typeof src === "string" ? src : "") })}
-                  </a>
-                ),
-            }}
-          >
-            {content}
-          </Markdown>
-        </div>
+        <Markdown content={content} growing={growing} />
       </div>
-      {meta && (
+      {time && (
         <div className="message-meta">
-          {meta.time && <time dateTime={meta.time} title={new Date(meta.time).toLocaleString()}>{formatTime(meta.time)}</time>}
-          {meta.speed != null && <span className="message-speed" title={t("Output speed")}>{t("{n} tok/s", { n: speedText(meta.speed) })}</span>}
+          <MessageTime time={time} />
+          {speed != null && <span className="message-speed" title={t("Output speed")}>{t("{n} tok/s", { n: speedText(speed) })}</span>}
           <CopyButton text={content} />
         </div>
       )}
     </div>
   );
-}
-export function ToolActivity({
+});
+export const ToolActivity = memo(function ToolActivity({
   event,
   result,
   working,
@@ -226,7 +242,7 @@ export function ToolActivity({
       )}
     </div>
   );
-}
+});
 export function TimelineEvent({ event }: { event: RunEvent }) {
   const data =
     event.type === "screenshot"

@@ -122,7 +122,9 @@ export function applyCompaction(messages: readonly any[], range: { start: number
 }
 
 /** What the user wrote in a message, without pictures. */
-export const userText = (message: any): string => textOf(message?.content).trim();
+/** Starts what Rove adds to the user's message: the page it opened or read before the first request. */
+export const OPENING_MARK = "\n\nRove has already run";
+export const userText = (message: any): string => textOf(message?.content).split(OPENING_MARK)[0].trim();
 
 /** The model's answer as text, without reasoning. */
 export function summaryText(message: any): string {

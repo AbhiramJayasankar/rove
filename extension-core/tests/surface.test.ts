@@ -156,6 +156,13 @@ async function batch(calls: [string, object][], overrides: Partial<Settings> = {
   return { execute, approvals: data("approval_required"), actions: data("tool_call"), results: data("tool_result"), notices: data("notice") };
 }
 
+describe("arguments a model fills in for nothing", () => {
+  it("drops an empty submit, and keeps an empty text that clears a field", async () => {
+    const { resolveCall } = await import("../surface");
+    expect(resolveCall("browser_fill_form", { fields: [{ ref: "a", value: "" }], submit: "" })).toEqual({ name: "browser_fill_form", args: { fields: [{ ref: "a", value: "" }] } });
+    expect(resolveCall("browser_type", { ref: "a", text: "", clear: true }).args.text).toBe("");
+  });
+});
 describe("resolved actions in the agent loop", () => {
   const writes: [string, object][] = [
     ["browser_tabs", { action: "close", tabId: 7 }],

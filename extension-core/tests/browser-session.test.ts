@@ -71,6 +71,53 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("site rules where an action meets the page", () => {
+  const refusal = (url: string) => (url.includes("blocked.test") ? new Error("blocked by a rule") : undefined);
+  /** A tab whose page answers scripts, at the address `at()` gives each time it is asked. */
+  function pageAt(at: () => string, children: any[] = []) {
+    send.mockImplementation(async (_target: any, method: string) => {
+      if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "top", url: at() }, childFrames: children } };
+      if (method === "Page.createIsolatedWorld") return { executionContextId: 1 };
+      if (method === "Page.captureScreenshot") return { data: btoa(String.fromCharCode(0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 0, 100, 0, 200, 1, 1, 0x11, 0, 0xff, 0xd9)) };
+      if (method === "Runtime.evaluate") return { result: { value: { width: 200, height: 100, devicePixelRatio: 1, scrollX: 0, scrollY: 0 } } };
+      return {};
+    });
+  }
+  const sent = (method: string) => send.mock.calls.filter((call) => call[1] === method).length;
+  it("looks at the page again right before acting", async () => {
+    pageAt(() => "https://blocked.test/");
+    await expect(browser.perform("browser_click", { tabId: 7, x: 5, y: 5 }, () => {}, true, { refusal })).rejects.toThrow("blocked by a rule");
+    await expect(browser.perform("browser_type", { tabId: 7, text: "x" }, () => {}, true, { refusal })).rejects.toThrow("blocked by a rule");
+    expect(sent("Input.dispatchMouseEvent") + sent("Input.insertText")).toBe(0);
+  });
+  it("holds a frame of an allowed page to its own rule, and never quotes it in an error", async () => {
+    pageAt(() => "https://ok.test/", [{ frame: { id: "inner", parentId: "top", url: "https://blocked.test/form" } }]);
+    for (const args of [{ ref: "a:1", frameId: "inner" }, { ref: 'button "Private"', frameId: "inner" }])
+      await expect(browser.perform("browser_click", { tabId: 7, ...args }, () => {}, true, { refusal })).rejects.toThrow("blocked by a rule");
+    expect(sent("Input.dispatchMouseEvent")).toBe(0);
+  });
+  it("says a picture is from both pages when the tab moves on while it is taken", async () => {
+    const { SEEN_AT } = await import("../../shared/actionNotes");
+    let asked = 0;
+    pageAt(() => (++asked > 1 ? "https://blocked.test/" : "https://ok.test/"));
+    vi.mocked(chrome.tabs.get).mockImplementation((async () => ({ id: 7, url: "https://ok.test/", title: "Fixture", active: true, windowId: 1 })) as any);
+    const shot: any = await browser.perform("browser_screenshot", { tabId: 7 }, () => {}, true, { refusal });
+    expect(shot.url).toBe("https://blocked.test/");
+    expect(shot[SEEN_AT]).toContain("https://blocked.test/");
+  });
+  it("a wait ends with its task and does not take the tab back", async () => {
+    pageAt(() => "https://ok.test/");
+    const task = new AbortController();
+    const waiting = browser.perform("browser_wait_for", { tabId: 7, text: "never", timeout: 5000 }, () => {}, true, { signal: task.signal });
+    waiting.catch(() => {});
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await browser.releaseTab(7);
+    attach.mockClear();
+    task.abort(new Error("Stopped."));
+    await expect(waiting).rejects.toThrow("Stopped.");
+    expect(attach).not.toHaveBeenCalled();
+  });
+});
 describe("debugger lifecycle", () => {
   it("checks a tab lease before debugger attachment or browser dispatch", async () => {
     const claim = vi.fn(() => { throw new Error("Tab 7 is owned by another task."); });

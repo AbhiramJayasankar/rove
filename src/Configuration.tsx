@@ -1,7 +1,5 @@
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
-import Markdown from "react-markdown";
-import remarkGfm from "remark-gfm";
-import changelog from "../CHANGELOG.md?raw";
+import { Fragment, memo, useEffect, useRef, useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import {
   Archive,
   Check,
@@ -44,6 +42,8 @@ import { LANGUAGE_NAMES, useLanguage, useT, type LanguagePreference } from "./i1
 import { json, toolTitle, type Action, type Page, type SettingsPage, type SettingsSection } from "./ui";
 import ThemeSettings from "./ThemeSettings";
 import McpSettings from "./McpSettings";
+import { lazy, useLazy } from "./lazy";
+import { markdown } from "./markdown";
 import { paletteById } from "./palettes";
 import type { Appearance } from "./theme";
 
@@ -67,6 +67,13 @@ type Props = {
   /** Lets the app warn before leaving with unsaved prompts, voice or model-list changes, and save them. */
   reportUnsaved: (unsaved: boolean, save: () => Promise<void>) => void;
 };
+
+/** The release notes: a long text, read and laid out when someone opens it. */
+const changelog = lazy(() => import("../CHANGELOG.md?raw"));
+const ReleaseNotes = memo(function ReleaseNotes() {
+  const notes = useLazy(changelog), view = useLazy(markdown);
+  return <div className="markdown changelog-body">{notes && view && view.renderNotes(notes.default)}</div>;
+});
 
 type Section = { id: SettingsSection; title: string; about: string; Icon: typeof Cpu };
 /** Settings, grouped by what the user is deciding: what Rove thinks with, how it acts, what it
@@ -143,6 +150,12 @@ export default function Configuration({
   useEffect(() => () => reportUnsaved(false, async () => {}), []);
   const [toolSearch, setToolSearch] = useState("");
   const whatsNew = useRef<HTMLDialogElement>(null);
+  const [notesOpened, setNotesOpened] = useState(false);
+  async function openNotes() {
+    await Promise.all([changelog.load(), markdown.load()]).catch(() => {});
+    flushSync(() => setNotesOpened(true));
+    whatsNew.current?.showModal();
+  }
   const scroller = useRef<HTMLDivElement>(null);
   // A new section starts at its top.
   useEffect(() => {
@@ -637,7 +650,7 @@ export default function Configuration({
                 </div>
                 <p className="about-line">
                   <span>Rove {__APP_VERSION__}</span>
-                  <button type="button" className="text-button" onClick={() => whatsNew.current?.showModal()}>
+                  <button type="button" className="text-button" onClick={() => void openNotes()}>
                     {t("What's new")}
                   </button>
                 </p>
@@ -660,9 +673,7 @@ export default function Configuration({
             <X size={18} />
           </button>
         </div>
-        <div className="markdown changelog-body">
-          <Markdown remarkPlugins={[remarkGfm]}>{changelog}</Markdown>
-        </div>
+        {notesOpened && <ReleaseNotes />}
       </dialog>
       <footer className="settings-footer" hidden={!current && !ALL_SECTIONS.some((section) => unsaved(section.id))}>
         <button

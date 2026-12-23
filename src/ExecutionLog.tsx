@@ -1,4 +1,5 @@
-import { useState, useEffect, useMemo } from "react";
+import { memo, useState, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode, type RefObject } from "react";
+import { flushSync } from "react-dom";
 import QuestionActivity from "./QuestionActivity";
 import {
   Brain,
@@ -15,6 +16,7 @@ import { AssistantMessage, json, speedText, ToolActivity, tokensPerSecond } from
 import { tokenCount } from "./ModelPicker";
 import { useT } from "./i18n";
 import { RunImage } from "./RunImage";
+import { useFill } from "./fill";
 
 function reasoningText(message: any): string {
   const parts = [message?.reasoning_content, message?.reasoning];
@@ -26,65 +28,93 @@ function reasoningText(message: any): string {
     );
   return parts.filter((part) => typeof part === "string" && part).join("\n\n");
 }
-/** Calls with ids strictly between two ids; `calls` is in id order. */
-function callsBetween(calls: RunEvent[], from: number, to: number) {
-  let lo = 0, hi = calls.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (calls[mid].id <= from) lo = mid + 1;
-    else hi = mid;
-  }
-  const found: RunEvent[] = [];
-  for (let i = lo; i < calls.length && calls[i].id < to; i++) found.push(calls[i]);
-  return found;
-}
-function indexEvents(events: RunEvent[]) {
-  const requests: RunEvent[] = [];
-  const calls: RunEvent[] = [];
-  const questions: RunEvent[] = [];
-  const replies: RunEvent[] = [];
+/** One tool call with what came of it. */
+type Call = {
+  event: RunEvent;
+  result?: RunEvent;
+  /** For ask_user: what Rove asked, and the reply. */
+  question?: RunEvent;
+  answer?: RunEvent;
+};
+/** One request to the model, and everything that followed until the next one. */
+type Step = {
+  request: RunEvent;
+  response?: RunEvent;
+  rejected?: RunEvent;
+  /** Text streamed so far, while there is no response. */
+  streamed: RunEvent[];
+  calls: Call[];
+};
+const keyOf = (event: RunEvent) => `${event.data.step}:${event.data.attempt || 1}`;
+const sameCall = (a: Call, b: Call) =>
+  a.event === b.event && a.result === b.result && a.question === b.question && a.answer === b.answer;
+const sameStep = (a: Step, b: Step) =>
+  a.request === b.request &&
+  a.response === b.response &&
+  a.rejected === b.rejected &&
+  a.streamed.length === b.streamed.length &&
+  a.streamed.at(-1) === b.streamed.at(-1) &&
+  a.calls.length === b.calls.length &&
+  a.calls.every((call, index) => sameCall(call, b.calls[index]));
+
+/** One pass over the events. A step that did not change keeps the object it had in `before`, so it
+ *  does not render again. */
+function stepsOf(events: RunEvent[], before: Step[]): Step[] {
   const results = new Map<unknown, RunEvent>();
   const responses = new Map<string, RunEvent>();
   const rejections = new Map<string, RunEvent>();
   const deltas = new Map<string, RunEvent[]>();
+  const steps: Step[] = [];
+  let call: Call | undefined;
   for (const e of events) {
     switch (e.type) {
-      case "model_request": requests.push(e); break;
-      case "tool_call": calls.push(e); break;
+      case "model_request": steps.push({ request: e, streamed: [], calls: [] }); break;
+      case "tool_call": steps.at(-1)?.calls.push((call = { event: e })); break;
       case "tool_result": results.set(e.data.callId, e); break;
-      case "model_response": responses.set(`${e.data.step}:${e.data.attempt || 1}`, e); break;
+      case "model_response": responses.set(keyOf(e), e); break;
       case "model_error": {
         const key = `${e.data.step}:${e.data.attempt}`;
         if (!rejections.has(key)) rejections.set(key, e);
         break;
       }
       case "model_delta": {
-        const key = `${e.data.step}:${e.data.attempt || 1}`;
-        const list = deltas.get(key);
+        const list = deltas.get(keyOf(e));
         if (list) list.push(e);
-        else deltas.set(key, [e]);
+        else deltas.set(keyOf(e), [e]);
         break;
       }
-      case "user_question": questions.push(e); break;
-      case "user_reply": replies.push(e); break;
+      // A question belongs to the ask_user call before it, and a reply to its question.
+      case "user_question": if (call && !call.question) call.question = e; break;
+      case "user_reply": if (call?.question && !call.answer) call.answer = e; break;
     }
   }
-  return { requests, calls, results, responses, rejections, deltas, questions, replies };
+  return steps.map((step, index) => {
+    step.response = responses.get(keyOf(step.request));
+    step.rejected = rejections.get(`${step.request.data.step}:${step.request.data.attempt}`);
+    if (!step.response) step.streamed = deltas.get(keyOf(step.request)) ?? step.streamed;
+    for (const item of step.calls) item.result = results.get(item.event.data.callId);
+    const known = before[index];
+    return known && sameStep(known, step) ? known : step;
+  });
 }
-export default function ExecutionLog({
-  run,
+/** Steps that fill the tallest window; the rest of a long list follows a moment later. */
+const FIRST_STEPS = 16;
+export default memo(function ExecutionLog({
+  events,
+  status,
   onReply,
   replyPending,
 }: {
-  run: RunRecord;
+  events: RunEvent[];
+  status: RunRecord["status"];
   onReply?: (message: string) => Promise<void>;
   replyPending?: boolean;
 }) {
   const t = useT();
   const [expanded, setExpanded] = useState(false);
   const pendingQuestion =
-    run.status === "awaiting_approval"
-      ? run.events.findLast((event) =>
+    status === "awaiting_approval"
+      ? events.findLast((event) =>
           [
             "user_question",
             "user_reply",
@@ -98,13 +128,16 @@ export default function ExecutionLog({
   useEffect(() => {
     if (questionId !== undefined) setExpanded(true);
   }, [questionId]);
-  // One pass over the events, redone only when they change; each step then looks up its parts.
-  const { requests, calls, results, responses, rejections, deltas, questions, replies } = useMemo(
-    () => indexEvents(run.events),
-    [run.events],
-  );
-  const running = ["running", "awaiting_approval"].includes(run.status);
-  if (!running && !requests.length && !calls.length) return null;
+  const { requests, actions } = useMemo(() => {
+    let requests = 0, actions = 0;
+    for (const event of events) {
+      if (event.type === "model_request") requests++;
+      else if (event.type === "tool_call") actions++;
+    }
+    return { requests, actions };
+  }, [events]);
+  const running = ["running", "awaiting_approval"].includes(status);
+  if (!running && !requests && !actions) return null;
   return (
     <section className="execution-ledger">
       <button
@@ -122,8 +155,8 @@ export default function ExecutionLog({
         </span>
         <span>
           <strong>
-            {calls.length
-              ? t(calls.length === 1 ? "{n} action" : "{n} actions", { n: calls.length })
+            {actions
+              ? t(actions === 1 ? "{n} action" : "{n} actions", { n: actions })
               : running
                 ? t("Working…")
                 : t("Model response")}
@@ -132,150 +165,185 @@ export default function ExecutionLog({
         <ChevronDown size={16} className={expanded ? "" : "collapsed"} />
       </button>
       {expanded && (
-        <div className="execution-steps">
-          {requests.map((request, index) => {
-            const response = responses.get(
-              `${request.data.step}:${request.data.attempt || 1}`,
-            );
-            const rejected = rejections.get(`${request.data.step}:${request.data.attempt}`);
-            const next = requests[index + 1]?.id || Infinity;
-            const stepCalls = callsBetween(calls, request.id, next);
-            const streamed = response ? [] : deltas.get(`${request.data.step}:${request.data.attempt || 1}`) || [];
-            const reason = response
-              ? reasoningText(response.data.message)
-              : streamed.map((e) => e.data.reasoning || "").join("");
-            const content =
-              response?.data.message?.content ||
-              (response ? "" : streamed.map((e) => e.data.content || "").join(""));
-            return (
-              <div className="execution-step" key={request.id}>
-                <div className="step-heading">
-                  <span className="step-number">
-                    {String(request.data.step).padStart(2, "0")}
-                  </span>
-                  <strong>
-                    {response
-                      ? stepCalls.length
-                        ? t("Tools selected")
-                        : t("Response")
-                      : rejected
-                        ? t("Context adjusted")
-                        : running
-                          ? t("Generating")
-                          : t("Interrupted")}
-                  </strong>
-                  <span>
-                    {response?.data.durationMs
-                      ? `${(response.data.durationMs / 1000).toFixed(1)}s`
-                      : ""}
-                  </span>
-                  {tokensPerSecond(response) != null && (
-                    <span title={t("Output speed")}>{t("{n} tok/s", { n: speedText(tokensPerSecond(response)!) })}</span>
-                  )}
-                  {response?.data.usage?.prompt_tokens != null && (
-                    <span title={t("Input tokens reported by provider")}>
-                      {t("{n} in", { n: tokenCount(response.data.usage.prompt_tokens) })}
-                    </span>
-                  )}
-                </div>
-                {rejected && (
-                  <div className="context-adjustment">
-                    {t("The endpoint rejected the context. Rove compacted observations and retried this request.")}
-                  </div>
-                )}
-                {reason && (
-                  <details className="reasoning-block" open={!response}>
-                    <summary>
-                      <Brain size={14} />
-                      {t("Reasoning")}
-                      {!response && running && (
-                        <LoaderCircle size={12} className="spin" />
-                      )}
-                    </summary>
-                    <div className="reasoning-text">{reason}</div>
-                  </details>
-                )}
-                {content &&
-                  (!response ||
-                    response.data.message?.tool_calls?.length > 0) && (
-                    <AssistantMessage content={String(content)} />
-                  )}
-                {stepCalls.length > 0 && (
-                  <div className="step-tools">
-                    {stepCalls.map((call) => {
-                      if (call.data.name === "ask_user") {
-                        const nextCall =
-                          calls.find((item) => item.id > call.id)?.id ??
-                          Infinity;
-                        const question = questions.find(
-                          (event) => event.id > call.id && event.id < nextCall,
-                        );
-                        const answer =
-                          question &&
-                          replies.find(
-                            (event) => event.id > question.id && event.id < nextCall,
-                          );
-                        return (
-                          <QuestionActivity
-                            key={call.id}
-                            question={String(
-                              question?.data.question ||
-                                call.data.args.question,
-                            )}
-                            answer={answer?.data.message}
-                            waiting={
-                              question?.id === questionId &&
-                              questionId !== undefined
-                            }
-                            disabled={replyPending}
-                            onReply={onReply}
-                          />
-                        );
-                      }
-                      return (
-                        <ToolActivity
-                          key={call.id}
-                          event={call}
-                          result={results.get(call.data.callId)}
-                          working={running}
-                        />
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
+        <Steps events={events} running={running} questionId={questionId} onReply={onReply} replyPending={replyPending} />
       )}
     </section>
   );
+});
+
+function Steps({
+  events,
+  running,
+  questionId,
+  onReply,
+  replyPending,
+}: {
+  events: RunEvent[];
+  running: boolean;
+  questionId?: number;
+  onReply?: (message: string) => Promise<void>;
+  replyPending?: boolean;
+}) {
+  const before = useRef<Step[]>([]);
+  const steps = useMemo(() => (before.current = stepsOf(events, before.current)), [events]);
+  // The list opens at its start. One that opens for a question goes straight to that, at the end.
+  const missing = useFill(steps.length, FIRST_STEPS, questionId !== undefined);
+  return (
+    <div className="execution-steps">
+      {steps.slice(0, steps.length - missing).map((step) => {
+        const asked = questionId !== undefined && step.calls.some((call) => call.question?.id === questionId);
+        return (
+          <StepView
+            key={step.request.id}
+            step={step}
+            running={running}
+            questionId={asked ? questionId : undefined}
+            onReply={onReply}
+            replyPending={asked && replyPending}
+          />
+        );
+      })}
+    </div>
+  );
 }
 
-export function TraceView({
+const StepView = memo(function StepView({
+  step: { request, response, rejected, streamed, calls },
+  running,
+  questionId,
+  onReply,
+  replyPending,
+}: {
+  step: Step;
+  running: boolean;
+  /** The question in this step that waits for a reply. */
+  questionId?: number;
+  onReply?: (message: string) => Promise<void>;
+  replyPending?: boolean;
+}) {
+  const t = useT();
+  const reason = response
+    ? reasoningText(response.data.message)
+    : streamed.map((e) => e.data.reasoning || "").join("");
+  const content =
+    response?.data.message?.content ||
+    (response ? "" : streamed.map((e) => e.data.content || "").join(""));
+  return (
+    <div className="execution-step">
+      <div className="step-heading">
+        <span className="step-number">
+          {String(request.data.step).padStart(2, "0")}
+        </span>
+        <strong>
+          {response
+            ? calls.length
+              ? t("Tools selected")
+              : t("Response")
+            : rejected
+              ? t("Context adjusted")
+              : running
+                ? t("Generating")
+                : t("Interrupted")}
+        </strong>
+        <span>
+          {response?.data.durationMs
+            ? `${(response.data.durationMs / 1000).toFixed(1)}s`
+            : ""}
+        </span>
+        {tokensPerSecond(response) != null && (
+          <span title={t("Output speed")}>{t("{n} tok/s", { n: speedText(tokensPerSecond(response)!) })}</span>
+        )}
+        {response?.data.usage?.prompt_tokens != null && (
+          <span title={t("Input tokens reported by provider")}>
+            {t("{n} in", { n: tokenCount(response.data.usage.prompt_tokens) })}
+          </span>
+        )}
+      </div>
+      {rejected && (
+        <div className="context-adjustment">
+          {t("The endpoint rejected the context. Rove compacted observations and retried this request.")}
+        </div>
+      )}
+      {reason && (
+        <details className="reasoning-block" open={!response}>
+          <summary>
+            <Brain size={14} />
+            {t("Reasoning")}
+            {!response && running && (
+              <LoaderCircle size={12} className="spin" />
+            )}
+          </summary>
+          <div className="reasoning-text">{reason}</div>
+        </details>
+      )}
+      {content &&
+        (!response ||
+          response.data.message?.tool_calls?.length > 0) && (
+          <AssistantMessage content={String(content)} growing={!response} />
+        )}
+      {calls.length > 0 && (
+        <div className="step-tools">
+          {calls.map((call) =>
+            call.event.data.name === "ask_user" ? (
+              <QuestionActivity
+                key={call.event.id}
+                question={String(
+                  call.question?.data.question ||
+                    call.event.data.args.question,
+                )}
+                answer={call.answer?.data.message}
+                waiting={
+                  call.question?.id === questionId &&
+                  questionId !== undefined
+                }
+                disabled={replyPending}
+                onReply={onReply}
+              />
+            ) : (
+              <ToolActivity
+                key={call.event.id}
+                event={call.event}
+                result={call.result}
+                working={running}
+              />
+            ),
+          )}
+        </div>
+      )}
+    </div>
+  );
+});
+
+export const TraceView = memo(function TraceView({
   events,
   runId,
   onExport,
   onExportMarkdown,
   exportPending,
+  scroller,
+  follows,
 }: {
   events: RunEvent[];
   runId?: string;
+  /** The functions and refs must stay the same between renders. */
   onExport?: () => void;
   onExportMarkdown?: () => void;
   exportPending?: boolean;
+  /** The box the trace scrolls in, and whether that is held at its end. */
+  scroller: RefObject<HTMLElement | null>;
+  follows: RefObject<boolean>;
 }) {
   const t = useT();
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState(false);
-  const visible = events.filter(
-    (e) =>
-      !query ||
-      `${e.type} ${e.type === "screenshot" ? e.data.title || "" : json(e.data)}`
-        .toLowerCase()
-        .includes(query.toLowerCase()),
-  );
+  const visible = useMemo(() => {
+    if (!query) return events;
+    const wanted = query.toLowerCase();
+    return events.filter((e) =>
+      `${e.type} ${e.type === "screenshot" ? e.data.title || "" : json(e.data)}`.toLowerCase().includes(wanted),
+    );
+  }, [events, query]);
   return (
     <div className="trace-view">
       <div className="trace-controls">
@@ -334,11 +402,84 @@ export function TraceView({
           {copied ? <Check size={14} /> : <Copy size={14} />}
         </button>
       </div>
-      {visible.map((e) => (
-        <TraceRecord event={e} expanded={open} runId={runId} key={`${e.id}-${open}`} />
-      ))}
+      {/* Another chat, and one whose events have just come, start anew: the records in view first. */}
+      <TraceList key={`${open}:${runId}:${events.length > 0}`} events={visible} expanded={open} runId={runId} scroller={scroller} follows={follows} />
     </div>
   );
+});
+/** Records are put on the page this many at a time. */
+const BLOCK = 40;
+/** From one closed record to the next, in px. Measured, as it depends on the font. */
+let recordHeight = 48;
+/** The records of a trace. Closed ones are all equally high, so those out of sight can start as empty
+ *  space of the right size: the scrollbar and the view are right from the first frame, and the
+ *  records follow, nearest first, while the page stays responsive. */
+function TraceList({ events, expanded, runId, scroller, follows }: {
+  events: RunEvent[];
+  expanded: boolean;
+  runId?: string;
+  scroller: RefObject<HTMLElement | null>;
+  follows: RefObject<boolean>;
+}) {
+  const list = useRef<HTMLDivElement>(null);
+  const [missing, setMissing] = useState<ReadonlySet<number>>(
+    () => new Set(expanded || events.length <= BLOCK * 2 ? [] : Array.from({ length: Math.ceil(events.length / BLOCK) }, (_, block) => block)),
+  );
+  const [height, setHeight] = useState(recordHeight);
+  const pace = useRef({ size: 1, began: 0 });
+  const add = (blocks: number[]) => {
+    if (blocks.length) setMissing((old) => new Set([...old].filter((block) => !blocks.includes(block))));
+  };
+  /** How far down the list the top of the view is, in blocks. */
+  const position = () =>
+    scroller.current && list.current
+      ? (scroller.current.getBoundingClientRect().top - list.current.getBoundingClientRect().top) / (BLOCK * height)
+      : 0;
+  const inView = () => {
+    const from = position(), rows = ((scroller.current?.clientHeight ?? 0) + 200) / (BLOCK * height);
+    return [...missing].filter((block) => block > from - 1.2 && block < from + rows);
+  };
+  useLayoutEffect(() => {
+    if (!missing.size || !scroller.current) return;
+    const second = list.current?.querySelector(".trace-event:not([open]) + .trace-event:not([open])");
+    if (second) {
+      const measured = second.getBoundingClientRect().top - second.previousElementSibling!.getBoundingClientRect().top;
+      if (Math.abs(measured - height) > 0.01) setHeight((recordHeight = measured));
+    }
+    if (follows.current) scroller.current.scrollTop = scroller.current.scrollHeight;
+    add(inView());
+  }, [missing, height]);
+  useEffect(() => {
+    if (!missing.size) return;
+    const box = scroller.current;
+    const show = () => {
+      const blocks = inView();
+      if (blocks.length) flushSync(() => add(blocks));
+    };
+    box?.addEventListener("scroll", show, { passive: true });
+    // The rest: a few blocks at a time, about a frame's work each, starting with the nearest.
+    if (pace.current.began) {
+      const took = performance.now() - pace.current.began;
+      if (took > 24) pace.current.size = Math.max(1, Math.floor(pace.current.size / 2));
+      else if (took < 10) pace.current.size *= 2;
+    }
+    const timer = setTimeout(() => {
+      pace.current.began = performance.now();
+      const at = position();
+      add([...missing].sort((a, b) => Math.abs(a - at) - Math.abs(b - at)).slice(0, pace.current.size));
+    }, 1);
+    return () => {
+      box?.removeEventListener("scroll", show);
+      clearTimeout(timer);
+    };
+  }, [missing, height]);
+  const rows: ReactNode[] = [];
+  for (let from = 0; from < events.length; from += BLOCK) {
+    const block = events.slice(from, from + BLOCK);
+    if (missing.has(from / BLOCK)) rows.push(<div key={`space-${from}`} style={{ height: block.length * height }} />);
+    else for (const event of block) rows.push(<TraceRecord event={event} expanded={expanded} runId={runId} key={event.id} />);
+  }
+  return <div ref={list}>{rows}</div>;
 }
 const traceKind = (type: string) =>
   type.startsWith("model") || type === "run_configuration" || type === "context_usage"
@@ -371,7 +512,7 @@ function TraceBody({ event, runId }: { event: RunEvent; runId?: string }) {
     </>
   );
 }
-function TraceRecord({
+const TraceRecord = memo(function TraceRecord({
   event,
   expanded,
   runId,
@@ -395,4 +536,4 @@ function TraceRecord({
       {open && <TraceBody event={event} runId={runId} />}
     </details>
   );
-}
+});

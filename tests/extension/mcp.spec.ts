@@ -62,6 +62,15 @@ const textOf = (result: any) => result.content.find((part: any) => part.type ===
 test.beforeAll(async () => {
   server = http.createServer(async (request, response) => {
     if (request.url?.startsWith("/redirect?to=")) return void response.writeHead(302, { location: decodeURIComponent(request.url.slice(13)) }).end();
+    if (request.url?.startsWith("/slowredirect?to=")) { await new Promise((resolve) => setTimeout(resolve, 700)); return void response.writeHead(302, { location: decodeURIComponent(request.url.slice(17)) }).end(); }
+    if (request.url === "/host") {
+      response.setHeader("content-type", "text/html");
+      return void response.end(`<!doctype html><title>Host</title><h1>Allowed page</h1><iframe src="http://localhost:${new URL(origin).port}/private" style="position:absolute;left:0;top:200px;width:300px;height:200px;border:0"></iframe>`);
+    }
+    if (request.url === "/private") {
+      response.setHeader("content-type", "text/html");
+      return void response.end(`<!doctype html><title>Private</title><body style="margin:0" onclick="this.append('TOUCHED')"><button>Private fixture A</button><button>Private fixture B</button><input oninput="b.hidden=false"><button id=b hidden>SECRET-NEW-CONTROL</button>`);
+    }
     if (request.url === "/v1/chat/completions") {
       let raw = "";
       for await (const chunk of request) raw += chunk;
@@ -168,6 +177,108 @@ test("site rules apply: a blocked site is refused, an Ask site asks the user fir
   }
   await rpc("/api/settings", "PUT", { ...settings, siteRules: [] });
   expect((await client.call("browser_close_tab", { tabId })).isError).toBeFalsy();
+});
+
+test("browser_batch runs several calls in one, checks each, and stops at the first that fails", async () => {
+  const client = mcpClient((await rpc("/api/mcp")).token, "batcher");
+  await client.start();
+  await expect.poll(() => client.tools(), { timeout: 30000 }).toContain("browser_batch");
+  const opened = await client.call("browser_batch", { calls: [
+    { tool: "browser_navigate", args: { url: origin + "/one", newTab: true } },
+    { tool: "browser_snapshot" },
+    { tool: "browser_screenshot", args: { scale: 0.4 } },
+  ] });
+  expect(opened.isError).toBeFalsy();
+  expect(textOf(opened)).toMatch(/^1\. browser_navigate: \{[^]*\n2\. browser_snapshot: \ntabId: \d+[^]*\n3\. browser_screenshot: image 1\. Tab \d+, /);
+  const tabId = Number(/tabId: (\d+)/.exec(textOf(opened))![1]);
+  const ref = /\[([\w:]+)\] button "Press me"/.exec(textOf(opened))![1];
+  const size = (result: any) => Buffer.from(result.content.find((part: any) => part.type === "image").data, "base64").length;
+  expect(size(await client.call("browser_screenshot", { tabId }))).toBeGreaterThan(size(opened) * 1.5);
+  expect(textOf(await client.call("browser_screenshot", { tabId, scale: 3 }))).toMatch(/0\.2 to 1/);
+
+  const stopped = await client.call("browser_batch", { calls: [
+    { tool: "browser_click", args: { ref } },
+    { tool: "browser_click", args: { ref: "nope:1" } },
+    { tool: "browser_navigate", args: { url: origin + "/two" } },
+  ] });
+  expect(stopped.isError).toBe(true);
+  expect(textOf(stopped)).toMatch(/1\. browser_click: \{.*Clicked[^]*2\. browser_click failed: .*stale[^]*1 later call was not run/i);
+  expect(textOf(await client.call("browser_snapshot"))).toContain("url: " + origin + "/one");
+
+  // Controls by name: open a page and act on it in one call, without reading it first.
+  const byName = await client.call("browser_batch", { calls: [
+    { tool: "browser_navigate", args: { url: origin + "/three", tabId } },
+    { tool: "browser_click", args: { ref: 'button "press me"' } },
+  ] });
+  expect(textOf(byName)).toMatch(/2\. browser_click: \{.*Clicked/);
+  expect(textOf(await client.call("browser_click", { tabId, ref: 'link "Press me"' }))).toMatch(/No control matches link "Press me"/);
+
+  // A batch reaches nothing a single call would not: no nesting, no tasks, and the user's site rules.
+  for (const tool of ["browser_batch", "rove_run_task", "ask_user"])
+    expect(textOf(await client.call("browser_batch", { calls: [{ tool }] }))).toMatch(/browser_\* tools and web_search only/);
+  const { settings } = await rpc("/api/state");
+  await rpc("/api/settings", "PUT", { ...settings, siteRules: [{ pattern: "127.0.0.1", action: "block" }] });
+  expect(textOf(await client.call("browser_batch", { calls: [{ tool: "browser_snapshot", args: { tabId } }] }))).toMatch(/block 127\.0\.0\.1/);
+  await rpc("/api/settings", "PUT", { ...settings, siteRules: [] });
+  await client.call("browser_tabs", { action: "close", tabId });
+});
+
+test("site rules hold where an action meets the page: after a wait in the queue, and in frames", async () => {
+  const client = mcpClient((await rpc("/api/mcp")).token, "guard");
+  await client.start();
+  await expect.poll(() => client.tools(), { timeout: 30000 }).toContain("browser_navigate");
+  const { settings } = await rpc("/api/state"), private_ = `http://localhost:${new URL(origin).port}/private`;
+  await rpc("/api/settings", "PUT", { ...settings, siteRules: [{ pattern: "localhost", action: "block" }] });
+  const { tabId } = JSON.parse(textOf(await client.call("browser_navigate", { url: origin + "/one", newTab: true })));
+  // The click is checked while the tab is still on the allowed page, and runs once it is not.
+  const moving = client.call("browser_navigate", { url: `${origin}/slowredirect?to=${encodeURIComponent(private_)}`, tabId });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const clicked = await client.call("browser_click", { tabId, x: 20, y: 10 });
+  expect(textOf(await moving)).toMatch(/withheld/);
+  expect(clicked.isError).toBe(true);
+  expect(textOf(clicked)).toMatch(/block localhost/);
+  const page = () => context.pages().flatMap((item) => item.frames()).find((frame) => frame.url() === private_)!;
+  expect(await page().locator("body").innerText()).not.toContain("TOUCHED");
+
+  // An allowed page with a frame from the blocked site.
+  await client.call("browser_navigate", { url: origin + "/host", tabId });
+  const snapshot = textOf(await client.call("browser_snapshot", { tabId }));
+  const frameId = /^- (\S+) http:\/\/localhost/m.exec(snapshot)![1];
+  for (const [tool, args] of [
+    ["browser_click", { frameId, ref: "button" + ' "Private fixture"' }],
+    ["browser_type", { frameId, ref: 'textbox ""', text: "x" }],
+    ["browser_snapshot", { frameId }],
+    ["browser_click", { x: 30, y: 210 }],
+  ] as const) {
+    const result = await client.call(tool, { tabId, ...args });
+    expect(result.isError, tool).toBe(true);
+    expect(textOf(result)).toMatch(/localhost/);
+    expect(textOf(result)).not.toMatch(/fixture [AB]|SECRET/);
+  }
+  expect(await page().locator("body").innerText()).not.toContain("TOUCHED");
+  // Beside the frame, the allowed page still works.
+  expect((await client.call("browser_click", { tabId, x: 300, y: 120 })).isError).toBeFalsy();
+  await rpc("/api/settings", "PUT", { ...settings, siteRules: [] });
+  await client.call("browser_tabs", { action: "close", tabId });
+});
+
+test("a batch keeps to its own tab and to coordinates of the page it saw", async () => {
+  const client = mcpClient((await rpc("/api/mcp")).token, "two-at-once");
+  await client.start();
+  await expect.poll(() => client.tools(), { timeout: 30000 }).toContain("browser_batch");
+  const { tabId } = JSON.parse(textOf(await client.call("browser_navigate", { url: origin + "/mine", newTab: true })));
+  const batch = client.call("browser_batch", { calls: [
+    { tool: "browser_snapshot", args: { tabId, textLimit: 0 } }, { tool: "browser_wait_for", args: { milliseconds: 1200 } }, { tool: "browser_click", args: { ref: 'button "Press me"' } },
+  ] });
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const other = JSON.parse(textOf(await client.call("browser_navigate", { url: origin + "/other", newTab: true })));
+  expect(textOf(await batch)).toMatch(new RegExp(`3\\. browser_click: .*"tabId":${tabId}`));
+  expect(textOf(await client.call("browser_snapshot", { tabId: other.tabId }))).toContain("Hello from /other");
+  const stale = await client.call("browser_batch", { calls: [
+    { tool: "browser_navigate", args: { url: origin + "/next", tabId } }, { tool: "browser_click", args: { x: 30, y: 80 } },
+  ] });
+  expect(textOf(stale)).toMatch(/2\. browser_click failed: .*coordinates from before/);
+  for (const id of [tabId, other.tabId]) await client.call("browser_tabs", { action: "close", tabId: id });
 });
 
 test("rove_run_task hands a task to Rove's model and returns its answer; a wrong token never connects", async () => {

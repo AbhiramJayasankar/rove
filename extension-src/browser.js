@@ -1,4 +1,7 @@
 /* Browser-only privileged controller. No endpoint keys, transport, or UI state. */
+import { isNamedRef, LINK, NAMED_REF, SEEN_AT } from "../shared/actionNotes";
+import { createNetworkClaims } from "./network";
+import { createPageLogs } from "./pagelogs";
 const attached = new Map();
 const starterTabs = new Set();
 let notifier = () => {};
@@ -20,6 +23,14 @@ export function configureBrowser(provider) {
   readOptions = typeof provider === 'function' ? provider : () => DEFAULT_OPTIONS;
 }
 const option = name => { try { return readOptions()?.[name] ?? DEFAULT_OPTIONS[name]; } catch { return DEFAULT_OPTIONS[name]; } };
+const softCdp = (tabId, method, params, sessionId) => cdp(tabId, method, params, sessionId, {soft: true});
+/** Chrome's Network events, counted per tab and session. Never send Network.enable or Network.disable directly. */
+const network = createNetworkClaims(softCdp);
+/** browser_logs. It reads the user's live settings and does nothing while the tool is off. */
+const logs = createPageLogs(softCdp, () => readOptions(), network);
+chrome.storage?.onChanged?.addListener((changes, area) => {
+  if (area === 'local' && changes.settings) logs.settingsSaved(changes.settings.newValue);
+});
 const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 /** A tab Rove opens. In background mode it never takes over the user's view. */
 async function createTab(url) {
@@ -106,8 +117,11 @@ function canControlTab(tab) {
 }
 async function ensureTab(tabId) {
   let tab;
-  if (tabId !== undefined && tabId !== null)
+  if (tabId !== undefined && tabId !== null) {
     tab = await chrome.tabs.get(Number(tabId));
+    // A tab a page has only just opened has no address of its own until its page answers.
+    for (const until = Date.now() + 5000; !canControlTab(tab) && canControl(tab.pendingUrl) && Date.now() < until; tab = await chrome.tabs.get(tab.id)) await sleep(50);
+  }
   if (!tab || !canControlTab(tab)) {
     if (tabId !== undefined && tabId !== null)
       throw new Error(
@@ -140,6 +154,9 @@ function target(tabId, sessionId) {
 function forgetSession(tabId, state, message = 'Browser session ended.') {
   if (!state || attached.get(tabId) !== state) return false;
   attached.delete(tabId);
+  clearTimeout(state.cast?.timer);
+  logs.forget(tabId);
+  network.forget(tabId);
   state.controller.abort(new Error(message));
   return true;
 }
@@ -183,15 +200,15 @@ function base64Bytes(base64) {
 // The last picture scaled down: an unchanged page gives the same capture, and is not scaled again.
 let lastScaled;
 /** A JPEG scaled down to the cap, or the same one when it fits. */
-async function capJpeg(base64) {
-  if (lastScaled?.input === base64) return lastScaled.output;
-  const output = await scaleJpeg(base64);
-  lastScaled = output.data === base64 ? undefined : { input: base64, output };
+async function capJpeg(base64, share = 1) {
+  if (lastScaled?.input === base64 && lastScaled.share === share) return lastScaled.output;
+  const output = await scaleJpeg(base64, share);
+  lastScaled = output.data === base64 ? undefined : { input: base64, share, output };
   return output;
 }
-async function scaleJpeg(base64) {
+async function scaleJpeg(base64, share) {
   const size = jpegDimensions(base64);
-  const scale = imageScale(size.width, size.height);
+  const scale = imageScale(size.width, size.height) * share;
   // A pixel or two over (rounding in Chrome's own scaling) is not worth another encode.
   if (scale > 0.98) return { data: base64, size };
   if (Date.now() < scalingStuckUntil) return { data: base64, size };
@@ -334,6 +351,8 @@ async function cdp(tabId, method, params = {}, sessionId, {timeout: limit = 1500
   }
 }
 async function initializeSession(tabId, sessionId) {
+  // First, because Runtime.enable replays what the page has already logged.
+  await logs.start(tabId, sessionId);
   // Losing this error used to continue initialization after the timeout had
   // already disposed the client, masking the real failure as "session ended".
   await cdp(tabId, "Page.enable", {}, sessionId);
@@ -355,13 +374,27 @@ async function initializeSession(tabId, sessionId) {
     sessionId,
   ).catch(() => {});
 }
+// A wait runs beside the tab's other actions, so two of them can find it unattached at once: the second
+// would take Chrome's "already attached" for a lost session and reset it under the first.
+const attaching = new Map();
 async function attach(tabId, verify = false, recover = false) {
+  while (attaching.has(tabId)) await attaching.get(tabId).catch(() => {});
+  const attached = attachNow(tabId, verify, recover);
+  attaching.set(tabId, attached);
+  try {
+    return await attached;
+  } finally {
+    if (attaching.get(tabId) === attached) attaching.delete(tabId);
+  }
+}
+async function attachNow(tabId, verify, recover) {
   const cached = attached.get(tabId);
   if (cached) {
     // Probe in the browser process, not the renderer. A JavaScript modal must
     // neither block preflight nor hide a disconnected, cached dialog session.
     try {
       if (verify) await cdp(tabId, 'Target.getTargetInfo');
+      await logs.sync(tabId, cached);
       return cached;
     } catch (error) {
       if (!recover || attached.has(tabId)) throw error;
@@ -374,6 +407,7 @@ async function attach(tabId, verify = false, recover = false) {
     epoch: Date.now(),
     dialog: null,
     dialogWaiters: new Set(),
+    watches: new Set(),
     controller: new AbortController(),
   };
   try {
@@ -403,7 +437,12 @@ async function attach(tabId, verify = false, recover = false) {
 chrome.debugger.onEvent.addListener((source, method, params = {}) => {
   const state = attached.get(source.tabId);
   if (!state) return;
-  if (method === "Page.javascriptDialogOpening") {
+  logs.event(source, method, params);
+  if (method === "Page.screencastFrame") {
+    drewFrame(source.tabId, state, params);
+  } else if (method.startsWith("Network.")) {
+    for (const watch of state.watches) watch.saw(method, params);
+  } else if (method === "Page.javascriptDialogOpening") {
     // An answer given ahead of time (see browser_dialog): Chrome cancels dialogs in background tabs
     // almost at once, so Rove answers this one itself, the way the model already decided.
     const ahead = state.dialogAnswer;
@@ -438,6 +477,7 @@ chrome.debugger.onEvent.addListener((source, method, params = {}) => {
     });
   } else if (method === "Target.detachedFromTarget") {
     forgetChild(state, params.sessionId);
+    network.forget(source.tabId, params.sessionId);
   } else if (method === "Runtime.executionContextCreated") {
     const context = params.context;
     if (context.auxData?.frameId && context.auxData?.isDefault)
@@ -502,6 +542,7 @@ async function framesFor(tabId) {
         for (const child of node.childFrames || []) walk(child, frame.id);
       };
       walk(result.frameTree);
+      if (!sessionId) state.rootFrame = result.frameTree.frame.id;
     } catch {}
   }
   return frames;
@@ -572,7 +613,7 @@ async function elementOperation(tabId, frameId, ref, body, extra = {}) {
   const expression = `(async()=>{const ref=${JSON.stringify(ref)},args=${JSON.stringify(extra)};const el=globalThis.__roveRefs?.get(ref);if(!el||!el.isConnected)throw new Error('Element reference is stale or belongs to another frame. Take a fresh snapshot.');${RECYCLED}${body}})()`;
   return { frame, result: await evaluate(tabId, frame, expression) };
 }
-function snapshotInPage(prefix, options) {
+export function snapshotInPage(prefix, options) {
   // A ref belongs to its element for as long as the element stays in this document, so a second
   // snapshot (a query, the next page of elements) leaves the refs already handed out working.
   // The prefix is new for every document: a ref from an earlier page can never match here.
@@ -584,146 +625,325 @@ function snapshotInPage(prefix, options) {
   // What each ref showed when it was last listed, and in which snapshot. See elementOperation.
   const shown = (globalThis.__roveSeen ??= new WeakMap());
   const turn = (globalThis.__roveTurn = (globalThis.__roveTurn ?? 0) + 1);
-  const row = (el) => (el.closest("li,tr,[role=row],[role=listitem],[role=option]")?.innerText || "").replace(/\s+/g, " ").trim().slice(0, 300);
-  const elements = [],
-    textChunks = [],
-    seen = new Set();
-  let totalElements = 0;
-  const visible = (el) => {
-    const r = el.getBoundingClientRect(),
-      s = getComputedStyle(el);
-    return (
-      r.width > 0 &&
-      r.height > 0 &&
-      s.visibility !== "hidden" &&
-      s.display !== "none"
-    );
+  const rowOf = (el) => el.closest("li,tr,[role=row],[role=listitem],[role=option]");
+  const rowText = (box) => (box?.innerText || "").replace(/\s+/g, " ").trim().slice(0, 300);
+  const rows = new Map(); // Many controls share a row; its text is read once a snapshot.
+  // Asking the window its size is a layout check every time, so once is enough.
+  const width = innerWidth, height = innerHeight;
+  const inView = (r) => r.top < height && r.bottom > 0 && r.left < width && r.right > 0; // Most of a long page is below.
+  // Has a box, is not hidden, and is not inside a closed <details> or other skipped content.
+  const plainly = { visibilityProperty: true, opacityProperty: true }, somehow = { visibilityProperty: true };
+
+  // Names. The first source that says anything wins; all of it is the page's text.
+  const clean = (text) => (text ? text.replace(/\s+/g, " ").trim() : "");
+  const attribute = (el, key) => clean(el.getAttribute(key));
+  const textOf = (el, key) => {
+    const ids = el.getAttribute(key), root = ids && el.getRootNode();
+    return ids ? clean(ids.split(/\s+/).map((id) => (root.getElementById?.(id) || document.getElementById(id))?.textContent || "").join(" ")) : "";
   };
   // A label that wraps its field also holds the field's own text (every option of a select).
   const labelText = (el) => {
     const label = el.labels?.[0];
     if (!label) return "";
-    if (!label.contains(el)) return label.textContent;
+    if (!label.contains(el)) return clean(label.textContent);
     const copy = label.cloneNode(true);
     for (const control of copy.querySelectorAll("select,textarea,input,button,script,style")) control.remove();
-    return copy.textContent.trim();
+    return clean(copy.textContent) || pictureName(label);
   };
-  const name = (el) => {
-    const labelled = (el.getAttribute("aria-labelledby") || "")
-      .split(/\s+/)
-      .map((id) => document.getElementById(id)?.textContent || "")
-      .join(" ")
-      .trim();
-    return (
-      el.getAttribute("aria-label") ||
-      labelled ||
-      labelText(el) ||
-      el.getAttribute("alt") ||
-      el.getAttribute("title") ||
-      el.getAttribute("placeholder") ||
-      el.innerText ||
-      el.getAttribute("name") ||
-      ""
-    )
-      .replace(/\s+/g, " ")
-      .trim()
-      .slice(0, 240);
+  const PRESSED = { submit: "Submit", reset: "Reset", button: "", image: "Submit" };
+  const TOOLTIPS = ["data-tooltip", "data-tip", "data-title", "data-original-title", "data-bs-original-title", "data-tooltip-content", "data-tippy-content"];
+  const tooltip = (el) => {
+    for (const key of TOOLTIPS) if (el.hasAttribute(key)) return attribute(el, key);
+    return "";
   };
-  globalThis.__roveNow = (el) => ({ name: name(el), row: row(el) });
-  const walk = (root) => {
-    for (const el of root.querySelectorAll("*")) {
-      if (seen.has(el)) continue;
-      seen.add(el);
-      if (el.shadowRoot) {
-        if (visible(el))
-          textChunks.push(el.shadowRoot.textContent?.slice(0, 4000) || "");
-        walk(el.shadowRoot);
+  // Nothing to read in it: a picture's own words, a tooltip on it or in it, a component's inner text.
+  const pictureName = (el) => {
+    const own = tooltip(el);
+    if (own) return own;
+    for (const root of [el, el.shadowRoot])
+      for (const part of root?.querySelectorAll(`svg title,[alt],[aria-label],[title],${TOOLTIPS.map((key) => `[${key}]`)}`) ?? []) {
+        const inner = part.closest(CONTROLS); // What another control in it says is that one's name.
+        if (inner && inner !== el && root.contains(inner)) continue;
+        const said = part.localName === "title" ? clean(part.textContent) : attribute(part, "aria-label") || attribute(part, "alt") || attribute(part, "title") || tooltip(part);
+        if (said) return said;
       }
-      const tag = el.tagName.toLowerCase();
-      if (!visible(el) || el.closest("[inert]")) continue;
-      const interactive =
-        el.matches(
-          "a[href],button,input:not([type=hidden]),textarea,select,summary,[role=button],[role=link],[role=checkbox],[role=radio],[role=combobox],[role=textbox],[role=searchbox],[role=menuitem],[role=option],[role=tab],[role=slider],[role=switch],[role=spinbutton],[contenteditable=true]",
-        ) || el.tabIndex >= 0;
-      if (!interactive) continue;
-      const r = el.getBoundingClientRect();
-      const inViewport =
-        r.bottom > 0 &&
-        r.right > 0 &&
-        r.top < innerHeight &&
-        r.left < innerWidth;
-      if (options.viewportOnly && !inViewport) continue;
-      const label = name(el);
-      if (
-        options.query &&
-        !`${label} ${el.getAttribute("href") || ""}`
-          .toLowerCase()
-          .includes(options.query.toLowerCase())
-      )
-        continue;
-      const index = totalElements++;
-      if (
-        index < options.elementOffset ||
-        elements.length >= options.elementLimit
-      )
-        continue;
-      let ref = known.get(el);
-      if (!ref) known.set(el, (ref = globalThis.__rovePrefix + ":" + ++globalThis.__roveCount));
-      refs.set(ref, el);
-      shown.set(el, { turn, name: label, row: row(el) });
-      // The page writes this attribute: only its first word, and only if it looks like a role.
-      const role =
-        /^[a-z]{1,30}$/i.exec((el.getAttribute("role") || "").trim().split(/\s+/)[0])?.[0] ||
-        {
-          a: "link",
-          button: "button",
-          input:
-            el.type === "checkbox"
-              ? "checkbox"
-              : el.type === "radio"
-                ? "radio"
-                : el.type === "button" || el.type === "submit"
-                  ? "button"
-                  : "textbox",
-          textarea: "textbox",
-          select: "combobox",
-          summary: "button",
-        }[tag] ||
-        tag;
-      const item = {
-        ref,
-        role,
-        name: label,
-        tag,
-        x: r.x,
-        y: r.y,
-        width: r.width,
-        height: r.height,
-        inViewport,
-      };
-      if (tag === "a") item.href = el.href;
-      if ("value" in el && el.type !== "password")
-        item.value = String(el.value).slice(0, 300);
-      if (el.disabled) item.disabled = true;
-      if ("checked" in el) item.checked = el.checked;
-      if (tag === "select")
-        item.options = [...el.options].map((o) => ({
-          value: o.value,
-          label: o.label,
-          selected: o.selected,
-        }));
-      elements.push(item);
+    return clean(el.shadowRoot ? shadowText(el.shadowRoot) : el instanceof SVGElement ? el.textContent : "") || textOf(el, "aria-describedby");
+  };
+  const name = (el) =>
+    (
+      attribute(el, "aria-label") ||
+      textOf(el, "aria-labelledby") ||
+      labelText(el) ||
+      (el.localName === "input" && el.type in PRESSED && (attribute(el, "alt") || clean(el.value) || attribute(el, "title") || PRESSED[el.type])) ||
+      attribute(el, "alt") ||
+      attribute(el, "title") ||
+      attribute(el, "placeholder") ||
+      (/^(select|textarea)$/.test(el.localName) ? "" : clean(el.innerText)) ||
+      pictureName(el) ||
+      attribute(el, "name")
+    ).slice(0, 240);
+  globalThis.__roveNow = (el) => ({ name: name(el), row: rowText(rowOf(el)) });
+
+  // Most of a page is not a control, and boxes and styles are the slow part, so every element is first
+  // asked only what is free (is it a shadow host, can it take focus) and measured if it is a control.
+  const EDITABLE = "[contenteditable=true],[contenteditable=''],[contenteditable=plaintext-only]";
+  const CONTROLS =
+    EDITABLE + ",a[href],button,input:not([type=hidden]),textarea,select,summary,[role=button],[role=link],[role=checkbox],[role=radio],[role=combobox],[role=textbox],[role=searchbox],[role=menuitem],[role=menuitemcheckbox],[role=menuitemradio],[role=option],[role=treeitem],[role=tab],[role=slider],[role=switch],[role=spinbutton]";
+  // Everything CONTROLS can match, in as few selectors as possible: the browser finds these in one go.
+  // li and tabindex are what suggestion lists and menus without roles are made of; inert shuts what is in it.
+  const LIKELY = "a[href],button,input,textarea,select,summary,[role],[contenteditable],li,[tabindex='-1'],[inert]";
+  // An entry of such a list: it has its own pointing hand, some text, and no control in it.
+  const clickable = (el) => {
+    const pointer = (it) => !!it && getComputedStyle(it).cursor === "pointer";
+    return pointer(el) && !pointer(el.parentElement) && !!el.textContent.trim();
+  };
+  // Each control found, without its box: keeping thousands of those is slow.
+  //   up            the control around it
+  //   own, entry    a control by itself, not just able to take focus; only the cursor says it is one
+  //   faint, tiny   seen through only, or a pixel wide
+  //   inside, only  how many controls are left in it, and which if it is one
+  //   also          the wrapper it speaks for
+  //   room, rank    its place in a list that is cut: with the ones left out before it; which part it is in
+  const found = [];
+  const walk = (root, around, inert) => {
+    const all = root.querySelectorAll("*"), // An index is twice as fast here as for-of.
+      likely = root.querySelectorAll(LIKELY); // In document order, like the loop below.
+    let position = 0, next = likely[0], up = around, shut = null;
+    for (let i = 0, count = all.length; i < count; i++) {
+      const el = all[i], candidate = el === next;
+      if (candidate) next = likely[++position];
+      else if (!(el.tabIndex >= 0) && !el.shadowRoot) continue; // Most of a page ends here.
+      if (candidate && !shut?.contains(el)) shut = el.hasAttribute("inert") ? el : null;
+      const tag = el.localName, href = tag === "a" ? el.getAttribute("href") : null;
+      // The usual ones are told by their tag, much faster than by all those selectors.
+      const own = candidate && (tag === "button" || href !== null || (tag === "input" ? el.type !== "hidden" : el.matches(CONTROLS)));
+      const host = !!el.shadowRoot;
+      const entry = candidate && !own && !(el.tabIndex >= 0) && !(next && el.contains(next) && next.matches(CONTROLS)) && el.matches("li,[tabindex='-1']");
+      if (!own && !entry && !host && !(el.tabIndex >= 0)) continue;
+      while (up !== around && !up.el.contains(el)) up = up.up;
+      const hidden = inert || !!shut?.contains(el);
+      const r = el.getBoundingClientRect(), w = r.width, h = r.height, box = w > 0 && h > 0;
+      const plain = box && el.checkVisibility(plainly), visible = plain || (box && el.checkVisibility(somehow));
+      let within = up;
+      if (visible && !hidden && (own || el.tabIndex >= 0 || (entry && !up?.own && clickable(el))))
+        found.push((within = { el, up, href, own, entry, inView: inView(r), tiny: w <= 1 && h <= 1, faint: !plain, inside: 0, only: null, also: null, words: null, room: 1, rank: 2, dropped: false }));
+      if (host) {
+        if (visible || getComputedStyle(el).display === "contents") textChunks.push(shadowText(el.shadowRoot).slice(0, 4000));
+        walk(el.shadowRoot, within, hidden);
+      }
+      up = within;
     }
   };
-  walk(document);
+  // The page's innerText leaves shadow roots out. Theirs is read child by child, without their style sheets.
+  const textChunks = [];
+  const shadowText = (root) => {
+    const out = [];
+    for (const node of root.childNodes) {
+      const text = node.nodeType === 3 ? node.data : node.nodeType === 1 && (node.checkVisibility() || getComputedStyle(node).display !== "none") ? node.innerText : "";
+      if (text?.trim()) out.push(text);
+    }
+    return out.join("\n");
+  };
+  walk(document, null, false);
+
+  // Leave out what gives the model nothing to act on that another entry does not already give.
+  const FIELD = EDITABLE + ",input,textarea,select,[role=checkbox],[role=radio],[role=switch],[role=textbox],[role=searchbox],[role=combobox],[role=slider],[role=spinbutton]";
+  const NAMED = "[aria-label],[aria-labelledby],[title],[alt],[placeholder]";
+  const native = (el) => /^(a|button|summary)$/i.test(el.tagName);
+  // What a page makes focusable only so the keyboard can scroll it or move past it: these, and any box with
+  // controls of its own in it, unless it is a widget the keyboard works as a whole or shows the pointing hand.
+  const WIDGET = "[role=listbox],[role=menu],[role=menubar],[role=tree],[role=grid],[role=treegrid],[role=tablist],[role=radiogroup],[role=application]";
+  const REGION = "svg,pre,table,main,article,section,[role=region],[role=document],[role=tabpanel],[role=group],[role=main],[role=article],[role=table],[role=log],[role=feed],[role=dialog],[role=alertdialog]";
+  const sameName = (outer, inner) =>
+    outer.el.getRootNode() === inner.el.getRootNode() && !outer.el.matches(NAMED) && !inner.el.matches(NAMED)
+      ? clean(outer.el.textContent) === clean(inner.el.textContent)
+      : ["", name(inner.el)].includes(name(outer.el));
+  const pointless = ({ el, tiny, own, entry, faint, inside }) =>
+    tiny ? !el.matches(FIELD) // Skip links and focus traps.
+    : entry ? inside > 0
+    : !own && el.getAttribute("aria-hidden") === "true" ? true
+    : !own && !el.matches(WIDGET) && (inside || el.matches(REGION)) ? getComputedStyle(el).cursor !== "pointer"
+    : faint && !el.matches(FIELD) && getComputedStyle(el).pointerEvents === "none"; // A closed menu, faded out.
+  // One control wrapped in another, both saying the same: a click on either lands on both.
+  const unwrap = (outer, inner) => {
+    if (outer.el.localName === "summary" || inner.el.disabled || !sameName(outer, inner)) return;
+    if (!outer.own) outer.dropped = true;
+    else if (inner.el.matches(FIELD)) {
+      if (!native(outer.el) && outer.el.matches(FIELD)) merge(outer, inner);
+    } else if (!inner.own || (native(outer.el) && !inner.el.matches("a[href]"))) {
+      inner.dropped = true;
+      outer.inside = 0;
+    } else if (native(inner.el)) merge(outer, inner);
+  };
+  // The inner one stays and speaks for both: li role=menuitem around a link, div role=combobox around its input.
+  const merge = (outer, inner) => {
+    outer.dropped = true;
+    inner.also = outer.el;
+  };
+  for (let i = found.length - 1; i >= 0; i--) {
+    const control = found[i]; // From the inside out: what is in it has been decided.
+    control.dropped = pointless(control);
+    if (!control.dropped && control.inside === 1) unwrap(control, control.only);
+    if (!control.up) continue;
+    control.up.inside += control.dropped ? control.inside : 1;
+    if (!control.dropped) control.up.only = control;
+    else if (control.inside === 1) control.up.only = control.only;
+  }
+  const NOWHERE = /^\s*(#?\s*$|javascript:)/i; // A link that only runs the page's script.
+  // A picture and a title that link to the same place, side by side: the one with words stays.
+  const words = (link) => (link.words ??= clean(link.el.textContent));
+  const recent = [null, null, null]; // The last three entries: a link, or null for anything else.
+  for (const control of found) {
+    if (control.dropped) continue;
+    const { href } = control;
+    if (href) {
+      for (const other of recent) {
+        if (other?.href !== href || other.dropped || NOWHERE.test(href)) continue;
+        const [less, more] = words(control) && !words(other) ? [other, control] : [control, other];
+        if (words(less) ? words(less) === words(more) : !less.el.matches(NAMED) || name(less.el) === name(more.el)) less.dropped = true;
+        if (control.dropped) break;
+      }
+      if (control.dropped) continue;
+    }
+    recent.shift();
+    recent.push(href ? control : null);
+  }
+
+  const query = (options.query || "").toLowerCase(), sought = query.split(/\s+/).filter(Boolean);
+  let listed = found.filter(({ el, inView, dropped }) => {
+    if (dropped || (options.viewportOnly && !inView)) return false;
+    if (options.onlyNew && globalThis.__roveBefore?.get(el) === (el.disabled ? 2 : 1)) return false;
+    if (!query) return true;
+    const href = (el.getAttribute("href") || "").toLowerCase();
+    if (href.includes(query)) return true;
+    // A name can take laying out the element's whole text. One that is only its text cannot match
+    // unless every word searched for is somewhere in it, which is quick to rule out.
+    if (!el.matches(NAMED) && !el.labels?.length) {
+      const text = el.textContent.toLowerCase();
+      if (text.trim() && !sought.every((word) => text.includes(word) || href.includes(word))) return false;
+    }
+    return `${name(el).toLowerCase()} ${href}`.includes(query);
+  });
+  // When not all of them fit, what is in view comes first, and before that whatever has just opened: a
+  // menu or dialog often sits at the very end of the document. The next pages keep the first one's order.
+  const orders = (globalThis.__roveOrders ??= new Map()), kind = `${options.viewportOnly} ${!!options.onlyNew} ${query}`;
+  const POPUP = "[role=listbox],[role=menu],[role=dialog],[role=alertdialog],[aria-modal=true],dialog[open],[popover]";
+  const inPopup = (el) => { for (let n = el; n; n = n.getRootNode().host) if (n.closest(POPUP)) return true; return false; };
+  const before = globalThis.__roveView;
+  const showing = listed.filter(({ inView }) => inView);
+  const opened = new Set(showing.filter(({ el }) => before?.y === scrollY && !before.seen.has(el)));
+  if (opened.size * 2 > showing.length) opened.clear(); // Another view altogether, not something that opened over this one.
+  if (!query && !options.viewportOnly && !options.onlyNew) globalThis.__roveView = { y: scrollY, seen: new WeakSet(showing.map(({ el }) => el)) };
+  let order = options.elementOffset > 0 ? orders.get(kind) : undefined;
+  if (order) for (const control of listed) control.rank = order.get(control.el) ?? 2;
+  else if (order === undefined) {
+    order = options.elementOffset + options.elementLimit < listed.length || options.elementOffset > 0 ? new WeakMap() : null;
+    if (order) for (const control of showing) order.set(control.el, (control.rank = opened.has(control) || inPopup(control.el) ? 0 : 1));
+    orders.set(kind, order);
+  }
+  if (order) listed = [0, 1, 2].flatMap((rank) => listed.filter((control) => control.rank === rank)); // The document's order within each.
+  // The limit counts the left-out ones too: a cut list covers as much of the page as it would with them.
+  let left = 0;
+  for (const control of found) {
+    if (control.dropped) left += control.faint || control.tiny ? 0 : 1; // Nobody misses what cannot be seen.
+    else { control.room = 1 + left; left = 0; }
+  }
+  const chosen = [];
+  for (let i = options.elementOffset, room = options.elementLimit; i < listed.length && room > 0; i++) {
+    chosen.push(listed[i]);
+    if (order) room -= listed[i].room; // Not cut: all of them fit.
+  }
+
+  // Words for states, all Rove's own: the page only decides whether one applies.
+  const statesOf = (els, active) => {
+    const is = (key, value = "true") => els.some((el) => el.getAttribute(key) === value);
+    const set = (key) => els.some((el) => !["false", "", null].includes(el.getAttribute(key)));
+    const [el] = els;
+    return [
+      (is("aria-expanded") || (el.localName === "summary" && el.parentElement?.open)) && "expanded",
+      (is("aria-selected") || (el.getAttribute("role") === "option" && is("aria-checked"))) && "selected",
+      is("aria-pressed") && "pressed",
+      set("aria-current") && "current",
+      (el.required || is("aria-required")) && "required",
+      (set("aria-invalid") || el.matches(":user-invalid")) && "invalid",
+      (is("aria-checked", "mixed") || el.indeterminate) && "mixed",
+      active.has(el) && "active",
+    ].filter(Boolean);
+  };
+  // The entry a keyboard list would pick now, though the focus stays in its text box.
+  const active = new Set([...document.querySelectorAll("[aria-activedescendant]")].map((el) => document.getElementById(el.getAttribute("aria-activedescendant"))));
+  const INPUT_ROLES = { checkbox: "checkbox", radio: "radio", button: "button", submit: "button", reset: "button", image: "button", range: "slider", file: "file" };
+  const valueOf = (el, role, label) => {
+    if ("value" in el && el.localName !== "li") return el.type === "password" ? undefined : String(el.value).slice(0, 300) || (role === "combobox" && el.localName === "button" ? spoken(el, label) : "");
+    if (role === "slider" || role === "spinbutton") return attribute(el, "aria-valuetext") || attribute(el, "aria-valuenow") || undefined;
+    return role === "combobox" || role === "textbox" || role === "searchbox" ? spoken(el, label) || undefined : undefined;
+  };
+  // What a field that is not a native one shows, unless its name already says it.
+  const spoken = (el, label) => {
+    const text = clean(el.innerText);
+    return text === label ? "" : cut(text, 100);
+  };
+  // Long texts are in the page's text too; here it is enough to know the control by.
+  const cut = (text, most) => (text.length > most ? `${text.slice(0, most - 1).trimEnd()}…` : text);
+  // What a card says, without what the controls in it say for themselves.
+  const parts = new Map(chosen.filter(({ inside }) => inside).map((control) => [control, []]));
+  if (parts.size) for (const control of found) if (!control.dropped) parts.get(control.up)?.push(control.el);
+  const caption = (control, label) => {
+    let text = label;
+    for (const part of parts.get(control) ?? []) { const said = clean(part.innerText); if (said) text = text.replace(said, () => ""); }
+    return clean(text) || label;
+  };
+  const elements = chosen.map((control) => {
+    const { el, also } = control, r = el.getBoundingClientRect();
+    const label = name(el), tag = el.tagName.toLowerCase();
+    let ref = known.get(el);
+    if (!ref) known.set(el, (ref = globalThis.__rovePrefix + ":" + ++globalThis.__roveCount));
+    refs.set(ref, el);
+    const box = rowOf(el);
+    if (!rows.has(box)) rows.set(box, rowText(box));
+    shown.set(el, { turn, name: label, row: rows.get(box) });
+    // The page writes this attribute: only its first word, and only if it looks like a role.
+    const role =
+      /^[a-z]{1,30}$/i.exec(((also ?? el).getAttribute("role") || "").trim().split(/\s+/)[0])?.[0] ||
+      { a: "link", button: "button", input: INPUT_ROLES[el.type] || "textbox", textarea: "textbox", select: "combobox", summary: "button" }[tag] ||
+      (el.matches(EDITABLE) ? "textbox" : tag);
+    const item = {
+      ref,
+      role,
+      name: cut(caption(control, label), el.matches(FIELD) ? 240 : 100),
+      tag,
+      x: r.x,
+      y: r.y,
+      width: r.width,
+      height: r.height,
+      inViewport: control.inView,
+    };
+    const states = statesOf(also ? [el, also] : [el], active);
+    if (states.length) item.states = states;
+    if (tag === "a" && !NOWHERE.test(el.getAttribute("href") ?? "")) item.href = typeof el.href === "string" ? el.href : el.getAttribute("href"); // In an SVG, an object.
+    const value = valueOf(el, role, label);
+    if (value !== undefined) item.value = value;
+    if (el.disabled || el.matches(":disabled") || el.getAttribute("aria-disabled") === "true" || also?.getAttribute("aria-disabled") === "true") item.disabled = true;
+    if ("checked" in el) item.checked = el.checked;
+    else if (/^(true|false)$/.test(el.getAttribute("aria-checked"))) item.checked = el.getAttribute("aria-checked") === "true";
+    if (tag === "select")
+      item.options = [...el.options].map((o) => ({
+        value: o.value,
+        label: o.label,
+        selected: o.selected,
+      }));
+    return item;
+  });
   // Mostly pictures (a map, a chart, a game, a photo): the text alone would mislead.
   let drawn = 0;
   for (const el of document.querySelectorAll("canvas,video,img,svg,embed,object")) {
+    const across = el.clientWidth;
+    if (across && across < 64) continue; // An icon: asking its exact place is slow, and there can be thousands.
     const r = el.getBoundingClientRect();
-    const w = Math.min(r.right, innerWidth) - Math.max(r.left, 0), h = Math.min(r.bottom, innerHeight) - Math.max(r.top, 0);
-    if (w > 0 && h > 0 && visible(el)) drawn = Math.max(drawn, w * h);
+    const w = Math.min(r.right, width) - Math.max(r.left, 0), h = Math.min(r.bottom, height) - Math.max(r.top, 0);
+    if (w > 0 && h > 0 && w * h > drawn && el.checkVisibility(somehow)) drawn = w * h;
   }
-  const visual = drawn > innerWidth * innerHeight * 0.3;
+  const visual = drawn > width * height * 0.3;
   const text =
     (document.body?.innerText || document.documentElement?.innerText || "") +
     "\n" +
@@ -740,8 +960,8 @@ function snapshotInPage(prefix, options) {
     url: location.href,
     title: document.title,
     viewport: {
-      width: innerWidth,
-      height: innerHeight,
+      width,
+      height,
       devicePixelRatio,
       coordinateSpace: "CSS pixels",
     },
@@ -754,9 +974,8 @@ function snapshotInPage(prefix, options) {
     hasMoreText: options.textOffset + options.textLimit < text.length,
     elements,
     elementOffset: options.elementOffset,
-    totalElements,
-    hasMoreElements:
-      options.elementOffset + options.elementLimit < totalElements,
+    totalElements: listed.length,
+    hasMoreElements: options.elementOffset + elements.length < listed.length,
   };
 }
 // Short, and new each time: seconds since 1970 in base 36, always moving forward within a worker.
@@ -807,22 +1026,80 @@ async function snapshot(tabId, frameId, args = {}) {
     })),
   };
 }
+// A control can also be given the way a snapshot lists it, as button "Send order" or just "Send order",
+// so an app that knows a page can act on it without reading it first. It must be the only match.
+const NAME_WAIT = 3000;
+/** Every control the page lists for a query, not just the first page of them: a name must be the only one. */
+async function allMatching(tabId, frameId, query) {
+  const found = [];
+  for (let page = 0; page < 10; page++) {
+    const { elements, totalElements } = await snapshot(tabId, frameId, { query, elementLimit: 200, elementOffset: found.length, textLimit: 0 });
+    found.push(...elements);
+    if (!elements.length || found.length >= totalElements) return found;
+  }
+  throw new Error(`Too many controls match ${JSON.stringify(query)} to tell which one is meant. Use a ref from a snapshot.`);
+}
+async function refByName(tabId, frameId, wanted) {
+  const [, role, raw] = NAMED_REF.exec(wanted);
+  const name = raw.replace(/\\(["\\])/g, "$1").replace(/\s+/g, " ").trim();
+  // Snapshots cut a long name short and end it with "…": what is left of it is enough here too.
+  const has = (listed, how) => {
+    const text = listed.toLowerCase(), sought = name.toLowerCase();
+    return text[how](sought) || (text.endsWith("…") && sought.startsWith(text.slice(0, -1).trimEnd()));
+  };
+  for (const until = Date.now() + NAME_WAIT; ; await sleep(150)) {
+    const found = (await allMatching(tabId, frameId, name.replace(/…$/, "").trim()).catch((error) => {
+      if (Date.now() >= until) throw error; // The page is being replaced: look again.
+      return [];
+    })).filter((element) => has(element.name, "includes") && (!role || element.role.toLowerCase() === role.toLowerCase()));
+    const exact = found.filter((element) => element.name.length === name.length || element.name.endsWith("…") ? has(element.name, "startsWith") : false);
+    const matches = exact.length ? exact : found;
+    if (matches.length === 1) return matches[0].ref;
+    if (matches.length > 1)
+      throw new Error(`${matches.length} controls match ${wanted.trim()}: ${matches.slice(0, 8).map((element) => `[${element.ref}] ${element.role} ${JSON.stringify(element.name.slice(0, 80))}`).join(", ")}. Use the ref of the one you mean.`);
+    if (Date.now() >= until) throw new Error(`No control matches ${wanted.trim()}. Take a snapshot to see what the page offers.`);
+  }
+}
+async function withNamedRefs(tabId, args) {
+  const named = isNamedRef;
+  const next = { ...args };
+  for (const [key, frameId] of [["ref", args.frameId], ["submit", args.frameId], ["fromRef", args.frameId], ["toRef", args.toFrameId || args.frameId]])
+    if (named(args[key])) next[key] = await refByName(tabId, frameId, args[key]);
+  if (Array.isArray(args.fields) && args.fields.some((field) => named(field?.ref))) {
+    next.fields = [];
+    for (const field of args.fields) next.fields.push(named(field?.ref) ? { ...field, ref: await refByName(tabId, args.frameId, field.ref) } : field);
+  }
+  return next;
+}
 // Runs in the page (isolated world) for a pointer action on a ref. With args.check (clicks), it
 // refuses a disabled element and hit-tests the target: a click that would land on a cookie banner,
 // modal or sticky bar fails with the element that covers it instead of silently clicking that.
 // Points inside the element (centre first) are tried so a partly covered element still works.
-const REF_POINT = `el.scrollIntoView({block:'center',inline:'center'});await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));const b=el.getBoundingClientRect();if(!b.width||!b.height)throw new Error('Element is not visible');
-if(!args.check)return {x:b.x+b.width/2,y:b.y+b.height/2};
-if(el.disabled||el.getAttribute('aria-disabled')==='true'||el.closest('fieldset[disabled]'))throw new Error('Element is disabled. Complete what the page still needs (or wait for it to become enabled), then take a fresh snapshot.');
-const up=n=>n.parentNode||n.host;
+// An element in view is not scrolled (one in a frame is, since the frame itself may be out of view): it is quicker, and a list that reuses its rows would put another
+// item in it. One that has to be scrolled to is checked again afterwards for the same reason. Scrolling is
+// instant; the page's own scroll handlers get two frames, or 50 ms in a tab that is not being drawn.
+const REF_POINT = `const up=n=>n.parentNode||n.host;
 const within=(n,of)=>{for(;n;n=up(n))if(n===of)return true;return false;};
 const deep=(x,y)=>{let root=document,hit=null;for(let i=0;i<20;i++){const h=root.elementFromPoint(x,y);if(!h||h===hit)break;hit=h;if(!h.shadowRoot)break;root=h.shadowRoot;}return hit;};
 const fits=h=>!!h&&(within(h,el)||within(el,h)||(h.closest&&h.closest('label')?.control===el));
-const left=Math.max(b.left,0),top=Math.max(b.top,0),right=Math.min(b.right,innerWidth),bottom=Math.min(b.bottom,innerHeight);
-if(right<=left||bottom<=top)throw new Error('Element is outside the viewport after scrolling. Scroll it into view or take a fresh snapshot.');
-const w=right-left,h=bottom-top;
-for(const [fx,fy] of [[.5,.5],[.25,.5],[.75,.5],[.5,.25],[.5,.75],[.2,.2],[.8,.8],[.2,.8],[.8,.2]]){const x=left+w*fx,y=top+h*fy;if(fits(deep(x,y)))return {x,y};}
-const cover=deep(left+w/2,top+h/2);
+const look=()=>{const b=el.getBoundingClientRect();const left=Math.max(b.left,0),top=Math.max(b.top,0),right=Math.min(b.right,innerWidth),bottom=Math.min(b.bottom,innerHeight),w=right-left,h=bottom-top;
+if(w>0&&h>0)for(const [fx,fy] of [[.5,.5],[.25,.5],[.75,.5],[.5,.25],[.5,.75],[.2,.2],[.8,.8],[.2,.8],[.8,.2]]){const x=left+w*fx,y=top+h*fy;if(fits(deep(x,y)))return {b,x,y};}
+return {b,left,top,w,h};};
+if(args.check&&(el.disabled||el.getAttribute('aria-disabled')==='true'||el.closest('fieldset[disabled]')))throw new Error('Element is disabled. Complete what the page still needs (or wait for it to become enabled), then take a fresh snapshot.');
+let at=look();
+const whole=at.b.top>=0&&at.b.left>=0&&at.b.bottom<=innerHeight&&at.b.right<=innerWidth;
+if(at.x===undefined||window!==window.top||(!whole&&at.b.height<=innerHeight&&at.b.width<=innerWidth)){
+const was=globalThis.__roveSeen?.get(el);
+el.scrollIntoView({block:'center',inline:'center',behavior:'instant'});const to=el.getBoundingClientRect();
+if(at.b.x!==to.x||at.b.y!==to.y){await Promise.race([new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))),new Promise(r=>setTimeout(r,50))]);
+if(!el.isConnected)throw new Error('The page replaced this element while it was scrolled into view, so nothing was clicked. Take a fresh snapshot: it is in view now.');
+if(was){const now=globalThis.__roveNow(el);if(now.name!==was.name||now.row!==was.row)throw new Error('The list reused this element for another item while it was scrolled into view: it now shows '+JSON.stringify((now.row||now.name).slice(0,80))+', so nothing was clicked. Take a fresh snapshot: the item you want should be in view now.');}}
+at=look();}
+const b=at.b;if(!b.width||!b.height)throw new Error('Element is not visible');
+if(!args.check)return {x:b.x+b.width/2,y:b.y+b.height/2};
+if(at.x!==undefined)return {x:at.x,y:at.y,link:el.closest('a[href]')?.href};
+if(at.w<=0||at.h<=0)throw new Error('Element is outside the viewport after scrolling. Scroll it into view or take a fresh snapshot.');
+const cover=deep(at.left+at.w/2,at.top+at.h/2);
 const label=cover?(cover.tagName.toLowerCase()+(cover.id?'#'+cover.id:'')+(typeof cover.className==='string'&&cover.className.trim()?'.'+cover.className.trim().split(/\\s+/)[0]:'')):'nothing';
 const words=cover?(cover.getAttribute('aria-label')||cover.innerText||'').replace(/\\s+/g,' ').trim().slice(0,80):'';
 throw new Error('Element is covered by <'+label+'>'+(words?' ("'+words+'")':'')+', so the click would land on that instead. Dismiss or close it (a cookie banner, dialog or overlay), or scroll, then take a fresh snapshot. Click the covering element only if that is what the task needs.');`;
@@ -877,7 +1154,7 @@ async function pointForRef(tabId, frameId, ref, check = false) {
       "Cannot locate the iframe in its parent. Take a fresh frame snapshot or use root viewport coordinates.",
     );
   }
-  return { x, y };
+  return { x, y, link: result.link };
 }
 async function pointFromArgs(
   tabId,
@@ -1015,7 +1292,60 @@ const advancedTool = globalThis.__ROVE_STORE__ ? null : async function (action, 
   return await cdp(tabId, args.method, args.params || {}, args.sessionId);
 };
 
-export async function perform(action, args = {}, claimTab = (_tabId, _info) => {}, requireTab = false) {
+// ---------- Site rules at the point of action ----------
+// The caller checks the user's site rules before it queues an action, but the tab can move on while the
+// action waits its turn, and a page can hold frames from other sites. So the documents are looked at
+// again right before anything is done to them, and every result says which documents it comes from.
+/** Actions that only look. What they saw is checked afterwards. */
+const LOOKS_ONLY = new Set(["browser_logs", "browser_snapshot", "browser_screenshot", "browser_wait_for", "browser_webmcp_tools"]);
+/** The page in the tab, and the frame an action names with every frame around it. */
+async function documentsOf(tabId, args = {}) {
+  const frames = await framesFor(tabId), found = new Set();
+  for (const id of [frames.find((frame) => !frame.parentId)?.id, args.frameId, args.toFrameId])
+    for (let frame = frames.find((item) => item.id === id); frame && !found.has(frame); frame = frames.find((item) => item.id === frame.parentId)) found.add(frame);
+  return { frames, urls: [...found].map((frame) => frame.url) };
+}
+/** Coordinates and the keyboard reach whatever frame is there: one from a site the rules hold back is off limits. */
+async function checkFrameUnder(tabId, args, frames, guard) {
+  const refused = frames.filter((frame) => frame.parentId && frame.id !== args.frameId && guard.refusal(frame.url));
+  if (!refused.length) return;
+  const points = [[args.x, args.y], [args.fromX, args.fromY], [args.toX, args.toY]].filter((point) => point.every(Number.isFinite));
+  if (!args.ref && !points.length) {
+    const focused = await softly(tabId, "(()=>{const el=document.activeElement;if(!/^I?FRAME$/.test(el?.tagName))return null;const b=el.getBoundingClientRect();return [b.x+b.width/2,b.y+b.height/2];})()");
+    if (Array.isArray(focused)) points.push(focused);
+  }
+  for (const frame of points.length ? refused : []) {
+    const parent = frames.find((item) => item.id === frame.parentId);
+    const box = await cdp(tabId, "DOM.getFrameOwner", { frameId: frame.id }, parent?.sessionId)
+      .then((owner) => cdp(tabId, "DOM.getBoxModel", { backendNodeId: owner.backendNodeId }, parent?.sessionId)).then((result) => result.model.border, () => null);
+    // A frame inside a frame reports its place in the inner one, so when in doubt it counts as hit.
+    if (!box || parent?.parentId || points.some(([x, y]) => x >= box[0] && x <= box[4] && y >= box[1] && y <= box[5])) throw guard.refusal(frame.url);
+  }
+}
+/**
+ * @param guard  signal: stops a wait with its task. refusal(url): the error to give when the user's site
+ *               rules keep Rove off that address, or undefined.
+ */
+export async function perform(action, args = {}, claimTab = (_tabId, _info) => {}, requireTab = false, guard = {}) {
+  let tabId;
+  const claim = (id, info) => { tabId = id; return claimTab(id, info); };
+  let result;
+  try {
+    result = await performNow(action, args, claim, requireTab, guard);
+  } catch (error) {
+    // The error itself can quote the page (the names of matching buttons).
+    const now = guard.refusal && tabId !== undefined && attached.has(tabId) ? await documentsOf(tabId, args).catch(() => null) : null;
+    for (const url of now?.urls ?? []) {
+      const refusal = guard.refusal(url);
+      if (refusal) throw refusal;
+    }
+    throw error;
+  }
+  if (tabId === undefined || !result || typeof result !== "object" || Array.isArray(result) || !attached.has(tabId)) return result;
+  const { urls } = await documentsOf(tabId, args).catch(() => ({ urls: [] }));
+  return { ...result, [SEEN_AT]: [...(result[SEEN_AT] ?? []), ...urls] };
+}
+async function performNow(action, args, claimTab, requireTab, guard) {
   if (action === "browser_tabs") return listTabs();
   if (action === "browser_downloads") {
     if (args.action === "cancel") {
@@ -1083,11 +1413,13 @@ export async function perform(action, args = {}, claimTab = (_tabId, _info) => {
     claimTab(tab.id, args.newTab && !reused ? { created: true } : undefined);
     // Attach before navigating so on-load dialogs are observable, including
     // when the destination is the first page in a newly created tab.
-    await attach(tab.id, true);
-    const navigation = await cdp(tab.id, "Page.navigate", { url: args.url });
-    if (navigation?.errorText)
-      throw new Error(`Navigation failed: ${navigation.errorText}`);
-    await waitForLoad(tab.id);
+    (await attach(tab.id, true)).hidden = !(await chrome.tabs.get(tab.id)).active && option('backgroundTabs');
+    await whileWatching(tab.id, async (watch) => {
+      const navigation = await cdp(tab.id, "Page.navigate", { url: args.url });
+      if (navigation?.errorText)
+        throw new Error(`Navigation failed: ${navigation.errorText}`);
+      await waitForLoad(tab.id, watch);
+    });
     return snapshot(tab.id);
   }
   if (requireTab && args.tabId == null)
@@ -1095,9 +1427,21 @@ export async function perform(action, args = {}, claimTab = (_tabId, _info) => {
   const tab = await ensureTab(args.tabId),
     tabId = tab.id;
   claimTab(tabId);
-  await attach(tabId, true);
+  const fresh = !attached.has(tabId);
+  (await attach(tabId, true)).hidden = !tab.active && option('backgroundTabs');
+  if (guard.refusal && (!LOOKS_ONLY.has(action) || Object.values(args).some(isNamedRef))) {
+    const { urls, frames } = await documentsOf(tabId, args);
+    for (const url of urls) {
+      const refusal = guard.refusal(url);
+      if (refusal) throw refusal;
+    }
+    if (!LOOKS_ONLY.has(action) && !["browser_close_tab", "browser_history", "browser_dialog"].includes(action)) await checkFrameUnder(tabId, args, frames, guard);
+  }
+  args = await withNamedRefs(tabId, args);
   switch (action) {
     case "browser_snapshot":
+      // A tab a page has just opened: read it once there is something to read.
+      if (fresh && tab.status === "loading") await waitForLoad(tabId);
       return snapshot(tabId, args.frameId, args);
     case "browser_screenshot": {
       // A hidden tab paints no frames, so a plain capture hangs. Background mode wakes
@@ -1107,6 +1451,8 @@ export async function perform(action, args = {}, claimTab = (_tabId, _info) => {
         await chrome.tabs.update(tabId, { active: true });
         await settle();
       }
+      // A page that moves on while its picture is taken would pass for the one before: take it again.
+      for (let attempt = 0; ; attempt++) {
       const rootFrame = await frameContext(tabId);
       const viewport = await evaluate(
         tabId,
@@ -1123,25 +1469,34 @@ export async function perform(action, args = {}, claimTab = (_tabId, _info) => {
       // With a clip, Chrome renders straight at the capped size. A hidden tab, captured without one,
       // is scaled down after (capJpeg), as is anything Chrome returns larger than expected.
       const dpr = viewport.devicePixelRatio || 1;
+      // A smaller picture on request; what is asked for is a share of the usual size.
+      const wanted = typeof args.scale === "number" ? Math.min(1, Math.max(0.2, args.scale)) : 1;
       const fit = imageScale(viewport.width * dpr, viewport.height * dpr);
       // Just over the cap (1280x900 is 1.152 megapixels) stays as it is, as in capJpeg.
-      const scale = fit > 0.98 ? 1 : fit;
-      const captured = await capture(tabId, {
+      const scale = (fit > 0.98 ? 1 : fit) * wanted;
+      const streamed = background && hidden ? await streamedPicture(tabId, viewport) : null;
+      const captured = streamed ? { data: streamed } : await capture(tabId, {
         format: "jpeg",
         quality: 75,
         captureBeyondViewport: false,
         ...(background && hidden ? {} : {clip: {x:viewport.scrollX,y:viewport.scrollY,width:viewport.width,height:viewport.height,scale}}),
       }, background, hidden);
-      const image = await capJpeg(captured.data);
+      const image = await capJpeg(captured.data, background && hidden ? wanted : 1);
+      const now = (await framesFor(tabId)).find((frame) => !frame.parentId);
+      if (now?.url !== rootFrame.url && attempt < 2) continue;
+      const shown = await chrome.tabs.get(tabId);
       return {
+        [SEEN_AT]: [rootFrame.url, now?.url].filter(Boolean),
         tabId,
-        url: tab.url,
-        title: tab.title,
+        // A frame's address comes without the part after #, which Chrome's own address for the tab has.
+        url: now?.url && !shown.url?.startsWith(now.url) ? now.url : shown.url,
+        title: shown.title,
         viewport,
         imageSize: image.size,
         captureBounds: {x:0,y:0,width:viewport.width,height:viewport.height,pageX:viewport.scrollX,pageY:viewport.scrollY,coordinateSpace:'CSS pixels'},
         dataUrl: "data:image/jpeg;base64," + image.data,
       };
+      }
     }
     case "browser_click":
       return withPageChange(tabId, args.frameId, async () => {
@@ -1149,45 +1504,18 @@ export async function perform(action, args = {}, claimTab = (_tabId, _info) => {
       const button = args.button || "left";
       if (!["left", "right", "middle"].includes(button))
         throw new Error("Button must be left, right, or middle.");
-      await cdp(
-        tabId,
-        "Input.dispatchMouseEvent",
-        { type: "mouseMoved", x: point.x, y: point.y },
-        point.sessionId,
-      );
-      await cdp(
-        tabId,
-        "Input.dispatchMouseEvent",
-        { type: "mousePressed", button, clickCount: 1, x: point.x, y: point.y },
-        point.sessionId,
-      );
-      await cdp(
-        tabId,
-        "Input.dispatchMouseEvent",
-        {
-          type: "mouseReleased",
-          button,
-          clickCount: 1,
-          x: point.x,
-          y: point.y,
-        },
-        point.sessionId,
-      );
-      await settle();
-      return { clicked: true, tabId };
+      await press(tabId, point, button);
+      await settle(tabId);
+      return { clicked: true, tabId, ...(point.link ? { [LINK]: point.link } : {}) };
       });
     case "browser_hover":
       return withPageChange(tabId, args.frameId, async () => {
         const point = await pointFromArgs(tabId, args);
-        await cdp(tabId, "Input.dispatchMouseEvent", {
-          type: "mouseMoved",
-          x: point.x,
-          y: point.y,
-        });
-        await settle();
+        await deliverMove(tabId, point);
+        await settle(tabId);
         return { hovered: true, tabId };
       });
-    case "browser_drag": {
+    case "browser_drag": return whileDrawn(tabId, async () => {
       const from = await pointFromArgs(
         tabId,
         args,
@@ -1206,11 +1534,7 @@ export async function perform(action, args = {}, claimTab = (_tabId, _info) => {
       const steps = args.steps ?? 12;
       if (!Number.isInteger(steps) || steps < 1 || steps > 50)
         throw new Error("Drag steps must be an integer from 1 to 50.");
-      await cdp(tabId, "Input.dispatchMouseEvent", {
-        type: "mouseMoved",
-        x: from.x,
-        y: from.y,
-      });
+      void movePointer(tabId, from);
       await cdp(tabId, "Input.dispatchMouseEvent", {
         type: "mousePressed",
         button: "left",
@@ -1221,14 +1545,13 @@ export async function perform(action, args = {}, claimTab = (_tabId, _info) => {
       });
       try {
         for (let step = 1; step <= steps; step++) {
-          await cdp(tabId, "Input.dispatchMouseEvent", {
-            type: "mouseMoved",
+          await deliverMove(tabId, {
             button: "left",
             buttons: 1,
             x: from.x + ((to.x - from.x) * step) / steps,
             y: from.y + ((to.y - from.y) * step) / steps,
           });
-          await new Promise((resolve) => setTimeout(resolve, 16));
+          await sleep(16);
         }
       } finally {
         await cdp(tabId, "Input.dispatchMouseEvent", {
@@ -1240,10 +1563,11 @@ export async function perform(action, args = {}, claimTab = (_tabId, _info) => {
           y: to.y,
         });
       }
-      await settle();
+      await settle(tabId);
       return { dragged: true, tabId };
-    }
+    });
     case "browser_type": {
+      if (args.submit !== true) await noteControls(tabId, args.frameId);
       let sessionId;
       if (args.ref) {
         const result = await elementOperation(
@@ -1266,15 +1590,25 @@ export async function perform(action, args = {}, claimTab = (_tabId, _info) => {
       if (typeof args.text !== "string")
         throw new Error("text must be a string.");
       await cdp(tabId, "Input.insertText", { text: args.text }, sessionId);
-      return { typed: true, characters: args.text.length, tabId };
+      const typed = { typed: true, characters: args.text.length, tabId };
+      if (args.submit !== true) {
+        await sleep(50); // Pages react to input at once, in the next task.
+        const controls = await newControls(tabId, args.frameId);
+        return controls.length ? { ...typed, newControls: controls } : typed;
+      }
+      return withPageChange(tabId, args.frameId, async () => {
+        await pressKey(tabId, "Enter", sessionId);
+        await settle(tabId);
+        return { ...typed, pressed: "Enter" };
+      });
     }
     case "browser_press_key":
       return withPageChange(tabId, undefined, async () => {
         await pressKey(tabId, args.key);
-        await settle();
+        await settle(tabId);
         return { pressed: args.key, tabId };
       });
-    case "browser_scroll": {
+    case "browser_scroll": return whileDrawn(tabId, async () => {
       const point = {
         x: args.x ?? 200,
         y: args.y ?? 200,
@@ -1289,7 +1623,7 @@ export async function perform(action, args = {}, claimTab = (_tabId, _info) => {
       });
       await settle();
       return { scrolled: true, tabId };
-    }
+    });
     case "browser_select": {
       if (
         !Array.isArray(args.values) ||
@@ -1306,9 +1640,27 @@ export async function perform(action, args = {}, claimTab = (_tabId, _info) => {
       return { selected: result, tabId };
     }
     case "browser_wait_for":
-      return waitForCondition(tabId, args);
-    case "browser_fill_form":
-      return fillForm(tabId, args);
+      return waitForCondition(tabId, args, guard.signal);
+    case "browser_fill_form": {
+      if (args.submit === undefined) return withNewControls(tabId, args.frameId, () => fillForm(tabId, args));
+      const filled = await fillForm(tabId, args);
+      if (filled.failed) return { ...filled, submitted: false };
+      return withPageChange(tabId, args.frameId, async () => {
+        // The page may enable its button only once it has looked at what was filled in.
+        for (const until = Date.now() + 1500; ; await sleep(50)) {
+          try {
+            await press(tabId, await pointFromArgs(tabId, { ref: args.submit, frameId: args.frameId }, "ref", "x", "y", args.frameId, true));
+            break;
+          } catch (error) {
+            if (!/is disabled/.test(errorMessage(error)) || Date.now() >= until)
+              throw new Error(`The fields are filled, but the form was not sent: ${errorMessage(error)}`);
+          }
+        }
+        await settle(tabId);
+        const { note: _note, ...sent } = filled;
+        return { ...sent, submitted: true };
+      });
+    }
     case "browser_webmcp_tools":
       return { tabId, ...(await webMcp(tabId, args.frameId, "list")) };
     case "browser_webmcp_call": {
@@ -1325,6 +1677,7 @@ export async function perform(action, args = {}, claimTab = (_tabId, _info) => {
       await chrome.tabs.remove(tabId);
       return { closed: tabId };
     case "browser_history": {
+      await whileWatching(tabId, async (watch) => {
       if (args.direction === "reload") await cdp(tabId, "Page.reload");
       else {
         const history = await cdp(tabId, "Page.getNavigationHistory");
@@ -1341,9 +1694,12 @@ export async function perform(action, args = {}, claimTab = (_tabId, _info) => {
           throw new Error("History target is a restricted page.");
         await cdp(tabId, "Page.navigateToHistoryEntry", { entryId: entry.id });
       }
-      await waitForLoad(tabId);
+      await waitForLoad(tabId, watch);
+      });
       return snapshot(tabId);
     }
+    case "browser_logs":
+      return logs.read(tabId, tab.url, args);
     case "browser_evaluate":
     case "browser_cdp": {
       if (!advancedTool) throw new Error(`${action} is not part of this build of Rove.`);
@@ -1415,6 +1771,108 @@ export async function perform(action, args = {}, claimTab = (_tabId, _info) => {
       throw new Error(`Unknown browser action: ${action}`);
   }
 }
+/** A left click at a point. The move is not awaited: Chrome delivers it with the page's next frame, or
+ *  right before the press that follows it, whichever comes first. */
+async function press(tabId, point, button = "left") {
+  void movePointer(tabId, point);
+  for (const type of ["mousePressed", "mouseReleased"])
+    await cdp(tabId, "Input.dispatchMouseEvent", { type, button, clickCount: 1, x: point.x, y: point.y }, point.sessionId);
+}
+/** Moves the pointer; settles when Chrome has delivered the move, which it does with a frame. */
+function movePointer(tabId, { sessionId, ...point }) {
+  return cdp(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", ...point }, sessionId, { soft: true }).catch(() => {});
+}
+/** A move nothing follows (a hover, a step of a drag): it counts once the page has drawn a frame. */
+async function deliverMove(tabId, point) {
+  await Promise.race([movePointer(tabId, point), sleep(1000)]);
+}
+// ---------- Drawing a background tab ----------
+// Chrome draws a tab nobody can see about once a second, or not at all: scrolling, animations and menus
+// that wait for a frame stand still, and a screenshot takes 3 to 4 seconds (measured in Chrome 159).
+// While Chrome streams the tab's picture (a screencast), it draws the tab as if it were in front. Rove
+// turns that on around its own work in a background tab, and takes its screenshots from the stream.
+const DRAW_LINGER = 1500; // The screenshot after an action usually follows at once.
+function drawTab(tabId) {
+  const state = attached.get(tabId);
+  if (!state?.hidden || state.dialog) return undefined;
+  clearTimeout(state.cast?.timer);
+  if (state.cast) return state.cast.ready;
+  const cast = (state.cast = { frame: null, after: Infinity, seen: 0, prompt: false });
+  cast.ready = (async () => {
+    const view = await softly(tabId, "[innerWidth*devicePixelRatio,innerHeight*devicePixelRatio]");
+    if (!Array.isArray(view)) throw new Error("The tab's size could not be read.");
+    const fit = imageScale(view[0], view[1]);
+    await cdp(tabId, "Page.startScreencast", { format: "jpeg", quality: 75, maxWidth: Math.round(view[0] * fit), maxHeight: Math.round(view[1] * fit) }, undefined, { soft: true, timeout: 3000 });
+  })();
+  cast.ready.catch(() => { if (state.cast === cast) state.cast = undefined; });
+  return cast.ready;
+}
+/** A script whose answer Rove can do without: a slow page costs a moment, never the debugger session. */
+async function softly(tabId, expression, timeout = 2500) {
+  const { contextId } = await frameContext(tabId);
+  const { result } = await cdp(tabId, "Runtime.evaluate", { expression, contextId, awaitPromise: true, returnByValue: true }, undefined, { soft: true, timeout });
+  return result?.value;
+}
+function drewFrame(tabId, state, params) {
+  const acknowledge = () => chrome.debugger.sendCommand({ tabId }, "Page.screencastFrameAck", { sessionId: params.sessionId }).catch(() => {});
+  const cast = state.cast;
+  if (!cast) return void acknowledge();
+  cast.frame = params;
+  if (params.metadata?.timestamp * 1000 > cast.after && ++cast.seen <= 2) cast.found?.(cast.seen);
+  // Chrome sends the next picture once this one is acknowledged. The page draws at full speed either
+  // way, so ten pictures a second are plenty until one is wanted.
+  if (cast.prompt) acknowledge();
+  else setTimeout(acknowledge, 100);
+}
+function restTab(tabId, linger = DRAW_LINGER) {
+  const state = attached.get(tabId), cast = state?.cast;
+  if (!cast) return;
+  clearTimeout(cast.timer);
+  const stop = () => {
+    if (state.cast !== cast) return;
+    state.cast = undefined;
+    chrome.debugger.sendCommand({ tabId }, "Page.stopScreencast").catch(() => {});
+  };
+  if (linger) cast.timer = setTimeout(stop, linger);
+  else stop();
+}
+/**
+ * The tab's picture from the stream, or null. The newest frame can be one step behind the page, so the
+ * page first draws three frames and then says what time it is; the second picture taken after that shows
+ * everything it held (180 of 180 in a test that changed the page before each one; the first frame of a
+ * new stream was out of date 7 times in 8).
+ */
+async function streamedPicture(tabId, viewport) {
+  const state = attached.get(tabId);
+  try {
+    await drawTab(tabId);
+    const cast = state?.cast;
+    if (!cast) return null;
+    cast.prompt = true;
+    const drawn = await softly(tabId, "new Promise(done=>{let n=3;(function next(){n--?requestAnimationFrame(next):done(Date.now())})()})");
+    if (typeof drawn !== "number") return null;
+    const taken = new Promise((resolve) => {
+      cast.found = (seen) => (seen === 2 ? resolve(cast.frame.data) : setTimeout(() => resolve(cast.frame.data), 100));
+    });
+    cast.seen = 0;
+    cast.after = drawn;
+    // Some Chromes send a picture only when the page changes. After a quiet moment an ordinary capture
+    // is asked for as well, quick now that the tab is drawn, and whichever comes first is used.
+    const plain = sleep(60).then(() => cast.seen ? new Promise(() => {}) : cdp(tabId, "Page.captureScreenshot", { format: "jpeg", quality: 75 }, undefined, { soft: true, timeout: 4000 }).then((shot) => shot.data));
+    plain.catch(() => {});
+    const data = await Promise.race([taken, plain, sleep(4500)]);
+    if (!data) return null;
+    const size = jpegDimensions(data);
+    // A window resized since the stream began: its pictures no longer fit the page.
+    if (Math.abs(size.width / size.height / (viewport.width / viewport.height) - 1) > 0.02) return null;
+    return data;
+  } catch (error) {
+    if (error?.softTimeout || /screencast|could not be read/i.test(errorMessage(error))) return null;
+    throw error;
+  } finally {
+    restTab(tabId, 0);
+  }
+}
 /** Chrome produces no frame for a tab nobody can see, so the first capture request hangs.
  * That request does wake the tab's rendering, though: a tiny throwaway capture, then the real one
  * a moment later, succeeds in about a second (measured against real hidden tabs). Waiting out the
@@ -1443,7 +1901,7 @@ async function capture(tabId, params, background, hidden) {
 }
 // browser_wait_for: poll the page until text appears, text disappears or the URL contains a string.
 // It never throws on a page that is navigating: the next poll reads the new document.
-async function waitForCondition(tabId, args) {
+async function waitForCondition(tabId, args, signal) {
   const timeout = args.timeout ?? 10000;
   if (!Number.isInteger(timeout) || timeout < 0 || timeout > 20000)
     throw new Error("timeout must be a whole number of milliseconds from 0 to 20000.");
@@ -1454,15 +1912,16 @@ async function waitForCondition(tabId, args) {
   };
   if (!wanted.text && !wanted.textGone && !wanted.url)
     throw new Error("browser_wait_for needs text, textGone or url.");
-  const probe = `(()=>{const w=${JSON.stringify(wanted)};const norm=s=>String(s||'').replace(/\\s+/g,' ').toLowerCase();const body=norm((document.body||document.documentElement)?.innerText);return {url:location.href,text:w.text?body.includes(norm(w.text)):true,gone:w.textGone?!body.includes(norm(w.textGone)):true,urlOk:w.url?location.href.includes(w.url):true,ready:document.readyState};})()`;
+  const probe = `(()=>{const w=${JSON.stringify(wanted)};const norm=s=>String(s||'').replace(/\\s+/g,' ').toLowerCase();const all=(document.body||document.documentElement)?.innerText||'';const body=norm(all),raw=all.split('\\n').map(s=>s.replace(/\\s+/g,' ').trim()).filter(Boolean);const at=w.text?raw.findIndex(l=>norm(l).includes(norm(w.text))):-1;return {url:location.href,lines:at<0?[]:raw.slice(Math.max(0,at-1),at+6).map(l=>l.slice(0,200)),text:w.text?body.includes(norm(w.text)):true,gone:w.textGone?!body.includes(norm(w.textGone)):true,urlOk:w.url?location.href.includes(w.url):true,ready:document.readyState};})()`;
   const start = Date.now();
   let last;
   for (;;) {
+    signal?.throwIfAborted(); // Before touching the tab: its task may have let go of it.
     try {
       const frame = await frameContext(tabId, args.frameId);
       last = await evaluate(tabId, frame, probe);
       if (last.text && last.gone && last.urlOk)
-        return { matched: true, waited: Date.now() - start, url: last.url, tabId };
+        return { matched: true, waited: Date.now() - start, url: last.url, tabId, ...(last.lines.length ? { lines: last.lines } : {}) };
     } catch (error) {
       // A navigation or a frame reload between polls: keep waiting, but a lost tab ends the wait.
       if (/No tab with id|Browser session ended|cannot inspect or control/i.test(errorMessage(error))) throw error;
@@ -1506,11 +1965,14 @@ async function fillForm(tabId, args) {
         }
         if (info.checked !== want) {
           const point = await pointForRef(tabId, args.frameId, ref, true);
-          for (const type of ["mouseMoved", "mousePressed", "mouseReleased"])
-            await cdp(tabId, "Input.dispatchMouseEvent", { type, ...(type === "mouseMoved" ? {} : { button: "left", clickCount: 1 }), x: point.x, y: point.y });
-          await settle();
+          await press(tabId, point);
         }
-        const after = (await elementOperation(tabId, args.frameId, ref, FIELD_INFO)).result;
+        // Usually true at once; a page that redraws the control gets a moment.
+        let after;
+        for (const until = Date.now() + 300; ; await sleep(25)) {
+          after = (await elementOperation(tabId, args.frameId, ref, FIELD_INFO)).result;
+          if (after.checked === want || Date.now() >= until) break;
+        }
         if (after.checked !== want) throw new Error(`Clicking did not ${want ? "check" : "uncheck"} it; the page may handle it differently. Inspect it with a snapshot.`);
         results.push({ ref, ok: true, checked: after.checked });
         continue;
@@ -1539,8 +2001,11 @@ async function fillForm(tabId, args) {
       await pressKey(tabId, platform.os === "mac" ? "Meta+A" : "Control+A", sessionId);
       await pressKey(tabId, "Backspace", sessionId);
       if (text) await cdp(tabId, "Input.insertText", { text }, sessionId);
-      const { result } = await elementOperation(tabId, args.frameId, ref, "return el.type==='password'?null:String('value' in el&&el.tagName!=='DIV'?el.value:el.innerText).slice(0,300);");
-      results.push({ ref, ok: true, ...(result === null ? { characters: text.length } : { value: result }) });
+      // A field may format what it is given (1000 as 1,000, a phone number with spaces), but one that kept
+      // only part of it, or something else, is not filled: a form must not be sent with it.
+      const { result } = await elementOperation(tabId, args.frameId, ref, "const now=String('value' in el&&el.tagName!=='DIV'?el.value:el.innerText);const bare=s=>s.normalize('NFKC').toLowerCase().replace(/[^\\p{L}\\p{N}]+/gu,'');const same=bare(now)===bare(args.text)&&(bare(now)!==''||now.replace(/\\s+/g,'')===args.text.replace(/\\s+/g,''));return {same,value:el.type==='password'?null:now.slice(0,300)};", { text });
+      if (!result.same) throw new Error(result.value === null ? "The field did not keep what was typed." : `The field shows ${JSON.stringify(result.value.slice(0, 100))}, which is not what was typed. It may limit or change what it takes.`);
+      results.push({ ref, ok: true, ...(result.value === null ? { characters: text.length } : { value: result.value }) });
     } catch (error) {
       results.push({ ref, ok: false, error: errorMessage(error) });
     }
@@ -1551,7 +2016,9 @@ async function fillForm(tabId, args) {
     failed,
     fields: results,
     tabId,
-    ...(failed ? { note: "Some fields failed: fix those, then check the form with a snapshot before submitting." } : {}),
+    note: failed
+      ? "Some fields failed: fix those, then check the form with a snapshot before submitting."
+      : "The values above were read back from the page. Your refs still work, so go on without a new snapshot.",
   };
 }
 
@@ -1656,6 +2123,65 @@ async function webMcp(tabId, frameId, mode, name, input) {
   const frame = await frameContext(tabId, frameId, true);
   return evaluate(tabId, frame, `(${webMcpInPage.toString()})(${JSON.stringify(mode)},${JSON.stringify(name ?? null)},${JSON.stringify(input ?? {})})`);
 }
+// The requests an action or a navigation starts, so Rove can wait for the answer a click asked for
+// instead of reporting that nothing happened. Chrome reports requests only while this is on: from
+// just before an action until its effect has been read.
+const siteOf = (url) => { try { return new URL(url).hostname.split(".").slice(-2).join("."); } catch { return ""; } };
+async function watchRequests(tabId) {
+  const state = attached.get(tabId);
+  const open = new Map();
+  let claim; // Shared with browser_logs, which may have these events on for longer.
+  const watch = {
+    /** The page itself is being replaced: a link, a form or a redirect. */
+    navigating: false,
+    /** Whether an answer is still due. One from another site (analytics, adverts) counts only briefly. */
+    waiting(since) {
+      const now = Date.now(), elapsed = now - since;
+      // A page that never reads an answer (a report it only sends) leaves its request open for good, so
+      // one that has been answered counts only while more of it keeps coming.
+      for (const request of open.values()) if (request.at - since < 400 && (request.own || elapsed < 500) && (!request.heard || now - request.heard < 150)) return true;
+      return false;
+    },
+    saw(method, params) {
+      if (method === "Network.requestWillBeSent") {
+        if (params.type === "Document" && params.frameId === state.rootFrame) watch.navigating = true;
+        if (params.type === "XHR" || params.type === "Fetch")
+          open.set(params.requestId, { at: Date.now(), own: siteOf(params.request?.url) === siteOf(params.documentURL) });
+      } else if (method === "Network.loadingFinished" || method === "Network.loadingFailed") open.delete(params.requestId);
+      // A stream (a chat reply, live updates) has no end to wait for.
+      else if (method === "Network.responseReceived" && /event-stream|ndjson/.test(params.response?.mimeType || "")) open.delete(params.requestId);
+      else if ((method === "Network.responseReceived" || method === "Network.dataReceived") && open.has(params.requestId)) open.get(params.requestId).heard = Date.now();
+    },
+    stop() {
+      // Not awaited: a page held by an alert answers only once it is closed.
+      if (state?.watches.delete(watch)) void claim?.then((release) => release(), () => {});
+    },
+  };
+  if (state && !state.dialog) {
+    state.watches.add(watch);
+    claim = network.acquire(tabId);
+    await Promise.race([claim.catch(() => {}), sleep(3000)]);
+  }
+  return watch;
+}
+async function whileWatching(tabId, act) {
+  void drawTab(tabId)?.catch(() => {});
+  const watch = await watchRequests(tabId);
+  try {
+    return await act(watch);
+  } finally {
+    watch.stop();
+    restTab(tabId);
+  }
+}
+async function whileDrawn(tabId, act) {
+  await drawTab(tabId)?.catch(() => {});
+  try {
+    return await act();
+  } finally {
+    restTab(tabId);
+  }
+}
 // What an action changed on the page, so the model sees its effect without a new snapshot: URL,
 // title, text lines that appeared or went away, and an open dialog. It reads the page's text only
 // (an isolated-world read that does not touch snapshot refs). Changes inside frames, canvases or
@@ -1666,6 +2192,24 @@ async function digest(tabId, frameId) {
     return await evaluate(tabId, await frameContext(tabId, frameId), DIGEST);
   } catch {
     return null;
+  }
+}
+// Controls that were not there before an action, or could not be used: a menu that opened, the button a
+// filled-in form enables. With their refs the model can use them without reading the page again.
+const CONTROL_LIMIT = 15;
+const NOTE_CONTROLS = `(()=>{const seen=globalThis.__roveBefore=new WeakMap();const note=root=>{for(const el of root.querySelectorAll('*'))if(el.shadowRoot){seen.set(el,1);note(el.shadowRoot);}else if(el.tabIndex>=0||el.matches('a,button,input,textarea,select,summary,li,[role],[tabindex],[contenteditable]')){const r=el.getBoundingClientRect();if(r.width&&r.height&&el.checkVisibility({visibilityProperty:true,opacityProperty:true}))seen.set(el,el.disabled?2:1);}};note(document);return true;})()`;
+async function noteControls(tabId, frameId) {
+  await frameContext(tabId, frameId).then((frame) => evaluate(tabId, frame, NOTE_CONTROLS)).catch(() => {});
+}
+async function newControls(tabId, frameId) {
+  try {
+    const options = { textOffset: 0, textLimit: 0, elementOffset: 0, elementLimit: CONTROL_LIMIT, query: "", viewportOnly: false, onlyNew: true };
+    const { elements, totalElements } = await evaluate(tabId, await frameContext(tabId, frameId), `globalThis.__roveBefore?(${snapshotInPage.toString()})(${JSON.stringify(documentPrefix())},${JSON.stringify(options)}):{elements:[],totalElements:0}`);
+    return elements.filter((element) => !element.disabled)
+      .map((element) => `[${element.ref}] ${element.role} ${JSON.stringify(element.name.slice(0, 100))}`)
+      .concat(totalElements > elements.length ? [`…and ${totalElements - elements.length} more: take a snapshot to see them`] : []);
+  } catch {
+    return []; // The page is on its way out; what replaces it is read as a page.
   }
 }
 const clipLines = (lines, maxLines, maxChars) => {
@@ -1681,7 +2225,6 @@ const clipLines = (lines, maxLines, maxChars) => {
 export function describePageChange(before, after) {
   if (!before || !after) return after ? { url: after.url, note: "Rove could not compare the page before and after this action." } : { note: "The page could not be read after this action (it may still be loading). Take a snapshot to see it." };
   const change = {};
-  if (before.url !== after.url) change.navigatedTo = after.url;
   if (before.title !== after.title) change.title = after.title;
   const old = new Set(before.lines), now = new Set(after.lines);
   const added = clipLines(after.lines.filter((line) => !old.has(line)), 15, 900);
@@ -1689,18 +2232,49 @@ export function describePageChange(before, after) {
   if (added.lines.length) change.addedText = added.lines.concat(added.more ? [`…and ${added.more} more lines`] : []);
   if (removed.lines.length) change.removedText = removed.lines.concat(removed.more ? [`…and ${removed.more} more lines`] : []);
   if (after.dialog && after.dialog !== before.dialog) change.dialog = after.dialog;
+  // A jump within the page (a contents link) moves the address but opens nothing: refs still work and
+  // there is nothing new to read. An app that uses the # part for its pages shows other text.
+  if (before.url !== after.url) {
+    const samePage = before.url.split("#")[0] === after.url.split("#")[0] && !change.title && !change.addedText && !change.removedText;
+    change[samePage ? "scrolledTo" : "navigatedTo"] = after.url;
+  }
   if (!Object.keys(change).length)
     change.note = "No change to the page's URL, title or text. The action may have had no effect, the page may still be working, or the change is inside a frame or not textual. Check before repeating it.";
   return change;
 }
-async function withPageChange(tabId, frameId, act) {
-  const before = await digest(tabId, frameId);
+/** For filling in fields: only which controls it woke up. */
+async function withNewControls(tabId, frameId, act) {
+  await noteControls(tabId, frameId);
   const result = await act();
-  let after = await digest(tabId, frameId);
-  if (!after || (before && after.url !== before.url)) {
-    // A navigation: let the new page load before reading it.
-    await waitForLoad(tabId);
-    after = await digest(tabId, frameId);
+  await sleep(50); // Pages react to input at once, in the next task.
+  const controls = await newControls(tabId, frameId);
+  return controls.length ? { ...result, newControls: controls } : result;
+}
+async function withPageChange(tabId, frameId, act) {
+  void drawTab(tabId)?.catch(() => {});
+  const [before, watch] = await Promise.all([digest(tabId, frameId), watchRequests(tabId), noteControls(tabId, frameId)]);
+  let result, after, controls = [];
+  try {
+    const started = Date.now();
+    result = await act();
+    // The action asked the server for something: its answer is what the model needs to see.
+    let late = false;
+    while (!watch.navigating && Date.now() - started < 1800 && watch.waiting(started)) {
+      late = true;
+      await sleep(40);
+    }
+    if (late) await sleep(60);
+    after = watch.navigating ? null : await digest(tabId, frameId);
+    // A contents link only scrolls: the same page, showing the same text.
+    const scrolled = before && after && after.url !== before.url && after.url.split("#")[0] === before.url.split("#")[0] && after.lines.join() === before.lines.join();
+    if (!after || (before && after.url !== before.url && !scrolled)) {
+      // A navigation: let the new page load before reading it.
+      await waitForLoad(tabId, watch);
+      after = await digest(tabId, frameId);
+    } else controls = await newControls(tabId, frameId);
+  } finally {
+    watch.stop();
+    restTab(tabId);
   }
   // An action in a frame is judged by that frame. Only when the frame is gone (its link replaced the
   // whole page) is the tab's own page the answer; one that is merely not readable yet stays unknown.
@@ -1709,30 +2283,80 @@ async function withPageChange(tabId, frameId, act) {
     inFrame = false;
     after = await digest(tabId);
   }
-  return { ...result, ...(inFrame ? { frameId } : {}), pageChange: describePageChange(before, after) };
+  const pageChange = describePageChange(before, after);
+  if (controls.length) {
+    delete pageChange.note;
+    pageChange.newControls = controls;
+  }
+  return { ...result, ...(inFrame ? { frameId } : {}), pageChange, [SEEN_AT]: [before?.url, after?.url].filter(Boolean) };
 }
-function settle() {
-  return new Promise((resolve) => setTimeout(resolve, 200));
+/** Time for a page to react to an action. A page that is already being replaced has reacted. */
+async function settle(tabId) {
+  const watches = attached.get(tabId)?.watches;
+  for (const until = Date.now() + 200; Date.now() < until; await sleep(Math.min(25, Math.max(0, until - Date.now()))))
+    if (watches && [...watches].some((watch) => watch.navigating)) return;
 }
-async function waitForLoad(tabId) {
+/** How far the page is: its state, a mark that changes while it is still being built, whether scripts
+ *  are still on their way, and whether it shows (almost) nothing or says it is loading. */
+const READINESS = `(()=>{const body=document.body,all=document.getElementsByTagName('*').length;
+const parsed=performance.getEntriesByType('navigation')[0]?.domContentLoadedEventEnd>0;
+const scripts=document.readyState!=='complete'&&[...document.scripts].some(s=>s.src&&!performance.getEntriesByName(s.src).length);
+let thin=false,empty=false,busy=false;
+if(all<1500){const parts=[],into=root=>{for(const el of root.querySelectorAll('*'))if(el.shadowRoot){parts.push(el.shadowRoot);into(el.shadowRoot);}};into(document);const text=[body?.innerText||'',...parts.flatMap(root=>[...root.children].map(el=>el.innerText||''))].join(' ').replace(/\\s+/g,' ').trim();thin=text.length<600;
+if(thin){empty=text.length<40&&document.scripts.length>0&&[document,...parts].reduce((n,root)=>n+root.querySelectorAll('a[href],button,input,select,textarea,canvas,img,video').length,0)<2;
+busy=/(^|\\W)loading(\\W|$).{0,40}$|loading ?(…|\\.{3})|please wait/i.test(text)||!!document.querySelector('[aria-busy=true]');}}
+return {state:document.readyState,parsed,scripts,thin,empty,busy,mark:location.href+' '+all+' '+(all<20000&&body?body.textContent.length:0)};})()`;
+/** Whether something in view on a fuller page says it is loading: a results area, a spinner. Below the
+ *  fold it does not count: an endless list always has a spinner at its end. */
+const PART_LOADING = `(()=>{const seen=el=>{const b=el.getBoundingClientRect();return b.width>0&&b.height>0&&b.top<innerHeight&&b.bottom>0&&b.left<innerWidth&&b.right>0&&el.checkVisibility({visibilityProperty:true,opacityProperty:true});};
+for(const el of document.querySelectorAll('[aria-busy=true],[role=progressbar]:not([aria-valuenow])'))if(seen(el))return true;
+const said=document.evaluate("//body//*[not(self::script or self::style or self::button or self::option)]/text()[string-length(normalize-space())<40 and contains(translate(.,'LOADING','loading'),'loading')]",document,null,7,null);
+for(let i=0;i<Math.min(said.snapshotLength,20);i++){const text=said.snapshotItem(i);if(/^(still )?loading\\b[^a-z]*(\\w+[^a-z]*){0,4}$/i.test(text.data.trim())&&/…|\\.\\.|^\\s*loading\\s*$/i.test(text.data)&&seen(text.parentElement))return true;}
+return false;})()`;
+async function partLoading(tabId) {
+  return frameContext(tabId).then((frame) => evaluate(tabId, frame, PART_LOADING)).catch(() => false);
+}
+const LOAD_LIMIT = 12000, LATE_CONTENT_LIMIT = 2500;
+/**
+ * Waits until a page can be read: it has loaded and stopped changing, or it is complete apart from
+ * slow pictures, frames and adverts. An app that is still fetching what it shows gets a little
+ * longer, because reading an empty shell costs the model another step.
+ */
+async function waitForLoad(tabId, watch) {
   const start = Date.now();
-  // Chrome's own "complete" ends the wait at once; the 150 ms check stays for anything it misses.
-  let loaded;
-  const signal = new Promise((resolve) => (loaded = resolve));
-  const listen = (id, info) => id === tabId && info.status === "complete" && loaded();
-  chrome.tabs.onUpdated.addListener(listen);
-  try {
-    await settle();
-    while (Date.now() - start < 12000) {
-      const tab = await chrome.tabs.get(tabId);
-      if (tab.status === "complete") {
-        await settle();
-        return;
-      }
-      await Promise.race([signal, sleep(150)]);
+  let mark, changed = start, loaded, shown = false;
+  while (Date.now() - start < LOAD_LIMIT) {
+    const state = attached.get(tabId);
+    if (!state) return waitForTab(tabId, start);
+    if (state.dialog) return; // The next read reports it.
+    const tab = await chrome.tabs.get(tabId);
+    const page = await frameContext(tabId).then((frame) => evaluate(tabId, frame, READINESS)).catch(() => null);
+    const now = Date.now();
+    if (page?.mark !== mark) {
+      if (loaded) shown = true; // The page filled in after it loaded.
+      mark = page?.mark;
+      changed = now;
     }
-  } finally {
-    chrome.tabs.onUpdated.removeListener(listen);
+    if (page) {
+      const quiet = now - changed;
+      const unfinished = (page.empty && !shown) || page.busy || (page.thin && !!watch?.waiting(start));
+      if (page.state === "complete" && tab.status === "complete") {
+        loaded ??= now;
+        if (quiet >= 100 && (now - loaded >= LATE_CONTENT_LIMIT || (!unfinished && !(await partLoading(tabId))))) return;
+      } else {
+        loaded = undefined;
+        if (page.state === "interactive" && page.parsed && !page.scripts && !unfinished && quiet >= 500) return;
+      }
+    } else if (tab.status === "complete" && now - changed >= 400) return; // A page that runs no scripts of ours, such as a PDF.
+    await sleep(30);
+  }
+}
+/** The same for a tab Rove is not attached to: Chrome's own loading state is all there is. */
+async function waitForTab(tabId, start = Date.now()) {
+  await settle();
+  while (Date.now() - start < LOAD_LIMIT) {
+    if ((await chrome.tabs.get(tabId)).status === "complete") return settle();
+    await sleep(100);
   }
 }
 export async function detachAll() {

@@ -69,6 +69,9 @@ export interface Settings {
   approvalMode: "always" | "risky" | "never";
   vision: boolean;
   disabledTools: string[];
+  /** Which tools added after the first release and off by default `disabledTools` already accounts for.
+   *  A list saved before one existed gets it switched off once (extension-src/validation.ts). */
+  toolDefaults: number;
   /** Open and drive tabs without switching to them, so the user can keep working elsewhere. */
   backgroundTabs: boolean;
   /** Collect the tabs Rove opens in one Chrome tab group per task. */

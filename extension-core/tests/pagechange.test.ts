@@ -15,6 +15,11 @@ describe("page change after an action", () => {
     const change = describePageChange(page(["Cart (0)", "Add to cart"]), page(["Cart (1)", "Add to cart", "Added!"], { url: "https://shop.test/cart", title: "Your cart" }));
     expect(change).toEqual({ navigatedTo: "https://shop.test/cart", title: "Your cart", addedText: ["Cart (1)", "Added!"], removedText: ["Cart (0)"] });
   });
+  it("tells a jump within the page from an app that shows another page behind the #", () => {
+    expect(describePageChange(page(["A"]), page(["A"], { url: "https://shop.test/#faq" }))).toEqual({ scrolledTo: "https://shop.test/#faq" });
+    expect(describePageChange(page(["A"]), page(["Inbox"], { url: "https://shop.test/#inbox" })).navigatedTo).toBe("https://shop.test/#inbox");
+    expect(describePageChange(page(["A"]), page(["A"], { url: "https://shop.test/two" })).navigatedTo).toBe("https://shop.test/two");
+  });
   it("names a dialog that opened", () => {
     expect(describePageChange(page(["A"]), page(["A"], { dialog: "Confirm delete" })).dialog).toBe("Confirm delete");
   });

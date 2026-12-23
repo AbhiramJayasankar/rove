@@ -105,7 +105,7 @@ describe("answer check", () => {
 });
 
 describe("working plan", () => {
-  it("keeps the plan in the system message of every later request and never reaches the browser", async () => {
+  it("keeps the plan in view of every later request and never reaches the browser", async () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(response(null, [call("p", "update_plan", { steps: [{ step: "Open the shop", status: "done" }, { step: "Find the price", status: "in_progress" }, { step: "Report", status: "pending" }] })]))
@@ -117,13 +117,13 @@ describe("working plan", () => {
     await until(() => !ctx.engine.activeRunId);
     expect(ctx.execute).not.toHaveBeenCalledWith("update_plan", expect.anything(), expect.anything());
     const first = await bodyJson(fetchMock.mock.calls[0][1].body);
-    expect(first.messages[0].content).toContain("update_plan first");
+    expect(first.messages[0].content).toContain("checklist with update_plan");
     expect(first.messages[0].content).not.toContain("Your current plan");
     for (const index of [1, 2]) {
-      const system = (await bodyJson(fetchMock.mock.calls[index][1].body)).messages[0].content;
-      expect(system).toContain("Your current plan");
-      expect(system).toContain("[x] Open the shop\n[>] Find the price\n[ ] Report");
-      expect(system.split("Your current plan").length).toBe(2);
+      const { messages } = await bodyJson(fetchMock.mock.calls[index][1].body);
+      // In the model's own call; the system message stays as it was, for the provider's prompt cache.
+      expect(messages[0]).toEqual(first.messages[0]);
+      expect(JSON.stringify(messages)).toContain("Find the price");
     }
     expect(eventsOf(run).find((event) => event.type === "plan")?.data.steps).toHaveLength(3);
     expect(eventsOf(run).find((event) => event.type === "tool_result" && event.data.name === "update_plan")?.data.result).toMatchObject({ saved: true, steps: 3, done: 1 });

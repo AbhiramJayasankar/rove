@@ -37,6 +37,7 @@ npm run test:e2e
 | `tests/extension/settings-extras.spec.ts` | The fixed extension ID, saving a web search API and key from Settings (the key never in state), the step limit past 2000 and back, adding Vertex AI from the provider menu, and a backup saved and restored through the UI |
 | `tests/extension/native.spec.ts`       | Actual worker/model/browser loop, streaming Stop, approvals/questions, worker restart recovery, lost debugger detection and fresh-task reconnection without replay |
 | `tests/extension/tools.spec.ts`        | Cross-origin frames, refs/pagination, native pointer/keyboard operations, dialogs, navigation/history, screenshots and protected target rejection                                |
+| `tests/extension/reading.spec.ts` | The page reader against the one in 2.15.0, both in the same page: nothing lost or changed without a reason on 150 generated documents, sizes and correctness on 21 pages built like real sites, each naming, state, ordering and leaving-out rule, and the time a big page takes |
 | `tests/extension/ui.spec.ts`           | Unsaved connection discovery, composer controls, custom keyboard menus, trace, history, light/dark persistence, 320/360/400/1280px layouts, full-browser credential persistence, key clearing, anchored menus/ring, chronological follow-ups and settings-return draft preservation                    |
 
 The browser-core suite has been run successfully during implementation. The real extension suites use local pages and an OpenAI-compatible fixture, allowing reproducible checks without paid credentials. They exercise native browser effects and inspect the resulting page rather than substituting a fake browser transport.
@@ -55,6 +56,13 @@ Chrome 125 is the minimum declared version; an automated run proves behavior on 
 Playwright cannot show true hidden-tab behaviour, so the claims in the architecture notes were measured with a script that starts the Playwright-bundled Chromium directly, with a plain DevTools socket and none of Playwright's flags, loads `extension/`, and drives it through its own `rove-api` messages. Re-run it when this behaviour changes: create a tab with `chrome.tabs.create({active: false})`, then (1) screenshot it through `POST /api/browser`, which must return a JPEG while the tab stays inactive; (2) start a task on it against a fixture endpoint and confirm its timers run at about 10 ticks per second during the task and drop back to about 1 per second after; (3) open a tab with `browser_navigate` and `newTab`, which must stay inactive and join a group titled `Rove` while the user's own tab stays ungrouped; (4) with the settings off, confirm the next new tab is active and ungrouped. For the debugging bar, start a task that waits, press the bar's **Cancel** button (Windows UI Automation can invoke it by name) and confirm the task completes with the setting on and ends `stopped` with it off. Last run on 2026-10-21 with Chromium 1248: all checks passed.
 
 Black or blank tab after switching to it (fixed in 2.6.2). Measured on 2026-11-19 against Chrome 157 on Windows with a real GPU, by photographing the real screen (a CDP screenshot always forces a fresh frame, so it cannot show this): open a long page in a background tab, focus-emulate it, scroll it and take Rove's clipped capture twice, then activate the tab. The page area showed one colour (blank; black on the reporter's machine) in every run, and stayed so after switching away and back. Scrolling alone, capturing alone, an unclipped capture or a screencast frame after scrolling all left the tab painted. The same check with the real extension in a visible Chromium (scripted model: new tab, scroll, screenshot, scroll, screenshot, then hold the task while the script switches to the tab) compares the 2.6.1 build with this one; see the 2.6.2 changelog entry.
+
+## Page reading (after 2.15.0)
+
+`npx playwright test reading` runs the reader and a copy of 2.15.0's (`tests/extension/reading/snapshot-2.15.0.js`) in two isolated worlds of the same page and prints both tables. `SHOW_PAGES=1` also prints what a model is sent for each sample page.
+
+- **Speed:** milliseconds inside the page for one read, median of 15 in turns with the old reader, each sent as new text as Rove does. `big.ts` builds the pages. Timings of one GitHub runner vary by 10 to 20% between runs; the ratio is what to compare.
+- **Samples:** `pages.ts` holds 21 pages written by hand to be built like common sites (search results, mail, docs, shop, tables, forums, app shells, a long article, web components, pop-ups just opened). They are not downloads of real sites. In each, the controls a person would name are marked with that name and the states that show; a control counts as right when one line of the list that is it, holds it or goes where it goes has the name and every state. The characters are the whole read as a model gets it, each reader with its own version's formatting.
 
 ## Voice input verification
 
@@ -146,6 +154,55 @@ Since the jam could not be brought back, the fix was checked with those hangs im
 
 `tests/perf/long-run.perf.ts` at 150% scaling, builds taking turns: 150 steps took 317-372 ms a step on 2.15.0 and 321-339 ms on 2.15.1 (3 runs each), worker heap peak 7.6-9.2 and 7.7-9.3 MB, storage 26.8 and 25.2 MB. One 500-step run each: 318 and 337 ms, 8.9 and 9.2 MB, 82.0 and 82.4 MB. `tests/perf/upgrade.perf.ts` from 2.10.0 passed.
 
+### Speed (2.16.4)
+
+**One action**, through the real MCP server and extension, in a background tab of Playwright's Chromium at 150% scaling (`tests/perf/actions.perf.ts`, median of 8):
+
+| | 2.15.1 | 2.16.4 |
+| --- | --- | --- |
+| Click | 3,021 ms | 218 ms |
+| Click that opens a page | 677 ms | 160 ms |
+| Open, read, fill in, press, read again | 3,713 ms | 513 ms |
+| Open a page with one picture that takes 6 s | 6,254 ms | 574 ms |
+| Click while another tab loads that page | 8,390 ms | 245 ms |
+| Read a page of 12,000 elements | 113 ms | 23 ms |
+| Open an app whose content comes after 0.7 s | 437 ms, content missed 8 times in 8 | 864 ms, content there 8 times in 8 |
+| Click whose answer comes after 350 ms | 254 ms, answer missed 8 times in 8 | 470 ms, answer there 8 times in 8 |
+
+Filling in a field takes about 60 ms longer than before, for the look at which controls it woke up.
+
+**Chrome itself.** Playwright's Chromium draws hidden tabs more willingly than everyday Chrome, so the causes were measured in Chrome 159 with a throwaway profile, a background tab and plain DevTools commands: the acknowledgement of a pointer move took 0.6 to 0.7 s, two animation frames 1.2 to 1.7 s, a wheel event 0.8 to 1.8 s, and a screenshot 3 to 4 s or no answer at all. With a screencast on, a frame came within 10 ms and a wheel event took about 6. The first frame of a new screencast showed the page as it was before its last change 7 times in 8; the rule Rove uses (three frames drawn, then the second picture stamped later) was right 180 times in 180, typically after 60 to 90 ms and at most 0.8 s. `tests/extension/speed.spec.ts` repeats the check through Rove.
+
+**Whole tasks.** The 45 benchmark tasks with a scripted model that follows the same route on both versions, two rounds each: all passed on both; 246 model requests instead of 291, 8% fewer input tokens. With a real model (deepseek-v4.1-flash:free, through the author's own Chrome, one run per task, ten tasks that do not vary for other reasons): 65 requests and 298,000 input tokens on 2.15.1, 46 and 196,000 on an early build of 2.16. A later build took 53 requests, most of the difference in one task, so read these as a direction, not a score.
+
+**The panel**, on a GitHub-hosted runner with the processor slowed down four times, 2.15.0 and this version in the same job, on a chat of 40 turns, 2,000 events and 150 screenshots (`tests/perf/panel.perf.ts`; `compare-panel.mjs` puts two runs side by side):
+
+| | 2.15.0 | Now |
+| --- | --- | --- |
+| Type while a task writes: key to screen | 350 ms | 20 ms |
+| Switch to the long chat: newest answer shown | 906 ms | 128 ms |
+| Open the panel on the long chat | 1,414 ms | 470 ms |
+| Open Settings | 252 ms | 43 ms |
+| Open the trace of 2,000 events | 601 ms | 33 ms |
+| Main-thread work per second of writing | 991 ms | 74 ms |
+
+Scrolling did not get faster. On the author's laptop, with the same slowdown and 3 rounds, switching to the long chat went from 1,980 to 285 ms, opening the panel on it from 2,666 to 1,081, and Settings from 636 to 179. A key press while a task writes took 40 ms there; 2.15.1 did not finish that test in four minutes.
+
+`tests/perf/panel-screens.perf.ts` takes 80 screens in light and dark, narrow and wide. All 320 were the same to the pixel before and after the panel change alone. Between 2.15.1 and 2.16.4 the differences are the `browser_logs` switch, the tool count, the version, the release notes, the context ring (a few pixels, as the tool list grew), and a chat that ends in errors, which now scrolls the last 5 pixels to its end.
+
+**Beside other MCP servers** (`tests/perf/compare.mjs`, median of 8, two runs, all in headless Chromium on one laptop, each with its documented defaults):
+
+| | Rove 2.16.4 | Playwright MCP 0.0.88 | Chrome DevTools MCP 1.17.0 |
+| --- | --- | --- | --- |
+| Fill in and send a form | 519 ms, 4 calls | 685-698 ms, 5 calls | 760-768 ms, 4 calls |
+| Click that opens a page | 157 ms | 597-610 ms | 177-179 ms |
+| Page with a slow picture | 563 ms | 5,075 ms | 6,146 ms |
+| Read a page of 12,000 elements | 8,229 characters | 187,630 | 183,118 |
+| Open a small page | 167-172 ms | 59-67 ms | 146 ms |
+| Screenshot | 220 ms | 50-53 ms | 37 ms |
+
+Rove works in a background tab of a browser with other tabs, the others in the only tab of their own browser, which is where the last two rows come from. The other two return the whole page where Rove returns the first 60 controls and 6,000 characters, with a way to ask for more.
+
 ## Chrome Web Store build (2.13.0)
 
 `npm run package:store` was unzipped into an empty folder and loaded in Playwright's Chromium with no other extension:
@@ -155,3 +212,23 @@ Since the jam could not be brought back, the fix was checked with those hangs im
 - `runtime.js` contains neither the `browser_evaluate` description nor the `browser_cdp` checks, and the MCP tool list (22 tools) has neither tool. `npm run package:store` refuses to zip a build that still has them.
 - Settings > Connected apps shows `-e ROVE_EXTENSION_ID=<that ID>` in the command, and `rove-mcp.mjs` started with that variable connected within the 30-second check.
 - `tests/extension/settings-extras.spec.ts` checks Save the script: the copy matches the packaged script and its path goes into the command. Playwright and Chrome's own download setting both ignore the `Rove/mcp/` folder Rove asks for, which is why the field also takes the file's own path.
+
+## Console and network (browser_logs)
+
+`tests/perf/logs.perf.ts` loads one busy page through a connected app: 2,000 console messages with an object each, 400 requests and 50 uncaught errors within a second. Main at 2.15.0 (`EXT=`) and this build with the tool off and on took turns on one GitHub runner, three runs each of 10 loads; the ranges are the medians of the runs.
+
+| Median per load | Main | Tool off | Tool on |
+| --- | --- | --- | --- |
+| Page's own time to finish | 733-743 ms | 746-762 ms | 839-897 ms |
+| `browser_navigate` | 699-712 ms | 692-712 ms | 947-1,002 ms |
+| Worker busy | 3.3-6.6 ms | 3.5-6.2 ms | 81-90 ms |
+| Commands sent to Chrome, attaching included | 9 | 9 | 12 |
+| Events from Chrome | 2,064 (1.3 MB) | 2,064 (1.3 MB) | 4,499-4,508 (2.8 MB) |
+| Worker heap after a collection | 1.84 MB | 1.89 MB | 2.31 MB, buffer full |
+| Worker wake-up (median of 15) | 32.3-33.3 ms | 33.6-33.9 ms | 34.1-34.4 ms |
+
+- Off, Chrome gets the same commands and sends the same events as before the tool existed; a unit test compares the command list exactly. An event returns after one lookup in an empty `Map`, about 20 ns (Node 22). The page's own time was up to 29 ms higher than main's in this measurement and up to 16 ms lower in the one before it, so read that row as noise.
+- Off is not free of size: `runtime.js` grew from 258 KB to 282 KB (85 to 95 KB gzipped), the worker's heap by 0.05 MB and its wake-up by about 1 ms.
+- On, the added events are Chrome's own network events. The buffer held its limit of 300 messages and 300 requests, and the 1,852 older ones were dropped. Filled with messages and addresses of 100,000 characters each, it takes about 2 MB (Node 22), because each is cut to 2,000 or 4,000 characters when it is kept.
+- Reading takes 5-8 ms end to end for 50 of the 600 entries (3,900 characters) and for 200 of them (15,000 characters). The worst case, 600 entries at full length, took about 65 ms to redact and print (Node 22).
+- Offering the tool adds 908 characters to a model request, only while it is on.

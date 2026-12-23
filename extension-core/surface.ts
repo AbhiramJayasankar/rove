@@ -60,16 +60,17 @@ export function getModelTools(settings: Settings): ToolDefinition[] {
   }));
   group("browser_fill_form", "browser_fill_form", "browser_select", (fill, select) => {
     if (!select) return { description: fill!.description };
-    const { fields } = properties(fill);
+    const { fields, submit } = properties(fill);
     const { ref, values, ...target } = properties(select);
     const value = fill ? { anyOf: [fields.items.properties.value, values] } : values;
     return {
       description: [
-        fill && "Fill fields by snapshot ref without submitting. Use text, an option value or label, or a boolean for checkboxes, radios and switches.",
+        fill && "Fill fields by snapshot ref. Use text, an option value or label, or a boolean for checkboxes, radios and switches. To send the form in the same call, give submit the ref of its button: it is pressed once every field is filled, and the result says what happened.",
         "For a multiple select, send one field alone with an array of option values.",
       ].filter(Boolean).join(" "),
       properties: {
         ...target,
+        ...(submit ? { submit } : {}),
         fields: {
           type: "array", minItems: 1, maxItems: fields?.maxItems ?? 1,
           items: { type: "object", properties: { ref, value }, required: ["ref", "value"], additionalProperties: false },
@@ -93,7 +94,7 @@ const blank = (value: unknown) => value === undefined || value === null || value
 /** Translate only the public syntax. Callers check availability and validate the resolved action.
  *  Models often send a mode's unused arguments as "", null or false: those are dropped, not refused. */
 export function resolveCall(name: string, args: Record<string, any>): { name: string; args: Record<string, any> } {
-  if (["browser_navigate", "browser_wait_for", "browser_webmcp"].includes(name))
+  if (["browser_navigate", "browser_wait_for", "browser_webmcp", "browser_fill_form", "browser_logs"].includes(name))
     args = Object.fromEntries(Object.entries(args).filter(([, value]) => !blank(value)));
   switch (name) {
     case "browser_tabs": {

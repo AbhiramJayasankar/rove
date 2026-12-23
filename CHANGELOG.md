@@ -2,6 +2,39 @@
 
 Rove follows [semantic versioning](https://semver.org). The version lives in `package.json`; the build copies it into the extension manifest and the app.
 
+## 2.16.4 - 2026-12-23
+
+Rove got much faster. Until now a click in a background tab took 3 seconds, a screenshot of one 3 to 4 in everyday Chrome, and one slow page held up every other tab. `docs/verification.md` has the measurements.
+
+### Changed
+- **The panel keeps up in long chats.** With the processor slowed down four times, a key press shows in about 20 ms instead of 350, a chat with 40 turns and 150 screenshots opens in 0.13 s instead of 0.9, and Settings in under 0.1 s instead of 0.25 to 0.45. It looks the same.
+- **Clicks, scrolling and dragging in a background tab no longer wait for frames Chrome does not draw.** A click takes about 0.2 seconds instead of 3.
+- **Screenshots of background tabs come from Chrome's own stream of the tab**, in about 0.1 seconds instead of 3 to 4. While Rove works in a background tab, Chrome draws it as if it were in front, so menus, animations and lazy content behave as they do when you look at them.
+- **Pages are read as soon as they can be.** A slow picture, advert or frame no longer holds Rove up (0.6 seconds instead of 6 in our test), and an app that is still fetching what it shows gets a little longer, so the model does not read an empty shell.
+- **A click waits for the answer it asked the site for,** up to 1.8 seconds, instead of reporting that nothing changed.
+- **Each tab has its own queue.** A slow page in one task or connected app no longer holds up the others.
+- **Tasks need fewer model requests.** Rove opens the address a task names, or reads the page it is about, before the first request. A link that opens a new tab brings that tab's page with it. An action lists the controls it brought up or woke up, with their refs. `browser_fill_form` can also press the form's button and `browser_type` can press Enter. The model is told to send steps it already knows together, and a task that only read pages skips the answer check.
+- **The screenshot for the activity log is taken while the model is thinking.**
+- **Reading a big page is 3 times faster, and the model sees more in less text:** icon buttons and links have names, and it can tell what is expanded, selected, pressed, current, required or invalid. Duplicate entries are gone, and what just opened comes first when a list is cut. On 21 pages built like real sites, 205 of 206 controls were listed with the right name and state, up from 104, in 8% fewer characters.
+- **Providers can reuse more of each request.** The plan no longer changes the start of the chat, an overfull chat drops several old steps at once, and Claude models on OpenRouter are asked to cache it, which they do not do by themselves.
+- Open tabs are listed one short line each.
+
+### Added
+- **`browser_batch` for connected apps:** up to 20 browser calls in one round trip, each checked against your site rules, stopping at the first that fails.
+- **Connected apps can name a control** as Rove lists it, such as `button "Send order"`, instead of reading the page for its ref first. Rove refuses when more than one matches.
+- **`browser_logs`, off by default (Settings > Tools > Read console and network):** a page's console messages, uncaught errors and requests, and a response's body on demand, to see why a page fails. Secrets are redacted as far as they can be recognised and your site rules apply; `PRIVACY.md` says what it can miss.
+- **Smaller screenshots for connected apps:** `browser_screenshot` takes a `scale` from 0.2 to 1.
+- **33 more benchmark tasks** (45 in all), with requests, tokens and times for each, and a script that compares two runs.
+
+### Fixed
+- **A click in a list that reuses its rows could land on another row.** Rove scrolled the list first, which put another item in the row it was about to click. It no longer scrolls to something already in view, and checks the element again after any scroll. The new benchmark found this.
+- **Site rules are checked again right before each action and on everything it returns.** A tab could redirect to a blocked site while an action waited its turn, a blocked site inside an allowed page could be clicked or typed into by frame, by coordinates or by keyboard, and a screenshot could be filed under the page before a redirect. Rules also cover a site written with a closing dot, such as `bank.example.`.
+- **Actions decided before something went wrong are not carried out.** When a model sends several actions at once and one fails, fills a form only partly or opens another page, the ones after it in that tab are skipped and the model is told.
+- **A form is not sent when a field kept only part of what was typed,** for example because of a length limit. A field that only formats its value (1000 as 1,000) is fine.
+- **A link Rove opens in the background no longer puts its new tab in front of yours.**
+- A wait ends with its task, instead of attaching to the tab again after the task has let go of it.
+- A jump link within a page is no longer reported as opening another page.
+
 ## 2.15.1 - 2026-12-22
 
 ### Fixed

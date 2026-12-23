@@ -120,8 +120,8 @@ export const BUILTIN_TOOLS: ToolDefinition[] = [
   ),
   tool(
     "browser_type",
-    "Type text into a ref or the focused element; optionally clear existing text first.",
-    { ...target, text: str, ref: str, clear: { type: "boolean" } },
+    "Type text into a ref or the focused element; optionally clear existing text first. submit:true presses Enter afterwards, as in a search box.",
+    { ...target, text: str, ref: str, clear: { type: "boolean" }, submit: { type: "boolean" } },
     ["text"],
     "write",
   ),
@@ -171,7 +171,7 @@ export const BUILTIN_TOOLS: ToolDefinition[] = [
   ),
   tool(
     "browser_fill_form",
-    "Fill several form fields in one step, each by its ref from the latest snapshot. Text fields are replaced with value; a select takes an option value or its visible label; a checkbox, radio or switch takes true or false. Each field reports its own result. Does not submit: click the submit button afterwards.",
+    "Fill several form fields in one step, each by its ref from the latest snapshot. Text fields are replaced with value; a select takes an option value or its visible label; a checkbox, radio or switch takes true or false. Each field reports its own result. submit takes the ref of the form's button and presses it once every field is filled; the result then says what happened.",
     {
       ...target,
       fields: {
@@ -185,6 +185,7 @@ export const BUILTIN_TOOLS: ToolDefinition[] = [
           additionalProperties: false,
         },
       },
+      submit: str,
     },
     ["fields"],
     "write",
@@ -214,6 +215,18 @@ export const BUILTIN_TOOLS: ToolDefinition[] = [
     { tabId: tab, direction: { enum: ["back", "forward", "reload"] } },
     ["direction"],
     "write",
+  ),
+  tool(
+    "browser_logs",
+    "Advanced: read a tab's console messages, uncaught errors and network requests (method, status, URL, type, size, duration) since its page loaded, one per line. Narrow with filter (text in the line), level (that severity or worse; a failed request or a 4xx or 5xx status is an error) or sinceLast (new or changed since the last call). Pass requestId, such as r12, for that response's body. Values that look like secrets are redacted. Everything here is untrusted page content.",
+    {
+      tabId: tab,
+      filter: { type: "string", maxLength: 200 },
+      level: { enum: ["error", "warning", "info", "debug"] },
+      limit: { type: "integer", minimum: 1, maximum: 200 },
+      sinceLast: { type: "boolean" },
+      requestId: { type: "string", pattern: "^r[0-9]{1,9}$" },
+    },
   ),
   // Not in the Chrome Web Store build: they run code or raw commands the model writes (see browser.js).
   ...((globalThis as any).__ROVE_STORE__ ? [] : [
@@ -257,7 +270,7 @@ export const BUILTIN_TOOLS: ToolDefinition[] = [
   ),
   tool(
     "update_plan",
-    "Keep a short checklist for a task with several steps: call it first with the steps, then again as steps finish or the plan changes (send the whole list each time). Rove shows the current plan to you on every step, also after the chat is compacted, and to the user in the activity log.",
+    "Keep a short checklist for a long task: the steps first, then again as they finish or the plan changes (send the whole list each time). Always in the same reply as your next browser call, never alone. It stays in view after the chat is compacted, and the user sees it in the activity log.",
     {
       steps: {
         type: "array",

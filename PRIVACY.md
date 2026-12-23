@@ -1,6 +1,6 @@
 # Rove privacy policy
 
-Last updated: 8 December 2026
+Last updated: 23 December 2026
 
 Rove is a Chrome extension that carries out tasks in your browser tabs with an AI model you choose. This policy covers the extension from the Chrome Web Store and from this repository.
 
@@ -30,6 +30,8 @@ Rove sends data only to services you configure, when a task needs them:
 - **Apps on your computer through MCP**, only if you turn on Settings > Connected apps. Rove then talks to apps such as Claude Code through a server on your own computer (127.0.0.1), protected by a token. Those apps receive the results of the browser actions they ask for.
 
 Rove reads and acts on a web page only while a task you started (or a scheduled task you created) is working in that tab, or when you share the page with it. It does not watch your browsing.
+
+If you turn on the "Read console and network" tool (off until you do), Rove can also read the console messages, errors and network requests of the tab it is working in, and the response to a request when asked for it. They are held in memory while Rove is attached to that tab, and what a task or a connected app reads of them goes where its other page content goes. Rove removes cookies, authorization headers and values that look like passwords or keys first, but cannot recognise every one.
 
 ## What Rove does not do
 

@@ -9,7 +9,7 @@ Build the extension, load the generated `extension/` directory as an unpacked ex
 The browser module exports:
 
 - `prepareRun(tabId?)` selects and attaches the run's target **before the first model request**, returning `{tabId, url, title}`. Active debugger sessions keep the MV3 worker alive. When no target is supplied and no ordinary tab exists, it creates and attaches a blank starter tab; an explicit restricted target is rejected. It does not switch to the target unless `backgroundTabs` is off, and it reports tabs it created to the lease callback (`claimTab(tabId, {created: true})`) so the worker can group them.
-- `perform(action, args?)` executes one browser operation and returns its result or throws an actionable error. The caller owns serial scheduling and cancellation.
+- `perform(action, args?)` executes one browser operation and returns its result or throws an actionable error. The caller runs one action at a time in each tab (waits excepted) and owns cancellation.
 - `listTabs()` returns the browser's current tab inventory.
 - `detachAll()` releases all attached debugger sessions at the end of a run.
 - `hasPendingDialogs()` reports whether a tracked JavaScript modal is open, allowing manual operations to retain their debugger until the dialog is handled.
@@ -45,7 +45,7 @@ Most tools accept an optional numeric `tabId`. An explicit ID is preferable: wit
 ```js
 {
   tabId, url, title, frameId, text, textOffset, textLength, hasMoreText,
-  elements: [{ref, role, name, tag, x, y, width, height, value?, options?}],
+  elements: [{ref, role, name, tag, x, y, width, height, inViewport, states?, disabled?, checked?, value?, href?, options?}],
   elementOffset, totalElements, hasMoreElements,
   frames: [{id, url, name, parentId?}]
 }
@@ -53,7 +53,17 @@ Most tools accept an optional numeric `tabId`. An explicit ID is preferable: wit
 
 The default snapshot covers the main document. Inspect an iframe by passing its ID as `frameId`. The inventory includes visible interactive elements, inferred roles, accessible labels, selected values, and open shadow roots. Password input values are omitted. This is a DOM-derived snapshot, not a complete accessibility tree.
 
-Snapshots are paginated. `textOffset` defaults to 0 and `textLimit` to 6,000 characters; valid limits are 0–18,000 (0 lists controls only). `textLength` reports the full available text length and `hasMoreText` indicates another text page. Read subsequent pages by incrementing `textOffset` by the previous limit. `elementOffset` defaults to 0 and `elementLimit` to 60; valid limits are 0–200 (0 reads text only). `totalElements` is the complete eligible interactive-element count and `hasMoreElements` indicates another inventory page. All offsets are nonnegative integers. Text and element pagination are independent, so a later text page can retain the first element page, or vice versa. Navigation/history snapshots use these same defaults.
+How the list is made (`snapshotInPage`):
+
+- **Names.** `aria-label`, `aria-labelledby`, the label, a form button's caption, `alt`, `title`, `placeholder`, the text. A control with none of these is named by what it shows or says on hover: an `<svg>`'s title, the `alt`, `aria-label` or `title` of something in it, a tooltip attribute (`data-tooltip`, `data-original-title` and the like), its component's inner text, or `aria-describedby`. Names over 100 characters (240 for fields) are cut with an ellipsis; a query searches the whole name. A card is named without what the controls in it say for themselves.
+- **States** are fixed words, listed only when they are on: `disabled`, `checked`, `expanded`, `selected`, `pressed`, `current`, `required`, `invalid`, `mixed`, and `active` for the option a text box's arrow keys are on. No `checked` means not checked.
+- **Left out:** anything in an inert part (through shadow roots) or a closed `<details>`; 1-pixel skip links and focus traps; menus faded out with no pointer events; scroll boxes and other containers that only take focus, unless they show the pointing hand or are a widget worked by keyboard (`listbox`, `grid`, `tree` and so on); a wrapper that says the same as the one control in it (the inner one takes over its role and states); and the second of two neighbouring links to the same address when one is only a picture or both read the same.
+- **Pop-ups.** `menuitemcheckbox`, `menuitemradio` and `treeitem` count as controls, and so does an entry of a plain list (`li` or `tabindex="-1"`) that has text, its own pointing hand and no control in it.
+- **Order** is the document's when everything fits. When the list is cut, it is: what opened since the last read or is in a menu, list box or dialog in view, then the rest of what is in view, then everything else. Later pages (`elementOffset`) keep the order of the first.
+
+Every element is asked only cheap questions; boxes and styles are read for controls alone. `tests/extension/reading.spec.ts` compares all of this with the reader of 2.15.0 on generated pages and on pages built like real sites, and prints the sizes and times.
+
+Snapshots are paginated. `textOffset` defaults to 0 and `textLimit` to 6,000 characters; valid limits are 0–18,000 (0 lists controls only). `textLength` reports the full available text length and `hasMoreText` indicates another text page. Read subsequent pages by incrementing `textOffset` by the previous limit. `elementOffset` defaults to 0 and `elementLimit` to 60; valid limits are 0–200 (0 reads text only). `totalElements` is the complete eligible interactive-element count and `hasMoreElements` indicates another inventory page. Doubles that were left out count towards the limit, so a page of a cut list can hold fewer entries than asked for: continue from `elementOffset` plus the number received, which is what the text says. All offsets are nonnegative integers. Text and element pagination are independent, so a later text page can retain the first element page, or vice versa. Navigation/history snapshots use these same defaults.
 
 An element `ref` is stored in a document-local map in an isolated execution world. It is not an injected DOM attribute or a CSS selector. It keeps working while its element stays in the document, so a query or another pagination page leaves earlier references valid; a new document gets a new prefix, so old references never match there. A reference that is not from the newest snapshot is also refused when its element's name or its row's text has changed, because lists that recycle rows put another item in the same element. **Take a fresh snapshot after navigation.** Pass the same `frameId` when acting on an iframe reference. Stale/disconnected nodes produce an error rather than silently matching a different element.
 
@@ -64,7 +74,11 @@ The structure above is what the browser layer returns and the journal keeps. A m
 - An action that opens another page returns that page's snapshot too (Rove's own agent only), for the frame it happened in.
 - The automatic screenshot after an action always goes to the activity log. The model is sent it only when the text falls short (`needsPicture`): a mostly visual or nearly empty page, a scroll or drag, coordinates, or no visible change.
 - Over MCP, `browser_navigate` returns the address, title and start of the text; `snapshot: true` adds the page.
+- Open tabs are one short line each.
+- `browser_batch` (MCP only) takes `calls: [{tool, args}]`, up to 20. It runs each through the same checks as a single call and stops at the first that fails or fills a form only partly.
 - Site rules follow where an action ends, not only where it started: content from a Block site is withheld, and content from an Ask site is held back until the user approves a call there. This covers redirects, clicks, frames, the page read after a click and the automatic screenshot.
+
+- They are checked where the action meets the page: `perform` looks at the documents in the tab right before acting (`guard.refusal`), including the frame an action names with every frame around it, and a frame under the pointer or holding the keyboard focus. Every result carries the addresses it shows something of (`SEEN_AT`, a symbol that is never recorded or sent), which the callers check before passing it on. An error is replaced when the tab is on a site the rules hold back, since it can quote the page.
 
 **Known gap:** when an allowed page embeds a Block or Ask site in a frame, that frame's text is withheld but a screenshot of the page still shows its pixels.
 
@@ -83,22 +97,23 @@ Models and MCP clients are offered 18 grouped tools (`extension-core/surface.ts`
 | `browser_click`      | `ref` or numeric `x` + `y`; optional `tabId`, `frameId`, `button`                                               | Scroll ref into view, then native mouse input; button is `left`, `middle`, or `right`                        |
 | `browser_hover`      | `ref` or numeric `x` + `y`; optional `tabId`, `frameId`                                                         | Native mouse movement to the target                                                                          |
 | `browser_drag`       | `fromRef` or `fromX` + `fromY`, and `toRef` or `toX` + `toY`; optional `tabId`, `frameId`, `toFrameId`, `steps` | Native left-button pointer drag; 1–50 interpolated steps, default 12                                         |
-| `browser_type`       | `text`; optional `ref`, `clear`, `tabId`, `frameId`                                                             | Focus a ref if supplied; native text insertion. `clear` selects existing content and presses Backspace first |
+| `browser_type`       | `text`; optional `ref`, `clear`, `submit` (press Enter afterwards), `tabId`, `frameId`                                                             | Focus a ref if supplied; native text insertion. `clear` selects existing content and presses Backspace first |
 | `browser_press_key`  | `key`; optional `tabId`                                                                                         | Native keyboard input to the focused element                                                                 |
 | `browser_scroll`     | optional `x`, `y`, `deltaX`, `deltaY`, `tabId`                                                                  | Native wheel input; defaults: position 200,200 and deltaY 600                                                |
 | `browser_select`     | `ref`, `values: string[]`; optional `tabId`, `frameId`                                                          | Select option values; dispatch input/change events                                                           |
 | `browser_wait` | `milliseconds` | Bounded 0–10,000 ms delay; the extension runtime may implement this locally |
 | `browser_wait_for` | at least one of `text`, `textGone`, `url`; optional `timeout` (0–20,000 ms, default 10,000), `tabId`, `frameId` | Polls every 250 ms until the text appears, the text is gone and the URL contains the string. Text matching ignores case and runs of spaces. Navigation between polls is tolerated. Returns `{matched, waited, url}`; a timeout is an error naming what was missing. Like `browser_wait`, it holds no slot in the shared command queue |
-| `browser_fill_form` | `fields: [{ref, value}]` (1–40); optional `tabId`, `frameId` | Text inputs and textareas: native select-all, Backspace and text insertion. Selects: option value, else visible label. Checkboxes, radios and switches (`true`/`false`): a native, hit-tested click only when the state differs. Date, time, colour and range inputs: value setter plus input/change events. Returns per-field `{ref, ok, value \| checked \| selected \| error}`; password values are never echoed. One failing field does not stop the rest. Does not submit |
+| `browser_fill_form` | `fields: [{ref, value}]` (1–40); optional `submit` (the ref of a button to press once every field is filled), `tabId`, `frameId` | Text inputs and textareas: native select-all, Backspace and text insertion. Selects: option value, else visible label. Checkboxes, radios and switches (`true`/`false`): a native, hit-tested click only when the state differs. Date, time, colour and range inputs: value setter plus input/change events. Returns per-field `{ref, ok, value \| checked \| selected \| error}`; password values are never echoed. One failing field does not stop the rest. Does not submit |
 | `browser_webmcp_tools` | optional `tabId`, `frameId` | Lists the page's WebMCP tools: `document.modelContext.getTools()` (Chrome flag or origin trial) and declarative `<form toolname>` tools with a schema built from named fields (`toolparamdescription`, labels, `required`, select options). `{supported, tools: [{name, description, inputSchema, annotations?, source, autoSubmit?}]}` |
 | `browser_webmcp_call` | `name`, optional `input` object, `tabId`, `frameId` | Runs a registered tool through `executeTool` (falls back to a JSON-string input for Chrome before 155) and parses its JSON result, flagging `untrustedContent` when the tool says so. A form tool fills its named fields and submits only when the form has `toolautosubmit`; otherwise it fills and returns `submitted: false`. A tool with `annotations.consequentialHint` always needs approval, whatever the approval mode: Rove reads the page's current list before each call and also asks when it cannot. Over MCP, Rove cannot ask, so the tool description tells the app to |
-| `update_plan` | `steps: [{step, status}]` (1–12; status `pending`, `in_progress` or `done`) | Handled by the agent, not the browser: Rove keeps the checklist and shows it in the system message of every later request in the turn. Not offered to MCP apps |
+| `update_plan` | `steps: [{step, status}]` (1–12; status `pending`, `in_progress` or `done`) | Handled by the agent, not the browser: Rove keeps the checklist, and shows it in the system message once the call itself has been dropped or summarized. Not offered to MCP apps |
 | `browser_close_tab`  | `tabId`                                                                                                         | Close the permitted tab                                                                                      |
 | `browser_history`    | `direction`: `"back"`, `"forward"`, or `"reload"`; optional `tabId`                                             | Checked navigation; returns a new snapshot                                                                   |
 | `browser_dialog`     | `accept`; optional `promptText`, `tabId`                                                                        | Handle an already-open JavaScript alert, confirm, or prompt                                                  |
 | `browser_upload`     | `ref`, `files: string[]`; optional `tabId`, `frameId`                                                           | Set files on an `<input type="file">` using local paths                                                      |
 | `browser_downloads`  | `action`: `"list"` or `"cancel"`; `id` required for cancel                                                      | Last 20 download metadata records or cancel an in-progress download; does not read file contents             |
 | `browser_save_file`  | `filename` (bare name ending .md/.txt/.csv/.json/.html) and `content` (up to 1,000,000 characters)             | Saves a text report to Downloads/Rove; folders and other file types are rejected                             |
+| `browser_logs` | optional `filter`, `level`, `limit` (1–200, default 50), `sinceLast`, `requestId`, `tabId` | Off by default. The page's console messages, uncaught errors and network requests, one line each; with `requestId`, that response's body. See [Console and network](#console-and-network) |
 | `browser_evaluate`   | `code`; optional `args`, `tabId`, `frameId`                                                                     | Execute an async JavaScript body in that page/frame's main world                                             |
 | `browser_cdp`        | `method`; optional `params`, `tabId`, `sessionId`                                                               | Send an advanced permitted CDP command                                                                       |
 | `web_search` | `query` (1–400 characters); optional `maxResults` (1–10, default 5) | Offered only when **Settings > Search and voice** names a search API. Returns `{provider, query, results: [{title, url, published?, excerpt}]}` with excerpts of at most 1,200 characters; results on sites with a Block rule are dropped and counted in `blockedResults`. Acts on no tab, so it needs none and no screenshot follows it |
@@ -108,6 +123,10 @@ Keyboard names include `Enter`, `Tab`, `Escape`, `Backspace`, `Delete`, `ArrowUp
 A `browser_click` on a ref checks the element first: a disabled element (`disabled`, `aria-disabled="true"`, a disabled fieldset) is refused, and after scrolling it into view Rove hit-tests the centre with `elementFromPoint` (through open shadow roots). If something else is on top, it tries eight more points inside the element's visible part; if none reaches the element (or its label), the click fails with the covering element's tag, id, class and text, such as `Element is covered by <div#cookie-banner> ("We use cookies Accept")`, and nothing is clicked. Coordinate clicks are not checked.
 
 `browser_click`, `browser_hover`, `browser_press_key` and `browser_webmcp_call` results carry `pageChange`, which compares the action's document before and after: `navigatedTo` (and the new page is loaded before it is read), `title`, `addedText` (up to 15 lines and 900 characters, then a count), `removedText` (up to 8 lines), and `dialog` when a dialog element opened. When none of these changed, it has only a `note` saying so. It reads `innerText` lines in an isolated world and never touches snapshot refs. Changes inside other frames, in canvases or in styling alone are not seen.
+
+`newControls` lists up to 15 controls that were not there before the action or could not be used, with their refs: an opened menu, a button a form enabled. `scrolledTo` replaces `navigatedTo` when only the part after `#` changed and the page shows the same text. `browser_type` and `browser_fill_form` report `newControls` too, and `browser_wait_for` returns the `lines` around the text it waited for.
+
+Wherever a ref is taken, a control can also be given the way a snapshot lists it, as `button "Send order"` or just `"Send order"`. Rove looks for it for up to 3 seconds and refuses when more than one control matches, naming them.
 
 Snapshots carry `siteTools` when the page has `<form toolname>` tools or a `document.modelContext`, pointing the model at `browser_webmcp`.
 
@@ -130,6 +149,54 @@ JavaScript is a function **body**, not just an expression; `return` and `await` 
 Return JSON-serializable data. Page exceptions become tool errors. These scripts execute in the page world, so page globals are available; snapshot element maps belong to the separate isolated world and are not available to custom scripts. JavaScript and raw CDP are explicit power tools, not a sandbox for untrusted code.
 
 `browser_cdp` accepts protocol method names such as `DOM.getDocument`. Chrome restricts available domains. Rove additionally rejects raw `Target.*`, `Browser.*`, and `Page.navigateToHistoryEntry` commands; use its tab/history tools instead. `Page.navigate` receives URL checks. Child CDP session IDs are advanced transport identifiers, distinct from frame IDs.
+
+## Console and network
+
+`browser_logs` is off until the user turns on "Read console and network" in Settings > Tools. It is meant first for connected apps that build or test a site, and Rove's own agent can use it too. The collector is `extension-src/pagelogs.ts`; `browser.js` only calls it when a session starts or ends, on each debugger event, and for the action itself.
+
+```
+tabId: 12
+url: https://app.example.com/orders
+5 of 5 entries, oldest first.
+page logs, untrusted:
+[r1] GET 200 /orders document 4.1 KB 32 ms
+warning "cart is stale" x3 at /app.js:10:5
+[r7] POST 500 /api/orders?page=2 fetch 1.2 KB 134 ms
+[r8] GET failed https://cdn.example.org/a.js script (net::ERR_NAME_NOT_RESOLVED) 20 ms
+uncaught "TypeError: order is undefined" at load /app.js:3:7 < /app.js:21:1
+```
+
+- **What is listed.** Console calls from the page's own scripts (repeats are counted, not repeated), uncaught errors and rejected promises, Chrome's own warnings about the page (CSP, CORS, deprecations), and requests over HTTP, WebSocket and `file:`. Sizes are bytes on the network; `cached` replaces them for a cached file. Addresses on the page's own origin are shortened to their path. Other extensions' scripts and Rove's own are left out.
+- **Choosing.** `filter` is text in the line, whatever its case. `level` is that severity or worse; a failed request or a 4xx or 5xx status is an error, a cancelled one is not. The newest `limit` lines are returned, oldest first, up to 16,000 characters. `sinceLast` returns what is new or changed since the last call on that tab, so a request that has finished meanwhile is listed again; it is one marker per tab, shared by everyone who reads it.
+- **Bodies.** Nothing is fetched until a `requestId` is given. A body is redacted whole and then cut at 16,000 characters. Images and other binary files are named, not shown. Chrome keeps bodies up to 2 MB each and 10 MB in total, for the current page only. It does not keep the document of a frame from another site (measured in Chromium: neither the page's session nor the frame's has it, because Rove does not pause a page to attach); the requests that frame makes once it has loaded can be read.
+- **When it collects.** Only while the tool is on and Rove's debugger is attached to the tab. Each tab keeps its newest 300 messages and 300 requests, in memory only; a new page, a detach or switching the tool off drops them. Turning the tool on works for a tab that is already attached, from the next action; turning it off reaches attached tabs at once, idle ones too. Chrome repeats the console messages a page logged before Rove attached, but not its requests: the result then says to reload.
+- **Site rules.** Each entry belongs to the site of the frame it came from, the address it went to and the script that logged it. After a redirect, every address the request went through before counts too, because the site before wrote the next one. If any of them is a Block site, or an Ask site other than the one this call was approved for, the entry is left out and its body is refused. The result says how many were left out, a number that does not change with `filter`. Where Chrome does not name the frame (a WebSocket, a browser warning), the entry counts as belonging to every frame in that process. The page itself goes through the same checks as any other result.
+- **Untrusted.** Characters nobody can see (text direction marks, zero-width characters, Unicode tags) are removed. Message text is quoted on one line, addresses cannot contain a space or line break, and a body comes last under its own heading. Text that reads like instructions to an agent gets the usual warning.
+
+### Sharing Chrome's Network events
+
+`Network.enable` and `Network.disable` go through `extension-src/network.ts`, never straight to Chrome: a plain disable from one user would silence the other. `browser.js` holds the one instance, `network`, and each user takes a claim on a tab's session (leave `sessionId` out for the page itself):
+
+```js
+const release = await network.acquire(tabId, sessionId);
+try {
+  // Network events arrive in the onEvent listener.
+} finally {
+  await release();
+}
+```
+
+The first claim sends `Network.enable`, the last one released sends `Network.disable`. `acquire` rejects, holding nothing, when Chrome refuses. `release` never rejects, can be called twice, and does nothing after a detach, even if the tab has been attached again since. Taking a claim does not make `browser_logs` collect anything.
+
+### What is redacted, and what is not
+
+Redaction happens before anything leaves the collector, so the model, connected apps, the activity log and saved history only ever have the redacted text, and `filter` only matches that. Request and response headers are never kept. Replaced with `[redacted]`:
+
+- values after names such as `authorization`, `cookie`, `password`, `secret`, `token`, `api_key`, `session_id`, `csrf` and `signature`, in JSON (also JSON inside a string), headers, name and value pairs, query strings, form fields and console objects, with names in brackets (`user[password]`) or of two words (`api key`), and percent-encoded or not;
+- `Bearer`, `Basic` and similar credentials, JWTs, private key blocks, user names and passwords in addresses, and the token formats of common services (GitHub, OpenAI, AWS, Google, Slack, Stripe and others);
+- any other run of 25 or more characters that mixes letters, digits and capitals the way random strings do.
+
+It works on how text looks, so it can miss: a short secret with nothing beside it that names it; a secret made only of letters or only of digits under a neutral name (a PIN, a card number, a passphrase in a sentence); a UUID or a 24-character record ID used as a secret; a name in another language or an unusual abbreviation; and a secret that the page split, encrypted or encoded in another way than percent signs. It does not look for personal data: names, emails, balances and messages in a log or a body are shown as they are. It can also hide a harmless value, such as a long file hash. Turn the tool on for sites where that is acceptable, and use a Block rule for the rest.
 
 ## Limits and failure recovery
 

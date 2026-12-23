@@ -5,7 +5,8 @@ import { publicEvent } from "../shared/runEvents";
 import { ModelCatalogue, effectiveSettings } from "../extension-core/catalogue";
 import { BUILTIN_TOOLS, getTools } from "../extension-core/tools";
 import { getModelTools, resolveCall } from "../extension-core/surface";
-import { formatSnapshot, isSnapshot } from "../extension-core/observation";
+import { APPROVED_FOR, LINK, OPENED_BY_PAGE } from "../shared/actionNotes";
+import { formatPageLogs, formatSnapshot, formatTabs, isPageLogs, isSnapshot, isTabList, screenshotNote } from "../extension-core/observation";
 import { injectionWarning } from "../extension-core/guards";
 import { runReport, taskState } from "../extension-core/report";
 import { scheduleGuide } from "../extension-core/guide";
@@ -95,7 +96,11 @@ function changeSettings<T>(job: () => Promise<T>): Promise<T> {
   return result;
 }
 let tabs: BridgeStatus["tabs"] = [];
-let browserQueue = Promise.resolve();
+// Browser work runs in lanes: one action at a time in each tab, different tabs side by side. Work
+// that names no lane (starting or releasing a task, detaching) runs alone.
+const lanes = new Map<string, Promise<void>>();
+let working = 0; // Actions in lanes that have not finished.
+let alone = Promise.resolve();
 let runKeepAlive: ReturnType<typeof setInterval> | undefined;
 async function refreshTabs() {
   tabs = (await listTabs()).filter(
@@ -103,20 +108,39 @@ async function refreshTabs() {
   );
   return tabs;
 }
-function enqueue<T>(job: () => Promise<T>): Promise<T> {
-  const result = browserQueue.then(job);
-  browserQueue = result.then(
-    () => {},
-    () => {},
-  );
+function enqueue<T>(job: () => Promise<T>, names?: string[]): Promise<T> {
+  const before = names ? [alone, ...names.map((name) => lanes.get(name))] : [alone, ...lanes.values()];
+  if (names) working++;
+  const result = Promise.all(before).then(job).finally(() => { if (names) working--; });
+  const done = result.then(() => {}, () => {});
+  if (!names) {
+    alone = done;
+    lanes.clear();
+  } else for (const name of names) {
+    lanes.set(name, done);
+    void done.then(() => { if (lanes.get(name) === done) lanes.delete(name); });
+  }
   return result;
 }
-function releaseIdleBrowser() {
-  return enqueue(async () => {
-    await store.flush();
-    await catalogue.flush();
-    await cleanupIdleBrowser();
-  });
+/** The lanes an action needs. Actions a page can answer by opening a tab also wait for each other,
+ *  so the new tab is credited to the right task. Without background mode Rove switches Chrome's
+ *  visible tab, which only one action can do at a time. */
+function lanesFor(action: string, tabId?: number): string[] | undefined {
+  if (!store.settings.backgroundTabs) return undefined;
+  // Without a tab: a new one, or none at all. Anything else falls to the tab in front, which is not known yet.
+  if (tabId === undefined) return action === "browser_navigate" || MCP_NO_TAB.has(action) ? [`new:${crypto.randomUUID()}`] : undefined;
+  return OPENS_TABS.has(action) ? [`tab:${tabId}`, "opens-tabs"] : [`tab:${tabId}`];
+}
+async function releaseIdleBrowser() {
+  await store.flush();
+  await catalogue.flush();
+  // Letting go of the browser waits for every tab, so while one is busy it is left to whoever finishes last.
+  if (working) return;
+  await enqueue(cleanupIdleBrowser);
+}
+/** The lanes of the tabs a task holds. */
+function lanesOfRun(runId: string): string[] | undefined {
+  return store.settings.backgroundTabs ? [`run:${runId}`, ...[...tabLeases].flatMap(([tabId, owner]) => (owner === runId ? [`tab:${tabId}`] : []))] : undefined;
 }
 /** The lease callback browser.js receives: claims the tab for the run and groups the tabs Rove itself opens. */
 function leaseFor(runId?: string, signal?: AbortSignal) {
@@ -159,11 +183,14 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   bindTabChat(tabId, null);
   recentActions.delete(tabId);
   openedTabs.delete(tabId);
+  surelyOpened.delete(tabId);
+  headedFor.delete(tabId);
+  frontBefore.delete(tabId);
 });
 /** Starting or continuing a chat on a tab another task is using: say so in the user's terms. */
 async function prepareChat(tabId: number | undefined, runId: string) {
   try {
-    return await enqueue(() => prepareRun(tabId, leaseFor(runId)));
+    return await enqueue(() => prepareRun(tabId, leaseFor(runId)), tabId === undefined || !store.settings.backgroundTabs ? undefined : [`tab:${tabId}`]);
   } catch (error) {
     if (error instanceof Error && /is owned by another task/.test(error.message))
       throw new Error("Another Rove task is working in this tab. Wait for it to finish or stop it, or choose New Tab in the tab picker.");
@@ -194,6 +221,11 @@ const OPENED_TAB_WINDOW_MS = 2000;
 // Actions through which a page can open a tab. Reads, screenshots and navigation of the tab itself cannot.
 const OPENS_TABS = new Set(["browser_click", "browser_press_key", "browser_type", "browser_select", "browser_drag", "browser_evaluate", "browser_cdp", "browser_dialog", "browser_upload", "browser_fill_form", "browser_webmcp_call"]);
 const openedTabs = new Map<number, number[]>();
+/** Tabs a task's page opened, as Chrome says itself (its opener) rather than by the timing rule, and where each was headed. */
+const surelyOpened = new Set<number>();
+const headedFor = new Map<number, string>();
+/** Which tab was in front when one of those appeared. */
+const frontBefore = new Map<number, number>();
 function openerOf(tab: chrome.tabs.Tab): number | undefined {
   const now = Date.now();
   const live = (recent?: RecentAction) => !!recent && recent.until >= now && engine.isActive(recent.runId);
@@ -207,6 +239,17 @@ function openerOf(tab: chrome.tabs.Tab): number | undefined {
       best = tabId;
   return best;
 }
+/** The tab in front of each window, so that a page Rove works in behind it cannot push its own new tab there. */
+const inFront = new Map<number, number>();
+chrome.tabs.onActivated.addListener(({ windowId, tabId }) => { inFront.set(windowId, tabId); });
+async function giveBackFront(tabId: number, opener: number) {
+  const before = frontBefore.get(tabId);
+  frontBefore.delete(tabId);
+  // Watching the page Rove works in, the user expects to follow it.
+  if (!store.settings.backgroundTabs || before === undefined || before === opener || before === tabId) return;
+  const tab = await chrome.tabs.get(tabId).catch(() => undefined);
+  if (tab?.active) await chrome.tabs.update(before, { active: true }).catch(() => {});
+}
 chrome.tabs.onCreated.addListener((tab) => {
   if (typeof tab.id !== "number") return;
   const opener = openerOf(tab);
@@ -218,6 +261,13 @@ chrome.tabs.onCreated.addListener((tab) => {
     // A tab opened from one of the user's own groups stays in that group.
     if ((tab.groupId ?? -1) === -1) void groupTab(recent.runId, tab.id);
     openedTabs.set(opener, [...(openedTabs.get(opener) ?? []), tab.id]);
+    const front = inFront.get(tab.windowId) ?? tabs.find((item) => item.active && item.windowId === tab.windowId)?.id;
+    if (tab.active && front !== undefined) frontBefore.set(tab.id, front);
+    if (tab.openerTabId === opener) {
+      surelyOpened.add(tab.id);
+      void giveBackFront(tab.id, opener);
+    }
+    if (tab.pendingUrl || tab.url) headedFor.set(tab.id, tab.pendingUrl || tab.url!);
   } catch {
     // Claiming is a convenience; the task can still pick the tab with browser_tabs.
   }
@@ -266,6 +316,13 @@ function savedKeyFor(baseUrl: string) {
 function redact(message: string) {
   return apiKey ? message.split(apiKey).join("[redacted]") : message;
 }
+/** Why the user's site rules keep an action off an address, or undefined. */
+function ruleRefusal(url: string, approvedPattern?: string): Error | undefined {
+  const host = hostOf(url), rule = ruleFor(store.settings.siteRules ?? [], host);
+  if (rule?.action === "block") return new Error(`This is on ${host}, which the user's site rules block, so nothing was done there and its content is withheld. Do not retry it or look for another way to reach this site.`);
+  if (rule?.action === "ask" && rule.pattern !== approvedPattern) return new Error(`This is now on ${host}. The user's site rules say to ask before acting on or reading that site, so nothing was done there. If the task needs it, call the tool again: the user is asked then.`);
+  return undefined;
+}
 function transportForRun(runId?: string): BrowserTransport {
   return {
     status: () => ({ connected: true, browser: "Chrome", tabs: tabsFor(runId) }),
@@ -290,18 +347,36 @@ function transportForRun(runId?: string): BrowserTransport {
           : tabs.find((tab) => tab.id === target)?.windowId ?? (await chrome.tabs.get(target!).catch(() => undefined))?.windowId;
         const tracked = tracks ? { runId: runId!, windowId, started: Date.now(), until: Infinity } : undefined;
         if (tracked) recentActions.set(target!, tracked);
-        let result;
+        let result: any;
         try {
-          result = await perform(action, actual, leaseFor(runId, signal), !!runId);
+          // A run's site rules are held to here as well, where the action meets the page.
+          const approved = (args as any)[APPROVED_FOR];
+          result = await perform(action, actual, leaseFor(runId, signal), !!runId, {
+            signal,
+            ...(runId ? { refusal: (url: string) => ruleRefusal(url, approved) } : {}),
+          });
         } finally {
           if (tracked && recentActions.get(target!) === tracked) tracked.until = Date.now() + OPENED_TAB_WINDOW_MS;
         }
         signal?.throwIfAborted();
         const opened = target !== undefined ? openedTabs.get(target) : undefined;
+        // The timing rule can also catch a tab the user opened at that moment. It is only listed; what is
+        // in it is read unasked only when it is certain that the page opened it.
+        // Chrome names no opener for a noopener link (any target=_blank one), but it went where the link says.
+        for (const id of (result?.[LINK] && opened) || []) {
+          if (surelyOpened.has(id)) continue;
+          const tab = await chrome.tabs.get(id).catch(() => undefined);
+          if (![headedFor.get(id), tab?.pendingUrl, tab?.url].includes(result[LINK])) continue;
+          surelyOpened.add(id);
+          await giveBackFront(id, target!);
+        }
+        const sure = opened?.filter((id) => surelyOpened.has(id)).at(-1);
         if (opened?.length && result && typeof result === "object" && !Array.isArray(result)) {
           openedTabs.delete(target!);
           // Tell the model where the click went: the page opened a new tab, which this task now owns.
-          result = { ...result, openedTabs: opened };
+          // The page itself staying as it was is then no sign that nothing happened.
+          const { note: _note, ...pageChange } = result.pageChange ?? {};
+          result = { ...result, ...(result.pageChange ? { pageChange } : {}), openedTabs: opened, ...(sure !== undefined ? { [OPENED_BY_PAGE]: sure } : {}) };
         }
         if (action === "browser_tabs") {
           tabs = result;
@@ -310,7 +385,11 @@ function transportForRun(runId?: string): BrowserTransport {
         return result;
       };
       // Waits hold no command slot: browser_wait_for polls its own leased tab between short reads.
-      return action === "browser_wait" || action === "browser_wait_for" ? job() : enqueue(job);
+      if (action === "browser_wait" || action === "browser_wait_for") {
+        working++; // Still busy, so the browser is not let go meanwhile.
+        return job().finally(() => { working--; });
+      }
+      return enqueue(job, action === "browser_navigate" && !args.newTab && !Number.isInteger(args.tabId) ? undefined : lanesFor(action, Number.isInteger(args.tabId) ? Number(args.tabId) : undefined));
     },
   };
 }
@@ -357,14 +436,13 @@ const engine = new AgentEngine({
               await catalogue.flush();
               // A follow-up may have begun before this queued cleanup executes.
               if (!engine.isActive(runId) && !admitting.has(runId)) await releaseRun(runId);
-              await cleanupIdleBrowser();
             } catch (error) {
               broadcast("browser_notice", {
                 event: "error",
                 message: redact(String(error)),
               });
             }
-          });
+          }, lanesOfRun(runId)).then(releaseIdleBrowser);
         });
       }
     }
@@ -457,13 +535,79 @@ const RUN_TOOLS = [
     inputSchema: { type: "object", properties: { runId: { type: "string" } }, required: ["runId"], additionalProperties: false },
   },
 ];
+/** Several browser calls in one: each round trip through an app's model takes seconds, the calls themselves
+ *  milliseconds. Every call is checked, and refused, exactly as if it had come alone. */
+const BATCH_LIMIT = 20;
+const BATCH_TOOL = {
+  name: "browser_batch",
+  description: `Run up to ${BATCH_LIMIT} browser_* calls in order, in one round trip, for example fill a form, press its button, wait for the result, then read the page. Much faster than separate calls: use it whenever you know the next steps. It stops at the first call that fails, or when an action before the last call opens another page and the next call uses a ref from the old one. Calls without tabId act in the tab of the call before. A ref may also be a control as snapshots list it, such as button "Send order" or textbox "City", if it is the only one on the page, so a page you know needs no snapshot first.`,
+  inputSchema: { type: "object", properties: {
+    calls: { type: "array", minItems: 1, maxItems: BATCH_LIMIT, items: { type: "object", properties: {
+      tool: { type: "string", description: "A browser_* tool or web_search." },
+      args: { type: "object", description: "Its arguments." },
+    }, required: ["tool"], additionalProperties: false } },
+  }, required: ["calls"], additionalProperties: false },
+};
+/** The user's site rules for connected apps. Rove cannot ask the user mid-call, so "Ask" refuses. */
+function mcpRefusal(url: string): Error | undefined {
+  const host = hostOf(url), rule = ruleFor(store.settings.siteRules ?? [], host);
+  if (rule?.action === "block") return new Error(`The user's site rules in Rove block ${host}. Do not retry it or look for another way to reach this site.`);
+  if (rule?.action === "ask") return new Error(`The user's site rules in Rove say to ask before acting on ${host}. Ask the user to allow ${host} in Rove (Settings > Tools > Sites) first.`);
+  return undefined;
+}
+async function mcpBatch(args: Record<string, any>, client: McpClient) {
+  const calls = args.calls;
+  if (!Array.isArray(calls) || !calls.length || calls.length > BATCH_LIMIT) throw new Error(`calls must be a list of 1 to ${BATCH_LIMIT} {tool, args} entries.`);
+  const parts: string[] = [], images: string[] = [];
+  // The batch's own current tab: another call of the same app may move on to another one meanwhile.
+  const own: { tab?: number } = { tab: mcpTabs.get(client.name) };
+  const replaced = new Set<number | undefined>(); // Tabs whose page changed since the batch began.
+  let failed = false;
+  for (const [index, call] of calls.entries()) {
+    const tool = String(call?.tool ?? "");
+    try {
+      if (tool === "browser_batch" || !(tool.startsWith("browser_") || tool === "web_search")) throw new Error("A batch takes browser_* tools and web_search only.");
+      if (call.args !== undefined && (!call.args || typeof call.args !== "object" || Array.isArray(call.args))) throw new Error("args must be an object.");
+      const target = Number.isInteger(call.args?.tabId) ? call.args.tabId : own.tab;
+      if (replaced.has(target) && ["x", "fromX", "toX"].some((key) => call.args?.[key] !== undefined))
+        throw new Error("An earlier call in this batch opened another page in this tab, so coordinates from before it no longer point at the same thing. Take a screenshot first.");
+      const result: any = await mcpCall(tool, call.args ?? {}, client, own);
+      if (["browser_navigate", "browser_history"].includes(tool) || result?.pageChange?.navigatedTo) replaced.add(own.tab);
+      if (result?.mcpImages) {
+        images.push(...result.mcpImages);
+        parts.push(`${index + 1}. ${tool}: image ${images.length}. ${result.mcpText}`);
+      } else parts.push(`${index + 1}. ${tool}: ${typeof result === "string" ? `\n${result}` : JSON.stringify(result)}`);
+      // A form that is only partly filled must not be sent.
+      if (result?.failed > 0 && index < calls.length - 1) throw new Error("Some fields could not be filled, so the calls after it were not run.");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (parts.length > index) parts.push(message);
+      else parts.push(`${index + 1}. ${tool || "(no tool)"} failed: ${message}`);
+      failed = true;
+      if (index < calls.length - 1) parts.push(`Stopped there: ${calls.length - 1 - index} later ${calls.length - 1 - index === 1 ? "call was" : "calls were"} not run.`);
+      break;
+    }
+  }
+  return { mcpText: parts.join("\n"), mcpImages: images, ...(failed ? { mcpError: true } : {}) };
+}
 /** Connected apps pay for every character they are sent, so opening a page returns only what it is
  *  unless the app asks to read it too. Rove's own agent always gets the snapshot. */
 const withSnapshotOption = (parameters: Record<string, any>) => ({
   ...parameters,
   properties: { ...parameters.properties, snapshot: { type: "boolean" } },
 });
+/** An app pays for a picture by its size, and often only needs to see the layout. */
+const withScaleOption = (parameters: Record<string, any>) => ({
+  ...parameters,
+  properties: { ...parameters.properties, scale: { type: "number", minimum: 0.2, maximum: 1 } },
+});
 function forConnectedApp(tool: string, result: any, wantsSnapshot: boolean) {
+  if (tool === "browser_screenshot" && typeof result?.dataUrl === "string") return { mcpText: screenshotNote(result), mcpImages: [result.dataUrl] };
+  if (isTabList(result)) return formatTabs(result);
+  if (isPageLogs(result)) {
+    const warning = injectionWarning(result);
+    return formatPageLogs(warning ? { ...result, securityWarning: warning } : result);
+  }
   if (!isSnapshot(result)) return result;
   const warning = injectionWarning(result);
   if (["browser_navigate", "browser_history"].includes(tool) && !wantsSnapshot)
@@ -494,11 +638,16 @@ function mcpTools() {
           : MCP_NO_TAB.has(tool.name) || tool.name === "browser_wait_for"
           ? tool.description
           : `${describeForApp(tool.name, tool.description)} Without tabId, acts in the tab you last used.`,
-        inputSchema: tool.name === "browser_navigate" ? withSnapshotOption(tool.parameters) : tool.parameters,
+        inputSchema: tool.name === "browser_navigate" ? withSnapshotOption(tool.parameters)
+          : tool.name === "browser_screenshot" ? withScaleOption(tool.parameters) : tool.parameters,
         annotations: { readOnlyHint: tool.risk === "read", destructiveHint: tool.risk === "danger" },
       }))
     : [];
-  return [...(settings.mcpRunTasks ? RUN_TOOLS : []), ...browser];
+  return [
+    ...(settings.mcpRunTasks ? RUN_TOOLS : []),
+    ...(browser.length ? [{ ...BATCH_TOOL, annotations: { readOnlyHint: false, destructiveHint: browser.some((tool) => tool.annotations.destructiveHint) } }] : []),
+    ...browser,
+  ];
 }
 /** How long a live task may go without any event before it counts as stuck, by what it is waiting on.
  *  A model may stay silent (a reasoning model thinking) until Rove's own model timeout aborts it, so
@@ -562,7 +711,7 @@ async function taskReport(runId: string, waitSeconds: number) {
     report: runReport(run, engine.isActive(runId)),
   };
 }
-async function mcpCall(tool: string, args: Record<string, any>, client: McpClient) {
+async function mcpCall(tool: string, args: Record<string, any>, client: McpClient, own?: { tab?: number }) {
   const settings = store.settings;
   if (RUN_TOOLS.some((item) => item.name === tool)) {
     if (!settings.mcpRunTasks) throw new Error("Rove's settings do not let connected apps start Rove tasks.");
@@ -601,14 +750,22 @@ async function mcpCall(tool: string, args: Record<string, any>, client: McpClien
     return taskReport(runId, Number.isFinite(args.waitSeconds) ? Number(args.waitSeconds) : 0);
   }
   if (!settings.mcpBrowserTools) throw new Error("Rove's settings do not let connected apps use the browser tools.");
-  // An option of this server, not of the browser action: taken out before the action is checked.
+  if (tool === "browser_batch") return mcpBatch(args, client);
+  // Options of this server, not of the browser action: taken out before the action is checked.
+  let pictureScale: number | undefined;
+  if (tool === "browser_screenshot" && args.scale !== undefined) {
+    const { scale, ...others } = args;
+    if (typeof scale !== "number" || !(scale >= 0.2 && scale <= 1)) throw new Error("scale must be a number from 0.2 to 1.");
+    pictureScale = scale;
+    args = others;
+  }
   const { snapshot: wanted, ...rest } = args;
   const wantsSnapshot = wanted === true;
   ({ name: tool, args } = resolveCall(tool, tool === "browser_navigate" && typeof wanted === "boolean" ? rest : args));
   const definition = getTools(settings).find((item) => item.name === tool && item.name !== "ask_user" && item.name !== "update_plan");
   if (!definition) throw new Error(`${tool} is not available. It may be switched off in Rove's settings.`);
   const actual: Record<string, any> = { ...args };
-  const remembered = mcpTabs.get(client.name);
+  const remembered = own ? own.tab : mcpTabs.get(client.name);
   if (!MCP_NO_TAB.has(tool) && actual.tabId == null && !(tool === "browser_navigate" && actual.newTab)) {
     if (remembered === undefined)
       throw new Error("No tab yet. Open one with browser_navigate and newTab:true, or pick one from browser_tabs and pass its tabId.");
@@ -622,18 +779,20 @@ async function mcpCall(tool: string, args: Record<string, any>, client: McpClien
   const host = tool === "browser_navigate" ? hostOf(String(actual.url ?? ""))
     : MCP_NO_TAB.has(tool) ? undefined
     : hostOf(tabs.find((tab) => tab.id === actual.tabId)?.url ?? "");
-  const rule = ruleFor(settings.siteRules ?? [], host);
-  if (rule?.action === "block") throw new Error(`The user's site rules in Rove block ${host}. Do not retry it or look for another way to reach this site.`);
-  if (rule?.action === "ask") throw new Error(`The user's site rules in Rove say to ask before acting on ${host}. Ask the user to allow ${host} in Rove (Settings > Tools > Sites) first.`);
+  const refused = host && mcpRefusal(`https://${host}/`);
+  if (refused) throw refused;
   mcpLastAction = Date.now();
   clearTimeout(mcpCleanup);
   try {
-    const result: any = await enqueue(() => perform(tool, actual, (tabId: number, info?: { created?: boolean }) => {
+    const result: any = await enqueue(() => perform(tool, pictureScale === undefined ? actual : { ...actual, scale: pictureScale }, (tabId: number, info?: { created?: boolean }) => {
       if (busyWithAnotherRun(tabId)) throw new Error(`A Rove task is working in tab ${tabId}. Use another tab, or newTab:true.`);
       if (info?.created) void groupTab(`mcp:${client.name}`, tabId);
-    }, !MCP_NO_TAB.has(tool)));
-    if (result && typeof result === "object" && Number.isInteger(result.tabId)) mcpTabs.set(client.name, result.tabId);
-    else if (Number.isInteger(actual.tabId)) mcpTabs.set(client.name, actual.tabId);
+    }, !MCP_NO_TAB.has(tool), { refusal: mcpRefusal }), lanesFor(tool, Number.isInteger(actual.tabId) && !actual.newTab ? actual.tabId : undefined));
+    const used = result && typeof result === "object" && Number.isInteger(result.tabId) ? result.tabId : Number.isInteger(actual.tabId) ? actual.tabId : undefined;
+    if (used !== undefined) {
+      mcpTabs.set(client.name, used);
+      if (own) own.tab = used;
+    }
     if (tool === "browser_tabs") tabs = result;
     // A redirect or a click can land on a site other than the one the rule was checked for.
     const landed = tool === "browser_tabs" ? undefined : blockedLanding(settings, result);
@@ -1098,7 +1257,7 @@ async function route(path: string, method: string, body: any, settingsLocked = f
       await store.flush();
       return run;
     } catch (error) {
-      if (!engine.isActive(runId)) await enqueue(() => releaseRun(runId));
+      if (!engine.isActive(runId)) await enqueue(() => releaseRun(runId), lanesOfRun(runId));
       throw error;
     } finally {
       if (reserved) endAdmission(runId);
@@ -1183,7 +1342,7 @@ async function route(path: string, method: string, body: any, settingsLocked = f
         await store.flush();
         return run;
       } catch (error) {
-        if (!engine.isActive(id)) await enqueue(() => releaseRun(id));
+        if (!engine.isActive(id)) await enqueue(() => releaseRun(id), lanesOfRun(id));
         throw error;
       } finally {
         if (reserved) endAdmission(id);

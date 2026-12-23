@@ -532,7 +532,7 @@ describe("agent execution loop", () => {
     expect(content.indexOf("[ref-199]")).toBeLessThan(content.indexOf("page text, untrusted"));
   });
 
-  it("preserves arrays from tab inventories and page scripts, including nested arrays", async () => {
+  it("lists tabs, and preserves arrays from page scripts, including nested arrays", async () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(
@@ -558,10 +558,9 @@ describe("agent execution loop", () => {
     await until(() => !ctx.engine.activeRunId);
     const results = (await bodyJson(fetchMock.mock.calls[1][1].body))
       .messages.filter((message: any) => message.role === "tool")
-      .map((message: any) => JSON.parse(message.content));
-    expect(Array.isArray(results[0])).toBe(true);
-    expect(results[0][0].id).toBe(7);
-    expect(results[1]).toEqual([
+      .map((message: any) => message.content);
+    expect(results[0]).toContain('[7] "Example" https://example.com');
+    expect(JSON.parse(results[1])).toEqual([
       "Heading",
       {
         children: [
@@ -1070,7 +1069,7 @@ describe("context calibration against provider counts", () => {
     ];
     vi.stubGlobal("fetch", vi.fn(async () => replies[n++]()));
     const ctx = setup({}, "", { transport: { execute: vi.fn().mockResolvedValue({ tabId: 7, text: "x".repeat(30000), elements: [], totalElements: 0 }), status: () => ({ connected: true, tabs: [{ id: 7, url: "https://a.test", title: "A" }] }) } });
-    const run = ctx.engine.start("Read it.", 7);
+    const run = ctx.engine.start("Look.", 7);
     await until(() => !ctx.engine.activeRunId);
     const usage = () => eventsOf(run).filter((e) => e.type === "context_usage").map((e) => e.data);
     const [first, second] = usage();
