@@ -1,0 +1,35 @@
+{
+  "sites": {
+    "search results": { "one pixel wide": 1, "nameless in Chrome": 2, "state Chrome leaves out": 1 },
+    "mail list": { "wrapper or wrapped": 57, "cut short": 50, "nameless in Chrome": 58, "state Chrome leaves out": 1 },
+    "API reference": { "wrapper or wrapped": 1, "takes focus only": 8, "state Chrome leaves out": 1 },
+    "shop listing": { "faded out": 36, "link beside its twin": 28, "nameless in Chrome": 1 },
+    "product page": { "state Chrome leaves out": 1 },
+    "admin table": { "wrapper or wrapped": 1, "state Chrome leaves out": 2 },
+    "forum front page": { "nameless in Chrome": 30 },
+    "discussion thread": { "link beside its twin": 24, "text names it": 1 },
+    "project board": { "card without its controls": 18, "nameless in Chrome": 18 },
+    "long article": { "one pixel wide": 1, "title that says more": 14, "state Chrome leaves out": 1 },
+    "settings form": { "wrapper or wrapped": 1, "file field": 1, "nameless in Chrome": 1 },
+    "checkout step": { "link beside its twin": 3, "state Chrome leaves out": 2, "empty but required": 1 },
+    "video site": { "link beside its twin": 32, "state Chrome leaves out": 1 },
+    "travel search, airport list open": { "link beside its twin": 70, "wrapper or wrapped": 2, "role of its wrapper": 1, "state Chrome leaves out": 2 },
+    "calendar month": { "state Chrome leaves out": 2 },
+    "web component app": { "wrapper or wrapped": 6, "state Chrome leaves out": 1 },
+    "chat app, dialog open": { "wrapper or wrapped": 22, "nameless in Chrome": 66 },
+    "document editor, menu opened": { "wrapper or wrapped": 1, "role Chrome drops": 1, "role of its wrapper": 1, "nameless in Chrome": 12 },
+    "news front page, cookie notice": { "link beside its twin": 36, "wrapper or wrapped": 1 },
+    "plain suggestion list opened": { "link beside its twin": 45, "pointing hand only": 3 },
+    "metrics dashboard": { "takes focus only": 14, "nameless in Chrome": 15 },
+    "less usual controls": { "in a closed shadow root": 1, "nothing to click": 2, "one pixel wide": 1, "wrapper or wrapped": 1, "takes focus only": 2, "hidden from screen readers": 1, "pointing hand only": 1, "out of view": 1, "role Chrome drops": 3, "role set by script": 2, "words from a style sheet": 1, "picture that repeats the words": 1, "title that says more": 4, "nameless in Chrome": 2, "text names it": 1, "state Chrome leaves out": 1, "empty but required": 1, "media player": 2 },
+    "modal dialog": { "wrapper or wrapped": 1 }
+  },
+  "standards": {
+    "accname/aria-owns.html": { "link beside its twin": 3 },
+    "accname/name/comp_embedded_control.html": { "wrapper or wrapped": 1 },
+    "accname/name/comp_name_from_content.html": { "words from a style sheet": 18 },
+    "accname/name/comp_tooltip.html": { "nothing to click": 1, "frame": 1 },
+    "html-aam/area-role.html": { "nothing to click": 1 },
+    "html-aam/hidden-names.html": { "nameless in Chrome": 1 }
+  }
+}

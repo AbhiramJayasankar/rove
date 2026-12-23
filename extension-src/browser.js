@@ -561,6 +561,13 @@ async function elementOperation(tabId, frameId, ref, body, extra = {}) {
   return { frame, result: await evaluate(tabId, frame, expression) };
 }
 export function snapshotInPage(prefix, options) {
+  // Every read sends this whole function again, and getting it ready takes longer than running it on a small page.
+  // The first one a document gets stays there; the next reads only check that it is the same and use it.
+  const ready = globalThis.__roveReader;
+  if (ready !== snapshotInPage) {
+    if (ready?.toString() === snapshotInPage.toString()) return ready(prefix, options);
+    globalThis.__roveReader = snapshotInPage;
+  }
   // A ref belongs to its element for as long as the element stays in this document, so a second
   // snapshot (a query, the next page of elements) leaves the refs already handed out working.
   // The prefix is new for every document: a ref from an earlier page can never match here.
@@ -581,64 +588,165 @@ export function snapshotInPage(prefix, options) {
   // Has a box, is not hidden, and is not inside a closed <details> or other skipped content.
   const plainly = { visibilityProperty: true, opacityProperty: true }, somehow = { visibilityProperty: true };
 
-  // Names. The first source that says anything wins; all of it is the page's text.
+  const EDITABLE = "[contenteditable=true],[contenteditable=''],[contenteditable=plaintext-only]";
+  const WIDGET = "[role=listbox],[role=menu],[role=menubar],[role=tree],[role=grid],[role=treegrid],[role=tablist],[role=radiogroup],[role=application]";
+
+  // Names, put together the way Chrome does for its accessibility tree. The first source that says anything
+  // wins; all of it is the page's text. docs/browser-tools.md says where a model is better served otherwise.
   const clean = (text) => (text ? text.replace(/\s+/g, " ").trim() : "");
   const attribute = (el, key) => clean(el.getAttribute(key));
-  const textOf = (el, key) => {
-    const ids = el.getAttribute(key), root = ids && el.getRootNode();
-    return ids ? clean(ids.split(/\s+/).map((id) => (root.getElementById?.(id) || document.getElementById(id))?.textContent || "").join(" ")) : "";
+  const attributes = (el, ...keys) => { for (const key of keys) { const said = attribute(el, key); if (said) return said; } return ""; };
+  // Whatever innerText would leave out of a name or put into it wrongly.
+  const SPEAKS = "title,[alt]:not([alt='']),img[title],canvas[title],[aria-label],[aria-labelledby],[aria-owns],[aria-hidden=true]:not(svg,:empty),input,select,textarea,slot,[role=menu],[role=listbox],[role=slider],[role=spinbutton]";
+  const touches = (node, edge) => !!node && (node.nodeType === 1 || (node.nodeType === 3 && edge.test(node.data)));
+  const intricate = (el) => {
+    if (el.shadowRoot || el.localName === "slot" || el.hasAttribute("aria-owns")) return true;
+    if (!el.firstElementChild) return false;
+    if (el.querySelector(SPEAKS)) return true;
+    let looks = 0;
+    for (const part of el.getElementsByTagName("*")) {
+      if (part.shadowRoot) return true;
+      if (++looks > 12 || part instanceof SVGElement) continue;
+      // innerText glues inline blocks together: "Inbox" and "12" would be "Inbox12".
+      if ((touches(part.previousSibling, /\S$/) || touches(part.nextSibling, /^\S/)) && getComputedStyle(part).display.startsWith("inline-")) return true;
+    }
+    return false;
   };
-  // A label that wraps its field also holds the field's own text (every option of a select).
-  const labelText = (el) => {
-    const label = el.labels?.[0];
-    if (!label) return "";
-    if (!label.contains(el)) return clean(label.textContent);
-    const copy = label.cloneNode(true);
-    for (const control of copy.querySelectorAll("select,textarea,input,button,script,style")) control.remove();
-    return clean(copy.textContent) || pictureName(label);
+  const cased = (text, how) => (how === "uppercase" ? text.toUpperCase() : how === "lowercase" ? text.toLowerCase() : how === "capitalize" ? text.replace(/(^|\s)(\S)/g, (_, gap, letter) => gap + letter.toUpperCase()) : text);
+  // A character of a word: not a sign, an arrow, an emoji or a letter of an icon font. A name is asked for every
+  // control, and setting up an expression that knows these takes longer than all the names of a small page.
+  const isLetter = (text, at) => {
+    const code = text.charCodeAt(at); // Not a number outside of the text, and then nothing below holds.
+    return (code > 96 && code < 123) || (code > 64 && code < 91) || (code > 47 && code < 58) || (code > 191 && code !== 215 && code !== 247 && !(code > 8191 && code < 11264) && !(code > 12287 && code < 12352) && !(code > 55295 && code < 63744) && code !== 65039 && code !== 65279);
   };
+  const hasWord = (text) => { for (let i = 0, letters = 0; i < text.length; i++) if (isLetter(text, i) && ++letters === 2) return true; return false; };
+  // Words a style sheet adds. Icon fonts, bullets and arrows are not words.
+  const styled = (el, which) => {
+    const { content } = getComputedStyle(el, which);
+    if (content === "none" || content === "normal" || !content) return "";
+    const said = (content.split(/" \/ (?=")/)[1] ?? content).match(/"(?:[^"\\]|\\.)*"/g)?.map((part) => part.slice(1, -1).replace(/\\(.)/g, "$1")).join("") ?? "";
+    return hasWord(said) ? said : "";
+  };
+  const PICTURE = /\u0001([^\u0002]*)\u0002/g; // Marks what a picture says, to say it once.
+  const once = (text) => {
+    if (!text.includes("\u0001")) return clean(text);
+    let heard = clean(text.replace(PICTURE, " ")).toLowerCase();
+    return clean(text.replace(PICTURE, (_, said) => (heard.includes(clean(said).toLowerCase()) ? " " : ((heard += ` ${clean(said).toLowerCase()}`), ` ${said} `))));
+  };
+  // What is in an element. "all": it is hidden and only there to name something, so all of it counts. "but": the
+  // field a label is around does not name itself. A name is short: "budget" ends the walk through a huge card.
+  let budget = 0;
+  const content = (el, all, but) => {
+    if (--budget < 0) return "";
+    if (!but && !intricate(el)) {
+      const text = all ? el.textContent : (el.innerText ?? el.textContent); // None in an SVG.
+      // Parts of a page with content-visibility: auto have no innerText while they are out of view.
+      if (text || !hasWord(el.textContent)) return text;
+    }
+    const css = getComputedStyle(el), shows = all || css.visibility === "visible";
+    let out = "";
+    const slotted = el.localName === "slot" ? el.assignedNodes({ flatten: true }) : [];
+    for (const node of slotted.length ? slotted : (el.shadowRoot ?? el).childNodes) {
+      if (--budget < 0) break;
+      if (node.nodeType === 3 && shows) out += cased(node.data, css.textTransform);
+      if (node.nodeType !== 1 || node === but || /^(style|script|template|noscript)$/.test(node.localName) || (!all && node.getAttribute("aria-hidden") === "true")) continue;
+      const { display } = getComputedStyle(node);
+      if (display === "none" && !all) continue;
+      const said = part(node, all, but);
+      out += /^(inline|contents)$/.test(display) && node.localName !== "br" ? said : ` ${said} `;
+    }
+    for (const id of (el.getAttribute("aria-owns") || "").split(/\s+/)) { const owned = byId(el, id); if (owned) out += ` ${part(owned, all, but)} `; }
+    return out;
+  };
+  const byId = (el, id, root = el.getRootNode()) => (id ? root.getElementById?.(id) : null); // Chrome looks no further than the shadow root.
+  const idsText = (el, key) => clean((el.getAttribute(key) || "").split(/\s+/).map((id) => byId(el, id)?.textContent || "").join(" "));
+  // What one element inside another adds to its name: a field its value, a picture its words.
+  const part = (el, all, but) => {
+    const tag = el.localName, role = el.getAttribute("role");
+    if (tag === "input" && !/^(checkbox|radio|button|submit|reset|image)$/.test(el.type)) return /^(password|hidden|file)$/.test(el.type) ? "" : ` ${el.value} `;
+    if (tag === "textarea") return ` ${el.value} `;
+    if (role === "menu") return "";
+    if (tag === "select") return ` ${[...el.selectedOptions].map((option) => option.label).join(" ")} `;
+    if (role === "slider" || role === "spinbutton") return ` ${attributes(el, "aria-valuetext", "aria-valuenow")} `;
+    if (role === "listbox") return ` ${[...el.querySelectorAll("[aria-selected=true]")].map((option) => content(option, all)).join(" ")} `;
+    if (/^(combobox|textbox|searchbox)$/.test(role)) return ` ${content(el, all)} `;
+    const label = tag === "slot" ? "" : idsText(el, "aria-labelledby") || attribute(el, "aria-label");
+    if (label) return tag === "svg" || role === "img" ? `\u0001${label}\u0002` : ` ${label} `;
+    if (tag === "img" || tag === "canvas") return `\u0001${attribute(el, tag === "img" && el.hasAttribute("alt") ? "alt" : "title")}\u0002`;
+    if (tag === "svg") return `\u0001${clean(el.querySelector("title")?.textContent)}\u0002 ${el.innerHTML.includes("<text") ? el.textContent.replace(el.querySelector("title")?.textContent ?? "", "") : ""}`;
+    if (tag === "input") return el.type in PRESSED ? ` ${attribute(el, "alt") || el.value || PRESSED[el.type]} ` : "";
+    return content(el, all, but);
+  };
+  const heard = (el, all, but) => { budget = 300; return content(el, all, but); };
+  const said = (el, all, but) => once(heard(el, all, but));
+  const referenced = (el, key, root) =>
+    !el.hasAttribute(key) ? "" : clean(el.getAttribute(key).split(/\s+/).map((id) => {
+      const from = byId(el, id, root);
+      if (!from) return "";
+      if (/^(input|select|textarea|img)$/.test(from.localName)) return attribute(from, "aria-label") || (from.labels?.length && labelText(from)) || once(part(from));
+      return attribute(from, "aria-label") || said(from, !from.checkVisibility(somehow) || !!from.closest("[aria-hidden=true]"));
+    }).join(" "));
+  // Every label that shows. One that wraps its field also holds the field, which is not part of its own name.
+  const labelText = (el, hidden = false) => clean([...(el.labels ?? [])].filter((label) => hidden || label.checkVisibility(somehow) || getComputedStyle(label).display === "contents").map((label) => idsText(label, "aria-labelledby") || attribute(label, "aria-label") || said(label, hidden, label.contains(el) ? el : null) || (hidden ? "" : pictureName(label, true))).join(" "));
   const PRESSED = { submit: "Submit", reset: "Reset", button: "", image: "Submit" };
   const TOOLTIPS = ["data-tooltip", "data-tip", "data-title", "data-original-title", "data-bs-original-title", "data-tooltip-content", "data-tippy-content"];
   const tooltip = (el) => {
     for (const key of TOOLTIPS) if (el.hasAttribute(key)) return attribute(el, key);
     return "";
   };
-  // Nothing to read in it: a picture's own words, a tooltip on it or in it, a component's inner text.
-  const pictureName = (el) => {
+  // Nothing to read in it: a tooltip on it or in it, or what is hidden from screen readers but there to see.
+  const pictureName = (el, label) => {
     const own = tooltip(el);
     if (own) return own;
     for (const root of [el, el.shadowRoot])
       for (const part of root?.querySelectorAll(`svg title,[alt],[aria-label],[title],${TOOLTIPS.map((key) => `[${key}]`)}`) ?? []) {
         const inner = part.closest(CONTROLS); // What another control in it says is that one's name.
         if (inner && inner !== el && root.contains(inner)) continue;
-        const said = part.localName === "title" ? clean(part.textContent) : attribute(part, "aria-label") || attribute(part, "alt") || attribute(part, "title") || tooltip(part);
+        const said = part.localName === "title" ? clean(part.textContent) : attributes(part, "aria-label", "alt", "title") || tooltip(part);
         if (said) return said;
       }
-    return clean(el.shadowRoot ? shadowText(el.shadowRoot) : el instanceof SVGElement ? el.textContent : "") || textOf(el, "aria-describedby");
+    for (const part of [el, ...el.children].slice(0, 4)) { const said = clean(styled(part, "::before") || styled(part, "::after")); if (said) return said; }
+    return clean(el.shadowRoot ? shadowText(el.shadowRoot) : el instanceof SVGElement ? el.textContent : el.innerText) || (label ? "" : referenced(el, "aria-describedby"));
+  };
+  // These hold a value or other controls. What is in them is not their name.
+  const HOLDS = `${EDITABLE},${WIDGET},select,textarea,[role=textbox],[role=searchbox],[role=combobox],[role=slider],[role=spinbutton]`;
+  // The words in it. A title comes in where they say nothing ("x", "»") or where it has them all and more.
+  const spokenName = (el) => {
+    const all = heard(el), title = attribute(el, "title"), words = once(all);
+    if (!hasWord(words) || (all.includes("\u0001") && !clean(all.replace(PICTURE, " ")))) return title || tooltip(el) || words || pictureName(el);
+    if (title.length <= words.length) return words;
+    const start = words.replace(/(…|\.\.\.)$/, "").trim(), from = title.toLowerCase().indexOf(start.toLowerCase());
+    const whole = from >= 0 && !isLetter(title, from - 1) && (start !== words || !isLetter(title, from + start.length)); // Not the "edit" in "Credits".
+    return whole ? title : words;
   };
   const name = (el) =>
     (
+      referenced(el, "aria-labelledby") || referenced(el, "aria-labeledby") || // The second is a common slip that Chrome accepts.
       attribute(el, "aria-label") ||
-      textOf(el, "aria-labelledby") ||
-      labelText(el) ||
-      (el.localName === "input" && el.type in PRESSED && (attribute(el, "alt") || clean(el.value) || attribute(el, "title") || PRESSED[el.type])) ||
-      attribute(el, "alt") ||
-      attribute(el, "title") ||
-      attribute(el, "placeholder") ||
-      (/^(select|textarea)$/.test(el.localName) ? "" : clean(el.innerText)) ||
-      pictureName(el) ||
+      (el.labels?.length ? labelText(el) : "") ||
+      (el.localName === "input"
+        ? (el.type in PRESSED && ((el.type === "image" && attribute(el, "alt")) || clean(el.value) || attribute(el, "title") || PRESSED[el.type])) || attributes(el, "title", "placeholder", "aria-placeholder") || tooltip(el)
+        : el.localName === "area" ? attributes(el, "alt", "title")
+        : el.matches(HOLDS) ? attributes(el, "title", "placeholder", "aria-placeholder", "data-placeholder") || tooltip(el)
+        : spokenName(el)) ||
+      referenced(el, "aria-describedby") ||
+      referenced(el, "aria-labelledby", document) || // Out of a component: a slip too, but the page shows those words.
+      (el.labels?.length ? labelText(el, true) : "") ||
       attribute(el, "name")
     ).slice(0, 240);
+  const names = new Map(), nameOf = (el) => { let is = names.get(el); if (is === undefined) names.set(el, (is = name(el))); return is; };
   globalThis.__roveNow = (el) => ({ name: name(el), row: rowText(rowOf(el)) });
 
   // Most of a page is not a control, and boxes and styles are the slow part, so every element is first
   // asked only what is free (is it a shadow host, can it take focus) and measured if it is a control.
-  const EDITABLE = "[contenteditable=true],[contenteditable=''],[contenteditable=plaintext-only]";
   const CONTROLS =
-    EDITABLE + ",a[href],button,input:not([type=hidden]),textarea,select,summary,[role=button],[role=link],[role=checkbox],[role=radio],[role=combobox],[role=textbox],[role=searchbox],[role=menuitem],[role=menuitemcheckbox],[role=menuitemradio],[role=option],[role=treeitem],[role=tab],[role=slider],[role=switch],[role=spinbutton]";
+    EDITABLE + ",a[href],area[href],button,input:not([type=hidden]),textarea,select,details>summary:first-of-type," +
+    "button link checkbox radio combobox textbox searchbox menuitem menuitemcheckbox menuitemradio option treeitem tab slider switch spinbutton".split(" ").map((role) => `[role~=${role} i]`).join();
   // Everything CONTROLS can match, in as few selectors as possible: the browser finds these in one go.
   // li and tabindex are what suggestion lists and menus without roles are made of; inert shuts what is in it.
-  const LIKELY = "a[href],button,input,textarea,select,summary,[role],[contenteditable],li,[tabindex='-1'],[inert]";
+  const RARE = ["textarea", "select", "summary", "area", "iframe", "object", "embed", "audio", "video", "dialog"], COMMON = "a,button,input,li,[role],[tabindex],[contenteditable],[inert]";
+  // Every selector costs time on every element. Asking first which of the rare ones are there at all is quicker.
+  const LIKELY = `textarea,select,summary,iframe,audio,video,dialog,${COMMON}`, likelyHere = [...RARE.filter((tag) => document.getElementsByTagName(tag)[0]), COMMON].join();
   // An entry of such a list: it has its own pointing hand, some text, and no control in it.
   const clickable = (el) => {
     const pointer = (it) => !!it && getComputedStyle(it).cursor === "pointer";
@@ -646,22 +754,40 @@ export function snapshotInPage(prefix, options) {
   };
   // Each control found, without its box: keeping thousands of those is slow.
   //   up            the control around it
+  //   at            what a click on it aims at: itself, or what shows for it when it has no box of its own
   //   own, entry    a control by itself, not just able to take focus; only the cursor says it is one
   //   faint, tiny   seen through only, or a pixel wide
   //   inside, only  how many controls are left in it, and which if it is one
   //   also          the wrapper it speaks for
   //   room, rank    its place in a list that is cut: with the ones left out before it; which part it is in
-  const found = [];
+  let found = [];
+  const NOWHERE = /^\s*(#?\s*$|javascript:)/i; // A link that only runs the page's script.
+  const modals = []; // Open dialogs that shut off the rest of the page.
+  // A card's link around a picture that floats or is placed by hand is empty as far as layout goes.
+  const stand = (el) => {
+    if (!el.firstElementChild || !el.checkVisibility(somehow) || getComputedStyle(el).overflow !== "visible") return null;
+    let looks = 0;
+    for (const inner of el.querySelectorAll("*")) {
+      if (++looks > 6) break;
+      const { width: w, height: h } = inner.getBoundingClientRect();
+      if (w > 1 && h > 1 && inner.checkVisibility(somehow)) return !(inner.tabIndex >= 0) && inner.closest(CONTROLS) === el ? inner : null; // Another control is listed itself.
+    }
+    return null;
+  };
+  // An area of a picture has no box to click, but its address can be opened.
+  const mapped = (el) => { const map = el.closest("map"); return !!map && !NOWHERE.test(el.getAttribute("href")) && [...document.querySelectorAll("img[usemap]")].some((img) => img.useMap === `#${map.name}` && img.naturalWidth && img.checkVisibility(somehow)); };
   const walk = (root, around, inert) => {
-    const all = root.querySelectorAll("*"), // An index is twice as fast here as for-of.
-      likely = root.querySelectorAll(LIKELY); // In document order, like the loop below.
+    const all = document.createTreeWalker(root, 1), // Quicker than a list of all of them.
+      likely = root.querySelectorAll(root === document ? likelyHere : LIKELY); // In document order, like the loop below.
     let position = 0, next = likely[0], up = around, shut = null;
-    for (let i = 0, count = all.length; i < count; i++) {
-      const el = all[i], candidate = el === next;
+    for (let el; (el = all.nextNode()); ) {
+      const candidate = el === next;
       if (candidate) next = likely[++position];
-      else if (!(el.tabIndex >= 0) && !el.shadowRoot) continue; // Most of a page ends here.
+      else if (!el.shadowRoot) continue; // Most of a page ends here.
       if (candidate && !shut?.contains(el)) shut = el.hasAttribute("inert") ? el : null;
-      const tag = el.localName, href = tag === "a" ? el.getAttribute("href") : null;
+      const tag = el.localName;
+      if (tag === "dialog" && el.matches(":modal")) modals.push(el);
+      const href = tag === "a" ? el.getAttribute("href") : null;
       // The usual ones are told by their tag, much faster than by all those selectors.
       const own = candidate && (tag === "button" || href !== null || (tag === "input" ? el.type !== "hidden" : el.matches(CONTROLS)));
       const host = !!el.shadowRoot;
@@ -669,11 +795,13 @@ export function snapshotInPage(prefix, options) {
       if (!own && !entry && !host && !(el.tabIndex >= 0)) continue;
       while (up !== around && !up.el.contains(el)) up = up.up;
       const hidden = inert || !!shut?.contains(el);
-      const r = el.getBoundingClientRect(), w = r.width, h = r.height, box = w > 0 && h > 0;
-      const plain = box && el.checkVisibility(plainly), visible = plain || (box && el.checkVisibility(somehow));
+      let at = el, r = el.getBoundingClientRect();
+      if (own && !(r.width > 0 && r.height > 0) && !hidden && (at = stand(el) ?? el) !== el) r = at.getBoundingClientRect();
+      const w = r.width, h = r.height, box = w > 0 && h > 0;
+      const plain = box ? at.checkVisibility(plainly) : own && tag === "area" && mapped(el), visible = plain || (box && at.checkVisibility(somehow));
       let within = up;
       if (visible && !hidden && (own || el.tabIndex >= 0 || (entry && !up?.own && clickable(el))))
-        found.push((within = { el, up, href, own, entry, inView: inView(r), tiny: w <= 1 && h <= 1, faint: !plain, inside: 0, only: null, also: null, words: null, room: 1, rank: 2, dropped: false }));
+        found.push((within = { el, at, up, href, own, entry, inView: inView(r), tiny: w <= 1 && h <= 1 && tag !== "area", faint: !plain, inside: 0, only: null, also: null, words: null, room: 1, rank: 2, dropped: false }));
       if (host) {
         if (visible || getComputedStyle(el).display === "contents") textChunks.push(shadowText(el.shadowRoot).slice(0, 4000));
         walk(el.shadowRoot, within, hidden);
@@ -692,6 +820,19 @@ export function snapshotInPage(prefix, options) {
     return out.join("\n");
   };
   walk(document, null, false);
+  // Behind an open modal dialog nothing can be used. A page that makes its own marks what is behind it as hidden:
+  // that counts when something else is hit wherever one of those controls is in view.
+  const holds = (outer, el) => { for (let n = el; n; n = n.getRootNode().host) if (outer.contains(n)) return true; return false; };
+  if (modals.length) found = found.filter(({ el }) => modals.some((modal) => holds(modal, el)));
+  const top = document.body?.children ?? [], behind = top.length < 60 ? [...top].filter((it) => it.getAttribute("aria-hidden") === "true") : [];
+  if (behind.length) {
+    const isBehind = (el) => behind.some((it) => holds(it, el));
+    const hits = found.filter(({ el, inView }) => inView && isBehind(el)).slice(0, 20).map(({ at }) => {
+      const r = at.getBoundingClientRect();
+      return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+    }).filter(Boolean);
+    if (hits.length && !hits.some(isBehind)) found = found.filter(({ el }) => !isBehind(el));
+  }
 
   // Leave out what gives the model nothing to act on that another entry does not already give.
   const FIELD = EDITABLE + ",input,textarea,select,[role=checkbox],[role=radio],[role=switch],[role=textbox],[role=searchbox],[role=combobox],[role=slider],[role=spinbutton]";
@@ -699,15 +840,15 @@ export function snapshotInPage(prefix, options) {
   const native = (el) => /^(a|button|summary)$/i.test(el.tagName);
   // What a page makes focusable only so the keyboard can scroll it or move past it: these, and any box with
   // controls of its own in it, unless it is a widget the keyboard works as a whole or shows the pointing hand.
-  const WIDGET = "[role=listbox],[role=menu],[role=menubar],[role=tree],[role=grid],[role=treegrid],[role=tablist],[role=radiogroup],[role=application]";
   const REGION = "svg,pre,table,main,article,section,[role=region],[role=document],[role=tabpanel],[role=group],[role=main],[role=article],[role=table],[role=log],[role=feed],[role=dialog],[role=alertdialog]";
   const sameName = (outer, inner) =>
     outer.el.getRootNode() === inner.el.getRootNode() && !outer.el.matches(NAMED) && !inner.el.matches(NAMED)
       ? clean(outer.el.textContent) === clean(inner.el.textContent)
-      : ["", name(inner.el)].includes(name(outer.el));
+      : ["", nameOf(inner.el)].includes(nameOf(outer.el));
   const pointless = ({ el, tiny, own, entry, faint, inside }) =>
     tiny ? !el.matches(FIELD) // Skip links and focus traps.
     : entry ? inside > 0
+    : !own && el.localName === "a" && !el.hasAttribute("tabindex") ? !el.hasAttribute("onclick") && getComputedStyle(el).cursor !== "pointer" // Only a place to jump to.
     : !own && el.getAttribute("aria-hidden") === "true" ? true
     : !own && !el.matches(WIDGET) && (inside || el.matches(REGION)) ? getComputedStyle(el).cursor !== "pointer"
     : faint && !el.matches(FIELD) && getComputedStyle(el).pointerEvents === "none"; // A closed menu, faded out.
@@ -736,7 +877,6 @@ export function snapshotInPage(prefix, options) {
     if (!control.dropped) control.up.only = control;
     else if (control.inside === 1) control.up.only = control.only;
   }
-  const NOWHERE = /^\s*(#?\s*$|javascript:)/i; // A link that only runs the page's script.
   // A picture and a title that link to the same place, side by side: the one with words stays.
   const words = (link) => (link.words ??= clean(link.el.textContent));
   const recent = [null, null, null]; // The last three entries: a link, or null for anything else.
@@ -747,7 +887,7 @@ export function snapshotInPage(prefix, options) {
       for (const other of recent) {
         if (other?.href !== href || other.dropped || NOWHERE.test(href)) continue;
         const [less, more] = words(control) && !words(other) ? [other, control] : [control, other];
-        if (words(less) ? words(less) === words(more) : !less.el.matches(NAMED) || name(less.el) === name(more.el)) less.dropped = true;
+        if (words(less) ? words(less) === words(more) : !less.el.matches(NAMED) || nameOf(less.el) === nameOf(more.el)) less.dropped = true;
         if (control.dropped) break;
       }
       if (control.dropped) continue;
@@ -766,9 +906,10 @@ export function snapshotInPage(prefix, options) {
     // unless every word searched for is somewhere in it, which is quick to rule out.
     if (!el.matches(NAMED) && !el.labels?.length) {
       const text = el.textContent.toLowerCase();
-      if (text.trim() && !sought.every((word) => text.includes(word) || href.includes(word))) return false;
+      if (hasWord(text) && !sought.every((word) => text.includes(word) || href.includes(word)) && !intricate(el)) return false;
     }
-    return `${name(el).toLowerCase()} ${href}`.includes(query);
+    const shows = !("value" in el) && el.matches(HOLDS) ? clean(el.textContent).toLowerCase() : ""; // What a box of the page's own making holds.
+    return `${nameOf(el).toLowerCase()} ${shows} ${href}`.includes(query);
   });
   // When not all of them fit, what is in view comes first, and before that whatever has just opened: a
   // menu or dialog often sits at the very end of the document. The next pages keep the first one's order.
@@ -801,24 +942,38 @@ export function snapshotInPage(prefix, options) {
   }
 
   // Words for states, all Rove's own: the page only decides whether one applies.
-  const statesOf = (els, active) => {
+  const stateless = (el) => (el.localName === "a" || el.localName === "button") && !el.getAttributeNames().some((key) => key.startsWith("aria-") || key === "role" || key === "popovertarget");
+  const statesOf = (els) => {
+    if (els.every(stateless)) return []; // Most links and buttons.
     const is = (key, value = "true") => els.some((el) => el.getAttribute(key) === value);
     const set = (key) => els.some((el) => !["false", "", null].includes(el.getAttribute(key)));
     const [el] = els;
     return [
-      (is("aria-expanded") || (el.localName === "summary" && el.parentElement?.open)) && "expanded",
+      (is("aria-expanded") || (el.localName === "summary" && el.parentElement?.open) || el.popoverTargetElement?.matches(":popover-open")) && "expanded",
       (is("aria-selected") || (el.getAttribute("role") === "option" && is("aria-checked"))) && "selected",
       is("aria-pressed") && "pressed",
       set("aria-current") && "current",
       (el.required || is("aria-required")) && "required",
-      (set("aria-invalid") || el.matches(":user-invalid")) && "invalid",
-      (is("aria-checked", "mixed") || el.indeterminate) && "mixed",
-      active.has(el) && "active",
+      // A required field left empty is not called invalid before someone has been in it.
+      (set("aria-invalid") || (el.willValidate && !el.validity.valid && (!el.validity.valueMissing || el.matches(":user-invalid")))) && "invalid",
+      (is("aria-checked", "mixed") || is("aria-pressed", "mixed") || el.indeterminate) && "mixed",
+      (el.readOnly || is("aria-readonly")) && "readonly",
+      active(el) && "active",
     ].filter(Boolean);
   };
   // The entry a keyboard list would pick now, though the focus stays in its text box.
-  const active = new Set([...document.querySelectorAll("[aria-activedescendant]")].map((el) => document.getElementById(el.getAttribute("aria-activedescendant"))));
-  const INPUT_ROLES = { checkbox: "checkbox", radio: "radio", button: "button", submit: "button", reset: "button", image: "button", range: "slider", file: "file" };
+  let pointed;
+  const active = (el) => !!el.id && el.hasAttribute("role") && (pointed ??= new Set([...document.querySelectorAll("[aria-activedescendant]")].map((it) => it.getAttribute("aria-activedescendant")))).has(el.id);
+  // A date, time or colour field says which it is: each takes a value of its own form.
+  const INPUT_ROLES = { checkbox: "checkbox", radio: "radio", button: "button", submit: "button", reset: "button", image: "button", range: "slider", file: "file", search: "searchbox", number: "spinbutton", date: "date", time: "time", "datetime-local": "datetime-local", month: "month", week: "week", color: "color" };
+  const nativeRole = (el, tag) =>
+    tag === "input" ? (el.list && /^(text|search|email|tel|url)$/.test(el.type) ? "combobox" : INPUT_ROLES[el.type] || "textbox")
+    : tag === "select" ? (el.multiple || el.size > 1 ? "listbox" : "combobox")
+    : { a: "link", area: "link", button: "button", textarea: "textbox", summary: "button" }[tag] || (el.matches(EDITABLE) ? "textbox" : tag);
+  // The page writes the role attribute: only the first word in it that is a role counts, and "none" does not hide a control.
+  const ROLES = " alert alertdialog application article banner button cell checkbox columnheader combobox complementary contentinfo dialog document feed figure form grid gridcell group heading img image link list listbox listitem log main menu menubar menuitem menuitemcheckbox menuitemradio meter navigation note option progressbar radio radiogroup region row rowgroup rowheader scrollbar search searchbox separator slider spinbutton status switch tab table tablist tabpanel textbox timer toolbar tooltip tree treegrid treeitem ";
+  const isRole = (role) => role && !role.includes(" ") && ROLES.includes(` ${role} `);
+  const givenRole = (el) => { const role = el.getAttribute("role"); return !role || isRole(role) ? role : role.toLowerCase().split(/\s+/).find(isRole); };
   const valueOf = (el, role, label) => {
     if ("value" in el && el.localName !== "li") return el.type === "password" ? undefined : String(el.value).slice(0, 300) || (role === "combobox" && el.localName === "button" ? spoken(el, label) : "");
     if (role === "slider" || role === "spinbutton") return attribute(el, "aria-valuetext") || attribute(el, "aria-valuenow") || undefined;
@@ -836,23 +991,22 @@ export function snapshotInPage(prefix, options) {
   if (parts.size) for (const control of found) if (!control.dropped) parts.get(control.up)?.push(control.el);
   const caption = (control, label) => {
     let text = label;
-    for (const part of parts.get(control) ?? []) { const said = clean(part.innerText); if (said) text = text.replace(said, () => ""); }
+    if (!parts.has(control) || control.el.localName === "summary") return label; // The links in a summary are most of what it says.
+    for (const inner of parts.get(control)) { const said = clean(inner.innerText); if (said) text = text.replace(said, () => ""); }
     return clean(text) || label;
   };
+  const OFF = "[aria-disabled=true]", off = !!document.querySelector(OFF);
+  const switchedOff = (el) => { for (let n = el, root; n; n = root.host) if ((root = n.getRootNode()) !== document || off ? n.closest(OFF) : null) return true; return false; };
   const elements = chosen.map((control) => {
-    const { el, also } = control, r = el.getBoundingClientRect();
-    const label = name(el), tag = el.tagName.toLowerCase();
-    let ref = known.get(el);
-    if (!ref) known.set(el, (ref = globalThis.__rovePrefix + ":" + ++globalThis.__roveCount));
-    refs.set(ref, el);
+    const { el, at, also } = control, r = at.getBoundingClientRect();
+    const label = nameOf(el), tag = el.tagName.toLowerCase();
+    let ref = known.get(at);
+    if (!ref) known.set(at, (ref = globalThis.__rovePrefix + ":" + ++globalThis.__roveCount));
+    refs.set(ref, at);
     const box = rowOf(el);
     if (!rows.has(box)) rows.set(box, rowText(box));
-    shown.set(el, { turn, name: label, row: rows.get(box) });
-    // The page writes this attribute: only its first word, and only if it looks like a role.
-    const role =
-      /^[a-z]{1,30}$/i.exec(((also ?? el).getAttribute("role") || "").trim().split(/\s+/)[0])?.[0] ||
-      { a: "link", button: "button", input: INPUT_ROLES[el.type] || "textbox", textarea: "textbox", select: "combobox", summary: "button" }[tag] ||
-      (el.matches(EDITABLE) ? "textbox" : tag);
+    shown.set(at, { turn, name: at === el ? label : name(at), row: rows.get(box) });
+    const role = givenRole(also ?? el) || nativeRole(el, tag);
     const item = {
       ref,
       role,
@@ -864,12 +1018,12 @@ export function snapshotInPage(prefix, options) {
       height: r.height,
       inViewport: control.inView,
     };
-    const states = statesOf(also ? [el, also] : [el], active);
+    const states = statesOf(also ? [el, also] : [el]);
     if (states.length) item.states = states;
-    if (tag === "a" && !NOWHERE.test(el.getAttribute("href") ?? "")) item.href = typeof el.href === "string" ? el.href : el.getAttribute("href"); // In an SVG, an object.
+    if ((tag === "a" || tag === "area") && !NOWHERE.test(el.getAttribute("href") ?? "")) item.href = typeof el.href === "string" ? el.href : el.getAttribute("href"); // In an SVG, an object.
     const value = valueOf(el, role, label);
     if (value !== undefined) item.value = value;
-    if (el.disabled || el.matches(":disabled") || el.getAttribute("aria-disabled") === "true" || also?.getAttribute("aria-disabled") === "true") item.disabled = true;
+    if (el.disabled || ("disabled" in el && el.matches(":disabled")) || switchedOff(also ?? el) || (also && el.getAttribute("aria-disabled") === "true")) item.disabled = true;
     if ("checked" in el) item.checked = el.checked;
     else if (/^(true|false)$/.test(el.getAttribute("aria-checked"))) item.checked = el.getAttribute("aria-checked") === "true";
     if (tag === "select")
@@ -882,7 +1036,7 @@ export function snapshotInPage(prefix, options) {
   });
   // Mostly pictures (a map, a chart, a game, a photo): the text alone would mislead.
   let drawn = 0;
-  for (const el of document.querySelectorAll("canvas,video,img,svg,embed,object")) {
+  for (const tag of ["canvas", "video", "img", "svg", "embed", "object"]) for (const el of document.getElementsByTagName(tag)) {
     const across = el.clientWidth;
     if (across && across < 64) continue; // An icon: asking its exact place is slow, and there can be thousands.
     const r = el.getBoundingClientRect();
@@ -895,7 +1049,7 @@ export function snapshotInPage(prefix, options) {
     "\n" +
     textChunks.join("\n");
   // WebMCP: say so when the page offers tools to agents, so the model knows to list them.
-  const toolForms = document.querySelectorAll("form[toolname]").length;
+  const toolForms = [...document.getElementsByTagName("form")].filter((form) => form.hasAttribute("toolname")).length;
   const siteTools =
     toolForms || "modelContext" in document
       ? { siteTools: `This page may offer tools to AI agents (WebMCP${toolForms ? `, ${toolForms} form tool${toolForms === 1 ? "" : "s"}` : ""}). List them with browser_webmcp; a site tool is usually more reliable than clicking.` }
