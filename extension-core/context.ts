@@ -1,5 +1,6 @@
 import type { Settings } from "../shared/types";
 import { SUMMARY_END } from "./compaction";
+import { keepWhole, shortenNewSnapshots, wholeSnapshots } from "./observation";
 
 // A provider-neutral estimate, not the model's tokenizer. Image cost is separate
 // from its base64 transport size. Actual prompt usage is logged by the provider.
@@ -66,6 +67,8 @@ export function estimateConversation(messages: readonly unknown[], tools: unknow
 export const MIN_TOKEN_RATIO = 0.3;
 const ratioOf = (policy: { tokenRatio?: number }) => Math.max(MIN_TOKEN_RATIO, policy.tokenRatio || 1);
 
+/** Makes the conversation ready to send, in place. What was sent before stays as it is, so that a
+ *  provider can read it from its cache, except where a step has to go. */
 export function compactContext(
   messages: any[],
   settings: Settings,
@@ -76,6 +79,7 @@ export function compactContext(
     maxInputTokens?: number;
   } = {},
 ) {
+  shortenNewSnapshots(messages);
   let images = 0;
   let removedImages = 0;
   for (let index = messages.length - 1; index >= 1; index--) {
@@ -156,7 +160,9 @@ export function compactContext(
     if (starts.length <= 1) break;
     const count = starts[1] - start;
     const removed = messages.splice(start, count);
-    for (const m of removed) {
+    // Later snapshots may only name lines that the removed ones show: write those out first.
+    messages.splice(start, Infinity, ...keepWhole(removed, messages.slice(start)));
+    for (const m of wholeSnapshots(removed)) {
       if (m.role === "assistant") {
         if (m.content)
           checkpoint += `Assistant progress: ${String(m.content).slice(0, 600)}\n`;

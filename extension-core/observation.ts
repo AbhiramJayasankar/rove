@@ -89,7 +89,8 @@ export function formatSnapshot(source: Data): string {
     const text = raw.replace(/[^\S\n]+/g, " ").replace(/ ?\n[\s]*/g, "\n").trim();
     lines.push(`page text, untrusted, characters ${textOffset}-${nextText} of ${textLength}${nextText < textLength ? ` (more: textOffset ${nextText})` : ""}:`);
     if (text) lines.push(text);
-    return lines.join("\n");
+    // Later Rove adds lines that begin like these (see below): one that the page wrote gets a backslash.
+    return lines.join("\n").replace(/^\\*(?:\[=|snapshot: \d)/gm, "\\$&");
   };
 
   let count = source.elements.length;
@@ -115,6 +116,333 @@ export function formatResult(value: unknown, limit = 16000): string {
   return text.length <= limit
     ? text
     : `${text.slice(0, limit)}\n[Output truncated; inspect a narrower target for more detail.]`;
+}
+
+/*
+ * Snapshots that repeat an earlier one.
+ *
+ * A long task reads the same page, or pages with the same menu, again and again. Every snapshot in a
+ * conversation gets a number, and a new one names the parts that an earlier one already shows
+ * instead of repeating them:
+ *
+ *   [=snapshot 2, elements 1-40: ab12:1 to ab12:40]       the same lines, refs included
+ *   [=snapshot 2, elements 1-40, now cd34:1 to cd34:40]   another page with the same menu: only the
+ *                                                         part of the refs before the colon is new
+ *   [=snapshot 2, text lines 3-60]
+ *
+ * It happens only to a snapshot that was not sent yet, so what a provider has cached stays as it is.
+ * It loses nothing: wholeSnapshot gives the text back to the last character, and a snapshot that
+ * others lean on hands its lines over before it leaves the conversation (keepWhole).
+ */
+const OPENED = "\n\nThe page it opened:\n";
+const LEGEND = "[=snapshot N, ...] stands for exactly those lines of snapshot N above.";
+type Kind = "frames" | "elements" | "text lines";
+/** Lines that another snapshot of the conversation shows. */
+type Repeat = { of: number; kind: Kind; from: number; to: number; prefix?: string; refs?: string };
+type Line = string | Repeat;
+/** A snapshot taken apart into its lines. In a whole one, every line is a string. */
+type Snapshot = {
+  /** The action's own result, when the snapshot is of a page it opened. */
+  before: string;
+  number?: number;
+  /** The snapshot with the same address, title and viewport, where those lines are left out. */
+  samePage?: number;
+  /** tabId, address, title, viewport, frames and Rove's notes. */
+  head: Line[];
+  elementsHeading: string;
+  /** The number of the first element listed. */
+  first: number;
+  elements: Line[];
+  textHeading: string;
+  text: Line[];
+};
+type Whole = Omit<Snapshot, "number" | "samePage" | "head" | "elements" | "text"> & { number: number; samePage?: undefined; head: string[]; elements: string[]; text: string[] };
+type Find = (number: number) => Whole | undefined;
+
+const NUMBER = /^snapshot: (\d+)(?:, same page as snapshot (\d+))?(?:\. .*)?$/;
+const REPEAT = /^\[=snapshot (\d+), (frames|elements|text lines) (\d+)-(\d+)(?:(, now |: )((\S+):\d+ to \S+))?\]$/;
+const isRepeat = (line: Line): line is Repeat => typeof line !== "string";
+function readLine(line: string): Line {
+  const found = REPEAT.exec(line);
+  if (!found) return line;
+  const [, of, kind, from, to, how, refs, prefix] = found;
+  return { of: Number(of), kind: kind as Kind, from: Number(from), to: Number(to), ...(refs ? { refs } : {}), ...(how === ", now " ? { prefix } : {}) };
+}
+const writeRepeat = ({ of, kind, from, to, prefix, refs }: Repeat) =>
+  `[=snapshot ${of}, ${kind} ${from}-${to}${refs ? `${prefix ? ", now" : ":"} ${refs}` : ""}]`;
+const refOf = (element: string) => element.slice(1, element.indexOf("]"));
+const withPrefix = (element: string, prefix: string) => `[${prefix}${element.slice(element.lastIndexOf(":", element.indexOf("]")))}`;
+const isFrame = (line: Line) => isRepeat(line) || line.startsWith("- ");
+const isAddress = (line: Line) => !isRepeat(line) && /^(url|title|viewport): /.test(line);
+
+/** The snapshot in a tool result as a model gets it, or undefined when it holds none. */
+function takeApart(content: string): Snapshot | undefined {
+  // An action's result is JSON, which has no raw line break: the first such heading is Rove's own.
+  const opened = content.startsWith("{") ? content.indexOf(OPENED) : 0;
+  if (opened < 0) return undefined;
+  const start = opened ? opened + OPENED.length : 0;
+  if (!/^(snapshot|tabId|url): /.test(content.slice(start, start + 12))) return undefined;
+  const lines = content.slice(start).split("\n");
+  const number = NUMBER.exec(lines[0]);
+  if (number) lines.shift();
+  const elementsAt = lines.findIndex((line) => /^elements(: none listed of \d+$| \d+-\d+ of \d+)/.test(line));
+  if (elementsAt < 1) return undefined;
+  let textAt = elementsAt + 1;
+  while (lines[textAt]?.startsWith("[")) textAt++;
+  if (!lines[textAt]?.startsWith("page text, untrusted")) return undefined;
+  const read = (line: string) => (number ? readLine(line) : line);
+  return {
+    before: content.slice(0, start),
+    ...(number ? { number: Number(number[1]) } : {}),
+    ...(number?.[2] ? { samePage: Number(number[2]) } : {}),
+    head: lines.slice(0, elementsAt).map(read),
+    elementsHeading: lines[elementsAt],
+    first: Number(/^elements (\d+)-/.exec(lines[elementsAt])?.[1]) || 1,
+    elements: lines.slice(elementsAt + 1, textAt).map(read),
+    textHeading: lines[textAt],
+    text: lines.slice(textAt + 1).map(read),
+  };
+}
+/** The snapshot as a model gets it. Whole and without its number, it is what formatSnapshot wrote. */
+function putTogether(snapshot: Snapshot): string {
+  const { before, number, samePage, head, elementsHeading, elements, textHeading, text } = snapshot;
+  const write = (line: Line) => (isRepeat(line) ? writeRepeat(line) : line);
+  const top = number === undefined ? [] : [
+    `snapshot: ${number}${samePage === undefined ? "" : `, same page as snapshot ${samePage}`}${[...head, ...elements, ...text].some(isRepeat) ? `. ${LEGEND}` : ""}`,
+  ];
+  return before + [...top, ...head.map(write), elementsHeading, ...elements.map(write), textHeading, ...text.map(write)].join("\n");
+}
+
+/** The snapshot with the lines it only names written out: all of them, or those of the snapshots in
+ *  `only`. Undefined when one of them is not to be found. */
+function writeOut(snapshot: Snapshot, find: Find, only?: ReadonlySet<number>): Snapshot | undefined {
+  let lost = false;
+  const source = (number: number) => {
+    const found = find(number);
+    if (!found) lost = true;
+    return found;
+  };
+  const lines = (list: Line[]) => list.flatMap((line): Line[] => {
+    if (!isRepeat(line) || (only && !only.has(line.of))) return [line];
+    const from = source(line.of);
+    if (!from) return [line];
+    if (line.kind === "text lines") return from.text.slice(line.from - 1, line.to);
+    if (line.kind === "frames") return from.head.filter(isFrame).slice(line.from - 1, line.to);
+    const found = from.elements.slice(line.from - from.first, line.to - from.first + 1);
+    return line.prefix ? found.map((element) => withPrefix(element, line.prefix!)) : found;
+  });
+  const { samePage, ...rest } = snapshot;
+  const page = samePage !== undefined && (!only || only.has(samePage)) ? source(samePage) : undefined;
+  const head = lines(snapshot.head);
+  // The address comes right after the tab's number.
+  if (page) head.splice(!isRepeat(head[0]) && head[0]?.startsWith("tabId: ") ? 1 : 0, 0, ...page.head.filter(isAddress));
+  const out = { ...rest, ...(samePage !== undefined && !page ? { samePage } : {}), head, elements: lines(snapshot.elements), text: lines(snapshot.text) };
+  return lost ? undefined : out;
+}
+
+/** An earlier snapshot: what it shows, and how it stands in its message. */
+type Earlier = { whole: Whole; sent: Snapshot };
+type Source = Earlier & { lines: string[]; at: Map<string, number[]> };
+const sourceOf = ({ whole, sent }: Earlier, lines: string[]): Source => {
+  const at = new Map<string, number[]>();
+  lines.forEach((line, i) => {
+    const places = at.get(line);
+    if (!places) at.set(line, [i]);
+    else if (places.length < 32) places.push(i);
+  });
+  return { whole, sent, lines, at };
+};
+type Run = { source: Source; from: number; length: number; chars: number };
+/** The longest run of `lines` from `start` on that one of the sources shows, in the same order. */
+function longestRun(lines: string[], start: number, sources: Source[]): Run | undefined {
+  let best: Run | undefined;
+  for (const source of sources)
+    for (const from of source.at.get(lines[start]) ?? []) {
+      let length = 0, chars = 0;
+      while (start + length < lines.length && lines[start + length] === source.lines[from + length]) chars += lines[start + length++].length + 1;
+      if (chars > (best?.chars ?? 0)) best = { source, from, length, chars };
+    }
+  return best;
+}
+
+/** Most lines a run may be named with, each where it really stands. A longer trail names the
+ *  snapshot that already follows it. */
+const PIECES = 4;
+/** Where the named lines are printed: a snapshot that only names them itself is passed over. */
+function printedAt(repeat: Repeat, sent: Snapshot): Repeat[] {
+  const list = repeat.kind === "elements" ? sent.elements : repeat.kind === "text lines" ? sent.text : sent.head.filter(isFrame);
+  const pieces: Repeat[] = [];
+  let at = repeat.kind === "elements" ? sent.first : 1;
+  for (const line of list) {
+    const size = isRepeat(line) ? line.to - line.from + 1 : 1;
+    const from = Math.max(at, repeat.from), to = Math.min(at + size - 1, repeat.to), last = pieces.at(-1);
+    if (from <= to) {
+      if (isRepeat(line)) pieces.push({ of: line.of, kind: line.kind, from: line.from + from - at, to: line.from + to - at, ...(repeat.prefix ?? line.prefix ? { prefix: repeat.prefix ?? line.prefix } : {}) });
+      else if (last?.of === repeat.of && last.to === from - 1) last.to = to;
+      else pieces.push({ ...repeat, from, to });
+    }
+    at += size;
+  }
+  return pieces.length > PIECES ? [repeat] : pieces;
+}
+
+/** Fewest characters a line that names others must save, on the same page and on another one: a
+ *  model has to look the lines up, and lines two pages share by chance are better read in place. */
+const WORTH = 80, WORTH_ELSEWHERE = 200, PIECE_WORTH = 30;
+/** A snapshot is sent in full unless naming earlier lines leaves this much of it or less. */
+const CLEARLY_SMALLER = 0.8;
+/** How many earlier snapshots a new one is compared with, newest first. */
+const COMPARED = 12;
+
+function shorten(snapshot: Whole, before: Earlier[]): Snapshot {
+  const addressOf = (whole: Whole) => whole.head.filter(isAddress).join("\n");
+  const urlOf = (whole: Whole) => whole.head.find((line) => line.startsWith("url: "))?.slice(5) ?? "";
+  const originOf = (whole: Whole) => (URL.canParse(urlOf(whole)) ? new URL(urlOf(whole)).origin : undefined);
+  const address = addressOf(snapshot), url = urlOf(snapshot), origin = originOf(snapshot);
+  const earlier = before.slice(-COMPARED).toReversed();
+  const page = address ? earlier.find(({ whole }) => addressOf(whole) === address) : undefined;
+
+  type Among = { lines: string[]; sources: Source[]; prefix?: string };
+  const repeat = (kind: Kind, lines: string[], ...among: Among[]) => {
+    const out: Line[] = [];
+    for (let i = 0; i < lines.length; ) {
+      let best: { run: Run; prefix?: string } | undefined;
+      for (const { lines: compared, sources, prefix } of among) {
+        const run = longestRun(compared, i, sources);
+        // The same lines, refs included, are easier to follow than lines whose refs changed.
+        if (run && run.chars > (best?.run.chars ?? 0) * 1.2) best = { run, prefix };
+      }
+      const run = best?.run;
+      const from = run && run.from + (kind === "elements" ? run.source.whole.first : 1);
+      let at = i;
+      const named = run && printedAt({ of: run.source.whole.number, kind, from: from!, to: from! + run.length - 1, prefix: best!.prefix }, run.source.sent).flatMap((piece): Line[] => {
+        const own = lines.slice(at, (at += piece.to - piece.from + 1));
+        const line = kind === "elements" ? { ...piece, refs: `${refOf(own[0])} to ${refOf(own.at(-1)!)}` } : piece;
+        return own.join("\n").length - writeRepeat(line).length > PIECE_WORTH ? [line] : own;
+      });
+      const worth = run && urlOf(run.source.whole) === url ? WORTH : WORTH_ELSEWHERE;
+      if (run && named && run.chars - named.reduce((sum, line) => sum + (isRepeat(line) ? writeRepeat(line) : line).length + 1, 0) >= worth) {
+        out.push(...named);
+        i += run.length;
+      } else out.push(lines[i++]);
+    }
+    return out;
+  };
+  // Another page of the same site numbers its elements anew. Where its menu gets the same numbers,
+  // only the part of the refs before the colon differs. A link's address is short for its own site only.
+  const colon = (element: string) => element.lastIndexOf(":", element.indexOf("]"));
+  const bare = (element: string) => element.slice(colon(element));
+  const prefixOf = ({ elements }: { elements: string[] }) => {
+    const prefixes = new Set(elements.map((element) => element.slice(1, colon(element))));
+    return prefixes.size === 1 ? [...prefixes][0] : undefined;
+  };
+  const prefix = prefixOf(snapshot);
+  const sameSite = prefix && origin ? earlier.filter(({ whole }) => originOf(whole) === origin && ![undefined, prefix].includes(prefixOf(whole))) : [];
+  const framesOf = (whole: Whole) => whole.head.filter(isFrame);
+  const firstFrame = snapshot.head.findIndex(isFrame);
+  const frames = repeat("frames", framesOf(snapshot), { lines: framesOf(snapshot), sources: earlier.map((item) => sourceOf(item, framesOf(item.whole))) });
+  return {
+    ...snapshot,
+    ...(page ? { samePage: page.sent.samePage ?? page.whole.number } : {}),
+    // Of the lines above the elements, only the address and a long list of frames can be left out.
+    head: snapshot.head.flatMap((line, i): Line[] => {
+      if (isFrame(line)) return i === firstFrame ? frames : [];
+      return page && isAddress(line) ? [] : [line];
+    }),
+    elements: repeat(
+      "elements", snapshot.elements,
+      { lines: snapshot.elements, sources: earlier.map((item) => sourceOf(item, item.whole.elements)) },
+      { lines: snapshot.elements.map(bare), sources: sameSite.map((item) => sourceOf(item, item.whole.elements.map(bare))), prefix },
+    ),
+    text: repeat("text lines", snapshot.text, { lines: snapshot.text, sources: earlier.map((item) => sourceOf(item, item.whole.text)) }),
+  };
+}
+
+/** Tools whose result is plain text that a page can write, a copy of a snapshot included. */
+const FREE_TEXT = ["browser_evaluate", "browser_cdp", "browser_logs"];
+const freeText = (messages: readonly any[]): Set<string> =>
+  new Set(messages.flatMap((message) => message?.tool_calls ?? []).filter((call) => FREE_TEXT.includes(call.function?.name)).map((call) => call.id));
+/** Characters from which a snapshot gets a number: a smaller one has too little worth naming. */
+const NUMBERED_FROM = 600;
+/** What each message's snapshot shows, all lines written out. Messages are replaced, never edited. */
+const known = new WeakMap<object, Whole>();
+const apart = new WeakMap<object, Snapshot | false>();
+/** The snapshot in a message as it stands there, taken apart once. */
+function snapshotIn(message: any): Snapshot | undefined {
+  if (message?.role !== "tool" || typeof message.content !== "string") return undefined;
+  let found = apart.get(message);
+  if (found === undefined) apart.set(message, (found = takeApart(message.content) ?? false));
+  return found || undefined;
+}
+
+/** The snapshots of a conversation: where they are, as they stand there, and written out. */
+function snapshotsIn(messages: readonly any[]): { index: number; snapshot: Snapshot; whole?: Whole }[] {
+  const found: { index: number; snapshot: Snapshot; whole?: Whole }[] = [];
+  const byNumber = new Map<number, Whole>(), free = freeText(messages);
+  messages.forEach((message, index) => {
+    const snapshot = snapshotIn(message);
+    if (!snapshot || free.has(message.tool_call_id)) return;
+    let whole = known.get(message);
+    if (!whole && snapshot.number !== undefined) {
+      whole = writeOut(snapshot, (number) => byNumber.get(number)) as Whole | undefined;
+      if (whole) known.set(message, whole);
+    }
+    if (whole) byNumber.set(whole.number, whole);
+    found.push({ index, snapshot, ...(whole ? { whole } : {}) });
+  });
+  return found;
+}
+
+/** Number the snapshots that were not sent yet, and let them name what earlier ones already show. */
+export function shortenNewSnapshots(messages: any[]): void {
+  const newest = messages.findLastIndex((message) => message?.role === "assistant");
+  if (newest < 0) return;
+  const earlier: Earlier[] = [];
+  let last = 0;
+  for (const { index, snapshot, whole } of snapshotsIn(messages)) {
+    if (snapshot.number !== undefined) {
+      last = Math.max(last, snapshot.number);
+      if (whole) earlier.push({ whole, sent: snapshot });
+      continue;
+    }
+    // Already sent as it is, or too small.
+    if (index < newest || messages[index].content.length < NUMBERED_FROM) continue;
+    const numbered = { ...snapshot, number: ++last } as Whole;
+    const short = shorten(numbered, earlier), full = putTogether(numbered), text = putTogether(short);
+    const sent = text.length <= full.length * CLEARLY_SMALLER ? short : numbered;
+    messages[index] = { ...messages[index], content: sent === short ? text : full };
+    known.set(messages[index], numbered);
+    earlier.push({ whole: numbered, sent });
+  }
+}
+
+/** Before `dropped` leaves the conversation: what `kept` shows only by naming lines of it is written out. */
+export function keepWhole(dropped: readonly any[], kept: readonly any[]): any[] {
+  const gone = new Map<number, Whole>();
+  for (const { whole } of snapshotsIn(dropped)) if (whole) gone.set(whole.number, whole);
+  if (!gone.size) return [...kept];
+  const only = new Set(gone.keys()), free = freeText(kept);
+  return kept.map((message) => {
+    const snapshot = snapshotIn(message);
+    if (!snapshot || free.has(message.tool_call_id) || !leansOn(snapshot, only)) return message;
+    const written = writeOut(snapshot, (number) => gone.get(number), only);
+    if (!written) return message;
+    const next = { ...message, content: putTogether(written) };
+    const whole = known.get(message);
+    if (whole) known.set(next, whole);
+    return next;
+  });
+}
+const leansOn = (snapshot: Snapshot, numbers: ReadonlySet<number>) =>
+  (snapshot.samePage !== undefined && numbers.has(snapshot.samePage)) ||
+  [...snapshot.head, ...snapshot.elements, ...snapshot.text].some((line) => isRepeat(line) && numbers.has(line.of));
+
+/** The conversation with every snapshot written out, as the tools returned them. */
+export function wholeSnapshots(messages: readonly any[]): any[] {
+  const next = [...messages];
+  for (const { index, whole } of snapshotsIn(messages))
+    if (whole) next[index] = { ...next[index], content: putTogether({ ...whole, number: undefined }) };
+  return next;
 }
 
 /** How to turn a point in a screenshot into the CSS pixels the pointer tools take. */
