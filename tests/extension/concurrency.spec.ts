@@ -155,17 +155,16 @@ test("finishing and continuing one chat preserves the other chat's debugger and 
 test("reserves concurrent admissions at the cap and rejects active-chat continuation", async () => {
   const first = await start("cap-first", null), second = await start("cap-second", null);
   const results = await Promise.all([
-    raw("/api/runs", "POST", { prompt: "cap-third", tabId: null }),
-    raw("/api/runs", "POST", { prompt: "cap-fourth", tabId: null }),
+    ...["third", "fourth", "fifth", "sixth"].map((name) => raw("/api/runs", "POST", { prompt: `cap-${name}`, tabId: null })),
   ]);
-  expect(results.filter(result => result.ok)).toHaveLength(1);
-  expect(results.find(result => !result.ok).error).toBe("Up to 3 tasks can run at once.");
-  expect((await rpc("/api/state")).activeRunIds).toHaveLength(3);
+  expect(results.filter(result => result.ok)).toHaveLength(3);
+  expect(results.find(result => !result.ok).error).toBe("Up to 5 tasks can run at once.");
+  expect((await rpc("/api/state")).activeRunIds).toHaveLength(5);
   const duplicate = await raw(`/api/runs/${first.id}/messages`, "POST", { message: "again", tabId: null });
   expect(duplicate.error).toBe("Stop the current response before continuing this chat.");
   await rpc(`/api/runs/${second.id}/stop`, "POST");
   await start("replacement", null);
-  expect((await rpc("/api/state")).activeRunIds).toHaveLength(3);
+  expect((await rpc("/api/state")).activeRunIds).toHaveLength(5);
 });
 
 test("leases reject collisions as tool errors and allow manual work only on free tabs", async () => {

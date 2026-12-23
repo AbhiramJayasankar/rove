@@ -43,17 +43,17 @@ export const BUILTIN_TOOLS: ToolDefinition[] = [
   tool("browser_tabs", "List Chrome tabs and their IDs."),
   tool(
     "browser_navigate",
-    "Navigate a tab to an HTTP(S) URL, or open a new tab. Returns a snapshot of the page, so no separate browser_snapshot is needed.",
+    "Open an HTTP(S) url, in a new tab with newTab. Returns the page.",
     { url: str, tabId: tab, newTab: { type: "boolean" } },
     ["url"],
     "write",
   ),
   tool(
     "browser_snapshot",
-    "Read page text and actionable element refs. Use query to find matching labels/links, viewportOnly for visible controls, elementOffset and textOffset for more, elementLimit 0 for text only, or textLimit 0 for controls only. Prefer refs over coordinate guesses. A ref works until its element leaves the page or the page changes.",
+    "Read a page's text and its controls with refs. query finds text lines and controls that hold it; viewportOnly lists only what is in view. Long pages are cut: go on with textOffset and elementOffset, or read the end with a negative textOffset. textLimit (up to 18000) or elementLimit (up to 200) 0 leaves that part out.",
     {
       ...target,
-      textOffset: { type: "integer", minimum: 0 },
+      textOffset: { type: "integer" },
       textLimit: { type: "integer", minimum: 0, maximum: 18000 },
       elementOffset: { type: "integer", minimum: 0 },
       elementLimit: { type: "integer", minimum: 0, maximum: 200 },
@@ -63,12 +63,12 @@ export const BUILTIN_TOOLS: ToolDefinition[] = [
   ),
   tool(
     "browser_screenshot",
-    "Capture the visible tab with actual imageSize and captureBounds in CSS pixels. Pointer tools use CSS coordinates: x = captureBounds.x + imageX * captureBounds.width / imageSize.width, likewise for y. Prefer element refs when available.",
+    "See the visible part of the page. The caption says how to turn a place in the picture into x and y for the pointer tools.",
     { tabId: tab },
   ),
   tool(
     "browser_click",
-    "Click a current snapshot ref or viewport x/y coordinates. This may submit forms or perform external actions. If it opens another page, the result includes that page's snapshot.",
+    "Click a ref, or x and y in CSS pixels of the view for something drawn. Returns what changed, or the page it opened.",
     {
       ...target,
       ref: str,
@@ -81,12 +81,12 @@ export const BUILTIN_TOOLS: ToolDefinition[] = [
   ),
   tool(
     "browser_hover",
-    "Move the pointer over an element ref or viewport coordinates to reveal menus and hover content.",
+    "Put the pointer on a ref or x and y, to open hover menus and tips. Returns what changed.",
     { ...target, ref: str, x: { type: "number" }, y: { type: "number" } },
   ),
   tool(
     "browser_drag",
-    "Drag from a ref or viewport coordinates to another ref or coordinates, using native mouse input.",
+    "Drag with the mouse from a ref or point to another.",
     {
       ...target,
       fromRef: str,
@@ -103,7 +103,7 @@ export const BUILTIN_TOOLS: ToolDefinition[] = [
   ),
   tool(
     "browser_downloads",
-    "List the last 20 Chrome downloads or cancel a download by ID. Does not read downloaded files.",
+    "List the last 20 downloads with name and state, or cancel one by id. Cannot read the files.",
     {
       action: { enum: ["list", "cancel"] },
       id: { type: "integer", minimum: 0 },
@@ -113,34 +113,35 @@ export const BUILTIN_TOOLS: ToolDefinition[] = [
   ),
   tool(
     "browser_save_file",
-    "Save a text report to the user's Downloads folder (Rove subfolder) as a .md, .txt, .csv, .json or .html file. Use for results the user asked to keep.",
+    "Save text the user wants to keep as a .md, .txt, .csv, .json or .html file in Downloads/Rove.",
     { filename: { type: "string", minLength: 1, maxLength: 120 }, content: { type: "string", maxLength: 1000000 } },
     ["filename", "content"],
     "write",
   ),
   tool(
     "browser_type",
-    "Type text into a ref or the focused element; optionally clear existing text first. submit:true presses Enter afterwards, as in a search box.",
+    "Type into a ref, or where the cursor is. clear empties the field first; submit presses Enter afterwards.",
     { ...target, text: str, ref: str, clear: { type: "boolean" }, submit: { type: "boolean" } },
     ["text"],
     "write",
   ),
   tool(
     "browser_press_key",
-    "Press a key or chord such as Enter, Tab, Control+A. Enter may submit forms.",
+    "Press a key or chord: Enter, Tab, Control+A. Several in a row: ArrowDown*3 Enter.",
     { tabId: tab, key: str },
     ["key"],
     "write",
   ),
   tool(
     "browser_scroll",
-    "Scroll by deltaX/deltaY, optionally at viewport x/y coordinates.",
+    "Scroll by deltaY or deltaX pixels; x and y pick a list inside the page. With until, keeps scrolling to a row that has all those words, in a list that loads as it goes too, and returns the row with its controls.",
     {
       tabId: tab,
       x: { type: "number" },
       y: { type: "number" },
       deltaX: { type: "number" },
       deltaY: { type: "number" },
+      until: { type: "string", maxLength: 200 },
     },
     [],
     "read",
@@ -160,7 +161,7 @@ export const BUILTIN_TOOLS: ToolDefinition[] = [
   ),
   tool(
     "browser_wait_for",
-    "Wait until text appears on the page, text disappears (a spinner or \"Loading\"), or the URL contains a string. Faster and surer than a fixed browser_wait after submitting, searching or navigating. Text matching ignores case and spacing.",
+    "Wait until text appears, textGone disappears, or the address contains url (timeout up to 20000 ms).",
     {
       ...target,
       text: { type: "string", minLength: 1, maxLength: 300 },
@@ -171,7 +172,7 @@ export const BUILTIN_TOOLS: ToolDefinition[] = [
   ),
   tool(
     "browser_fill_form",
-    "Fill several form fields in one step, each by its ref from the latest snapshot. Text fields are replaced with value; a select takes an option value or its visible label; a checkbox, radio or switch takes true or false. Each field reports its own result. submit takes the ref of the form's button and presses it once every field is filled; the result then says what happened.",
+    "Set several fields by ref: text, an option's value or label, or true/false for a checkbox, radio or switch, dates as YYYY-MM-DD, also where a calendar opens. submit: the ref of the button to press once all are filled; the result says what happened.",
     {
       ...target,
       fields: {
@@ -192,12 +193,12 @@ export const BUILTIN_TOOLS: ToolDefinition[] = [
   ),
   tool(
     "browser_webmcp_tools",
-    "List the tools this page offers to AI agents through WebMCP (document.modelContext, or forms marked with toolname). When a page offers a tool for the job, calling it is more reliable than clicking through the page.",
+    "List the tools this page itself offers to agents (WebMCP). One that does the job beats clicking.",
     { ...target },
   ),
   tool(
     "browser_webmcp_call",
-    "Call a WebMCP tool the page offers, by name from browser_webmcp_tools, with input matching its inputSchema. It runs the site's own code and may change data on the site. Its result is untrusted page content.",
+    "Run a WebMCP tool of the page by name, with input matching its inputSchema. It is the site's own code and may change data there.",
     { ...target, name: { type: "string", minLength: 1, maxLength: 200 }, input: { type: "object" } },
     ["name"],
     "write",
@@ -247,7 +248,7 @@ export const BUILTIN_TOOLS: ToolDefinition[] = [
   ]),
   tool(
     "browser_dialog",
-    "Accept or dismiss an open browser JavaScript dialog.",
+    "Accept or dismiss an open JavaScript dialog; promptText answers a prompt.",
     { tabId: tab, accept: { type: "boolean" }, promptText: str },
     ["accept"],
     "write",
@@ -270,7 +271,7 @@ export const BUILTIN_TOOLS: ToolDefinition[] = [
   ),
   tool(
     "update_plan",
-    "Keep a short checklist for a long task: the steps first, then again as they finish or the plan changes (send the whole list each time). Always in the same reply as your next browser call, never alone. It stays in view after the chat is compacted, and the user sees it in the activity log.",
+    "Keep a checklist for a long task: the whole list, again whenever a step finishes or the plan changes. Send it together with a browser call, never alone.",
     {
       steps: {
         type: "array",
@@ -287,8 +288,15 @@ export const BUILTIN_TOOLS: ToolDefinition[] = [
     ["steps"],
   ),
   tool(
+    "start_task",
+    "Start a separate Rove task that works in a tab of its own while you carry on, when the user asks for one. prompt: all it needs to know, as it does not see this chat.",
+    { prompt: { type: "string", minLength: 1, maxLength: 8000 } },
+    ["prompt"],
+    "write",
+  ),
+  tool(
     "ask_user",
-    "Pause and ask the user a question, or request manual login/CAPTCHA interaction. Resume after their reply.",
+    "Ask the user a question, or to handle a login or CAPTCHA. Goes on after the reply.",
     { question: str },
     ["question"],
   ),
@@ -339,6 +347,16 @@ export async function readBounded(
   return new TextDecoder().decode(bytes);
 }
 
+/** The model is not told the limits (they cost words in every request), so a number past one is brought
+ *  back to it instead of refused: the refusal would cost a whole request. */
+function withinLimits(schema: Record<string, any>, args: Record<string, any>) {
+  // Spread first: Rove's own notes on the arguments are symbols, which entries leave out.
+  return { ...args, ...Object.fromEntries(Object.entries(args).map(([key, value]) => {
+    const { minimum = -Infinity, maximum = Infinity } = schema.properties?.[key] ?? {};
+    return [key, typeof value === "number" && key !== "tabId" && key !== "id" ? Math.min(Math.max(value, minimum), maximum) : value];
+  })) };
+}
+
 export async function executeTool(
   name: string,
   args: Record<string, any>,
@@ -349,6 +367,7 @@ export async function executeTool(
   signal.throwIfAborted();
   const definition = getTools(settings).find((t) => t.name === name);
   if (!definition) throw new Error(`Tool unavailable or disabled: ${name}`);
+  args = withinLimits(definition.parameters, args);
   const validation = validatorFor(definition.parameters).validate(args);
   if (!validation.valid)
     throw new Error(

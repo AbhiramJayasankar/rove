@@ -464,7 +464,7 @@ export default function Configuration({
             <h2 className="settings-title">{t("Long chats")}</h2>
             <div className="panel behavior-panel">
               {toggleRows([
-                ["checkAnswers", t("Check answers before finishing"), t("When a task has acted on pages, Rove asks the model once more, in a short request, whether the answer matches what the pages showed. If it finds a problem, the task carries on to fix it. Costs one small request per task.")],
+                ["checkAnswers", t("Check answers before finishing"), t("When something about a task is left open (an action with no visible effect, an error, an unfinished plan, many steps), Rove asks the model once more, in a short request, whether the answer matches what the pages showed. If it finds a problem, the task carries on to fix it.")],
                 ["autoCompact", t("Compact automatically"), t("When a chat nears the model's context limit, the model summarizes the earlier part and Rove carries on from the summary. Turn this off to drop the oldest steps instead. You can always compact a chat yourself: type /compact, or use the context ring.")],
               ] as const)}
             </div>

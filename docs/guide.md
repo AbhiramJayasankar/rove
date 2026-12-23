@@ -58,7 +58,16 @@ Settings → **Browsing** has three switches, all on by default and applied to t
 - **Group Rove's tabs.** Tabs Rove opens go into one Chrome tab group titled Rove per task, so you can see what it opened and close it together. Your own tabs are never grouped. The group stays after the task so you can review it.
 - **Keep going if I close Chrome's debugging bar.** While Rove controls a tab, Chrome shows "Rove started debugging this browser". Its Cancel and close buttons both detach the debugger. With this on, the task carries on and Rove reconnects at its next action (the bar comes back with it). With it off, closing the bar stops the task. An extension cannot hide the bar; only starting Chrome with `--silent-debugger-extension-api` does.
 
-Up to three tasks run at once, each leasing its own tabs. Stop (or Escape) prevents further actions; an action already sent cannot be undone.
+Up to five tasks run at once, each leasing its own tabs. Stop (or Escape) prevents further actions; an action already sent cannot be undone.
+
+### While a task runs
+
+- **Enter** sends your message right away. Rove finishes the action it is in the middle of, leaves out the rest of what it had planned, and carries on with your message in view.
+- **Alt+Enter** (or the button beside the send button) leaves a message for when the task is done. Rove then goes on with it in the same chat. Several are taken in order.
+- Messages Rove has not got to yet stand above the message box. The arrow sends one now, the cross takes it back.
+- After **Stop**, your next message goes on with the task that was stopped, unless it asks for something else.
+- Ask a task to **start a separate task** and it runs in a chat and a tab of its own. At most five run at the same time.
+- The row at the top shows the tasks that run and those that have finished since you last looked. Open one, or dismiss it with the cross; it stays in the history either way.
 
 ### Which chat the side panel shows
 
@@ -100,7 +109,7 @@ The calendar button in the header opens **Scheduled tasks**. A scheduled task is
 
 - Rove starts the task by itself in a new tab (New Tab mode) with the model and settings in use at that moment, and it appears in history like any other chat.
 - Chrome must be running. Rove keeps its times in `chrome.alarms` and sets them again when Chrome or the extension restarts. A time missed while Chrome was closed runs once when Chrome opens, if that is within 12 hours; an older one is marked skipped.
-- If three tasks are already running, Rove tries again every 5 minutes for 30 minutes, then skips that time.
+- If five tasks are already running, Rove tries again every 5 minutes for 30 minutes, then skips that time.
 - A Chrome notification says when a scheduled task finishes (with the start of its answer), fails, or waits for an approval. Clicking it opens the chat in a Rove tab.
 - Your approval mode applies. With *Ask first*, a scheduled task stops at the first action that needs approval and waits for you; choose Auto-approve for tasks that should run unattended, and use site rules to keep them away from sites they should not touch.
 - **Run now** starts a scheduled task straight away without moving its next time. A one-off turns itself off once it has run.

@@ -617,9 +617,10 @@ describe("the tool and its switch", () => {
     const signal = new AbortController().signal;
     await expect(executeTool("browser_logs", {}, DEFAULT_SETTINGS, transport, signal)).rejects.toThrow("disabled");
     await expect(executeTool("browser_logs", { requestId: "../x" }, on, transport, signal)).rejects.toThrow("Invalid arguments");
-    await expect(executeTool("browser_logs", { limit: 500 }, on, transport, signal)).rejects.toThrow("Invalid arguments");
+    await expect(executeTool("browser_logs", { limit: "many" }, on, transport, signal)).rejects.toThrow("Invalid arguments");
+    await expect(executeTool("browser_logs", { limit: 500 }, on, transport, signal)).resolves.toEqual({}); // Brought back to 200.
     await executeTool("browser_logs", { tabId: 7, level: "error", sinceLast: true }, on, transport, signal);
-    expect(execute).toHaveBeenCalledOnce();
+    expect(execute).toHaveBeenCalledTimes(2);
     // Models send a mode's unused arguments empty.
     expect(resolveCall("browser_logs", { tabId: 7, requestId: "", filter: null })).toEqual({ name: "browser_logs", args: { tabId: 7 } });
   });

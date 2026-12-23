@@ -143,9 +143,9 @@ test("admission races respect the cap and settings/model changes use per-run sna
   ] as const) await expect(rpc(route, method, body)).rejects.toThrow("Stop the active tasks before changing settings.");
   const selected = await rpc("/api/run-options", "PUT", { model: "next:free", reasoningEffort: "high" });
   expect(selected.activeRunIds).toEqual([first.id, second.id]);
-  const raced = await Promise.allSettled(["third", "fourth"].map(name => rpc("/api/runs", "POST", { prompt: "hold " + name, tabId: null })));
-  expect(raced.filter(result => result.status === "fulfilled")).toHaveLength(1);
-  expect(String((raced.find(result => result.status === "rejected") as PromiseRejectedResult).reason)).toContain("Up to 3 tasks can run at once.");
+  const raced = await Promise.allSettled(["third", "fourth", "fifth", "sixth"].map(name => rpc("/api/runs", "POST", { prompt: "hold " + name, tabId: null })));
+  expect(raced.filter(result => result.status === "fulfilled")).toHaveLength(3);
+  expect(String((raced.find(result => result.status === "rejected") as PromiseRejectedResult).reason)).toContain("Up to 5 tasks can run at once.");
   const third = (raced.find(result => result.status === "fulfilled") as PromiseFulfilledResult<any>).value;
   const thirdRecord = await status(third.id, "awaiting_approval");
   expect((await rpc(`/api/runs/${first.id}`)).events.find((event: any) => event.type === "run_configuration").data.settings.model).toBe("fixture:free");

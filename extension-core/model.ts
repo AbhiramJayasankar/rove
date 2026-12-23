@@ -508,7 +508,7 @@ export async function complete(
   return {
     message: {
       role: "assistant",
-      content: message.content ?? message.refusal ?? null,
+      content: message.content || message.refusal || null,
       ...(message.tool_calls?.length ? { tool_calls: message.tool_calls } : {}),
       // Thinking providers may require this exact reasoning to accompany the
       // assistant tool-call message on subsequent requests.

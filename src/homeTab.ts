@@ -21,17 +21,18 @@ let looking: Promise<void> | undefined;
  *  tab has no single page beside it. */
 export function locate(): Promise<void> {
   return (looking ??= (async () => {
+    let activated = false;
     try {
       if (typeof chrome === "undefined" || !chrome.tabs || (await chrome.tabs.getCurrent()))
         return become({ ready: true, panel: false });
       const windowId = (await chrome.windows.getCurrent()).id;
       chrome.tabs.onActivated.addListener((info) => {
-        if (info.windowId === windowId) become({ ready: true, panel: true, tabId: info.tabId });
+        if (info.windowId === windowId) { activated = true; become({ ready: true, panel: true, tabId: info.tabId }); }
       });
       const [tab] = await chrome.tabs.query({ active: true, windowId });
-      become({ ready: true, panel: true, tabId: tab?.id });
+      if (!activated) become({ ready: true, panel: true, tabId: tab?.id });
     } catch {
-      become({ ready: true, panel: false });
+      if (!activated) become({ ready: true, panel: false });
     }
   })());
 }
@@ -40,7 +41,8 @@ function watch(watcher: () => void) {
   watchers.add(watcher);
   return () => watchers.delete(watcher);
 }
-export const useHomeTab = (): HomeTab => useSyncExternalStore(watch, () => home);
+export const homeTabSnapshot = () => home;
+export const useHomeTab = (): HomeTab => useSyncExternalStore(watch, homeTabSnapshot);
 
 /** The tab a chat last worked in, from its recorded tool calls, results and screenshots. */
 export function lastTabOf(events: { data: Record<string, any> }[] | undefined): number | undefined {
@@ -50,4 +52,12 @@ export function lastTabOf(events: { data: Record<string, any> }[] | undefined): 
     if (Number.isInteger(id)) return id;
   }
   return undefined;
+}
+
+export type ChatTarget = { runId?: string; homeTab?: number | null; loaded: boolean };
+export function chatTabChange(before: ChatTarget | undefined, next: ChatTarget, worked: number | undefined, picked: boolean, isOpen: (id: number | null | undefined) => boolean): {change:boolean; reset:boolean; tabId?:number} {
+  if(next.homeTab === undefined) return {change:false,reset:false};
+  const changed = before?.runId !== next.runId || before?.homeTab !== next.homeTab;
+  if(!changed) return !before?.loaded && next.loaded && !picked && isOpen(worked) ? {change:true,reset:false,tabId:worked} : {change:false,reset:false};
+  return {change:true,reset:true,tabId:isOpen(worked)?worked:isOpen(next.homeTab)?next.homeTab ?? undefined:undefined};
 }

@@ -7,6 +7,7 @@ import {
   History,
   LoaderCircle,
   Plus,
+  RefreshCw,
   Route,
   Settings2,
   Moon,
@@ -22,14 +23,14 @@ import HistoryPanel, { type HistoryHandle } from "./HistoryDialog";
 import { lazy, whenIdle } from "./lazy";
 import { markdown } from "./markdown";
 import { awaitState, startState } from "./start";
-import { joinEnd, shareTools } from "./events";
+import { joinEnd, shareTools, mergeEvents, mergeRunRecord, evictRunEvents, overlayTabChats } from "./events";
 import { useAppearance } from "./theme";
 import { readVisibleModels } from "./modelVisibility";
 import ActiveTasks from "./ActiveTasks";
 import { useHomeTab } from "./homeTab";
 import { useT } from "./i18n";
 
-const MAX_TASKS = 3;
+const MAX_TASKS = 5;
 /** A chat with more events than this first shows its newest ones, while the rest is read. */
 const LONG_CHAT = 400;
 const CHAT_END = 200;
@@ -58,27 +59,6 @@ function withActive(old: AppState, id: string, running: boolean): Pick<AppState,
   return { activeRunIds: ids, activeRunId: ids.at(-1) ?? null };
 }
 
-/** Merge two id-ordered event lists; the common case (only newer events) is a plain append. */
-function mergeEvents(old: RunEvent[], incoming: RunEvent[]): RunEvent[] {
-  if (!incoming.length) return old;
-  if (!old.length) return incoming;
-  if (incoming[0].id > old.at(-1)!.id) return compactStream([...old, ...incoming]);
-  return compactStream(
-    [...new Map([...old, ...incoming].map((event) => [event.id, event])).values()].sort((a, b) => a.id - b.id),
-  );
-}
-/** Streamed text of a step is dropped once its full response is here, as the worker does when
- *  serving a chat: the response holds the same text, and long chats kept thousands of them. */
-function compactStream(events: RunEvent[]): RunEvent[] {
-  let done: Set<string> | undefined;
-  for (const event of events)
-    if (event.type === "model_response") (done ??= new Set()).add(`${event.data.step}:${event.data.attempt || 1}`);
-  if (!done) return events;
-  const kept = events.filter(
-    (event) => event.type !== "model_delta" || !done!.has(`${event.data.step}:${event.data.attempt || 1}`),
-  );
-  return kept.length === events.length ? events : kept;
-}
 function appendEvent(events: RunEvent[], event: RunEvent): RunEvent[] {
   if (event.type !== "model_response") return [...events, event];
   const key = `${event.data.step}:${event.data.attempt || 1}`;
@@ -104,6 +84,9 @@ export default function App() {
   // Usually here before the first render; otherwise "Connecting…" shows until it is.
   const [atStart] = useState(startState);
   const [state, setState] = useState<AppState | null>(atStart ?? null);
+  const pendingTabChats = useRef(new Map<string, string>());
+  const tabChatVersions = useRef(new Map<string, symbol>());
+  const tabChatWrites = useRef(Promise.resolve());
   const [draft, setDraft] = useState<Settings>(atStart?.settings ?? DEFAULT_SETTINGS);
   const [providerName, setProviderName] = useState(() => (atStart ? providerNameOf(atStart) : ""));
   const providerRef = useRef<string | undefined>(atStart?.activeProviderId);
@@ -125,6 +108,17 @@ export default function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [newChatVersion, setNewChatVersion] = useState(0);
   const [error, setError] = useState("");
+  const [newVersion, setNewVersion] = useState<string | null>(null);
+  // Newer files in Rove's folder: looked for when a page opens and when it comes back into view.
+  useEffect(() => {
+    const look = () => {
+      if (document.visibilityState === "visible")
+        void api<{ version: string | null }>("/api/update").then(({ version }) => setNewVersion(version)).catch(() => {});
+    };
+    look();
+    document.addEventListener("visibilitychange", look);
+    return () => document.removeEventListener("visibilitychange", look);
+  }, []);
   const [notice, setNotice] = useState("");
   const [pending, setPending] = useState("");
   const [apiKey, setApiKey] = useState("");
@@ -157,15 +151,7 @@ export default function App() {
       if (!previous) return previous;
       const existing = previous.runs.find((r) => r.id === incoming.id);
       if ((incoming.revision || 0) < (existing?.revision || 0)) return previous;
-      const old = incoming.revision === existing?.revision ? existing : undefined;
-      const older =
-        (incoming.events.at(-1)?.id || 0) < (old?.events.at(-1)?.id || 0);
-      const events = mergeEvents(old?.events || [], incoming.events);
-      const merged = {
-        ...(older ? incoming : old),
-        ...(older ? old : incoming),
-        events,
-      } as RunRecord;
+      const merged = mergeRunRecord(existing, incoming);
       return {
         ...previous,
         ...withActive(previous, merged.id, ["running", "awaiting_approval"].includes(merged.status)),
@@ -278,6 +264,7 @@ export default function App() {
           setTimeout(() => void reconcileRef.current(), 0);
           setState((old) => ({
             ...incoming,
+            tabChats: overlayTabChats(incoming.tabChats ?? {}, pendingTabChats.current),
             runs: incoming.runs.map((record) => {
               const previous = old?.runs.find((item) => item.id === record.id);
               return previous?.events.length && previous.revision === record.revision
@@ -296,10 +283,9 @@ export default function App() {
         source.addEventListener("run", (event) => {
           const record: RunRecord = (event as MessageEvent).data;
           mergeRun(record);
-          // A full-page Rove tab follows newly started tasks, as a workbench. The side panel follows
-          // its tab's chat instead, so a task started in another tab or window never replaces what
-          // this panel shows.
-          if (record.events.length === 1 && homeRef.current.ready && !homeRef.current.panel) {
+          // A full-page Rove tab with no chat open shows a newly started task. One the user is reading is
+          // never replaced: the new one is in the row of tasks. The side panel follows its tab's chat.
+          if (!selectedRef.current && record.events.length === 1 && homeRef.current.ready && !homeRef.current.panel) {
             setSelectedId(record.id);
             try { sessionStorage.setItem(PAGE_CHAT_KEY, record.id); } catch {}
           }
@@ -330,7 +316,7 @@ export default function App() {
           setState((old) => (old ? { ...old, schedules } : old));
         });
         source.addEventListener("tab_chats", (event) => {
-          const tabChats = (event as MessageEvent).data;
+          const tabChats = overlayTabChats((event as MessageEvent).data, pendingTabChats.current);
           setState((old) => (old ? { ...old, tabChats } : old));
         });
         source.addEventListener("model_info", (event) =>
@@ -340,6 +326,10 @@ export default function App() {
               : old,
           ),
         );
+        source.addEventListener("seen", (event) => {
+          const { id } = (event as MessageEvent).data;
+          setState((old) => (old ? { ...old, runs: old.runs.map((r) => (r.id === id ? { ...r, unseen: false } : r)) } : old));
+        });
         source.addEventListener("run_status", (event) => {
           const update = (event as MessageEvent).data;
           setState((old) =>
@@ -350,7 +340,7 @@ export default function App() {
                     ? { activeRunIds: update.activeRunIds, activeRunId: update.activeRunIds.at(-1) ?? null }
                     : withActive(old, update.id, ["running", "awaiting_approval"].includes(update.status))),
                   runs: old.runs.map((r) =>
-                    r.id === update.id ? { ...r, status: update.status, updatedAt: update.updatedAt } : r,
+                    r.id === update.id ? { ...r, status: update.status, updatedAt: update.updatedAt, unseen: update.unseen ?? (["running", "awaiting_approval"].includes(update.status) ? false : r.unseen) } : r,
                   ),
                 }
               : old,
@@ -433,7 +423,7 @@ export default function App() {
     const keep = new Set(keepIds.split(",").filter(Boolean));
     setState((old) =>
       old && old.runs.some((r) => r.events.length && !keep.has(r.id))
-        ? { ...old, runs: old.runs.map((r) => (r.events.length && !keep.has(r.id) ? { ...r, events: [] } : r)) }
+        ? { ...old, runs: old.runs.map((r) => (r.events.length && !keep.has(r.id) ? evictRunEvents(r) : r)) }
         : old,
     );
   }, [keepIds]);
@@ -502,12 +492,45 @@ export default function App() {
   useEffect(() => {
     if (activeIds.length < MAX_TASKS) setError((old) => (/tasks can run at once/.test(old) ? "" : old));
   }, [activeIds.length]);
+  function markSeen(ids: string[]) {
+    setState((old) => (old ? { ...old, runs: old.runs.map((r) => (ids.includes(r.id) ? { ...r, unseen: false } : r)) } : old));
+    for (const id of ids) void api(`/api/runs/${id}/seen`, { method: "POST" }).catch(() => {});
+  }
+  // A finished task counts as looked at once its chat is on a page the user can see.
+  const [onScreen, setOnScreen] = useState(() => document.visibilityState === "visible");
+  useEffect(() => {
+    const change = () => setOnScreen(document.visibilityState === "visible");
+    document.addEventListener("visibilitychange", change);
+    return () => document.removeEventListener("visibilitychange", change);
+  }, []);
+  useEffect(() => {
+    if (run?.unseen && onScreen && page === "workbench") markSeen([run.id]);
+  }, [run?.id, run?.unseen, onScreen, page]);
   function chooseChat(id: string | null) {
     setSelectedId(id);
     if (home.panel && home.tabId !== undefined) {
       const tabId = home.tabId;
       setState((old) => (old ? { ...old, tabChats: { ...old.tabChats, [String(tabId)]: id ?? "" } } : old));
-      void api("/api/tab-chat", { method: "PUT", body: json({ tabId, runId: id ?? "" }) }).catch(() => {});
+      const key = String(tabId), value = id ?? "", version = Symbol();
+      pendingTabChats.current.set(key, value);
+      tabChatVersions.current.set(key, version);
+      tabChatWrites.current = tabChatWrites.current.then(async () => {
+        try {
+          const result = await api<{ tabChats: Record<string, string> }>("/api/tab-chat", { method: "PUT", body: json({ tabId, runId: value }) });
+          if (tabChatVersions.current.get(key) === version) {
+            pendingTabChats.current.delete(key);
+            tabChatVersions.current.delete(key);
+          }
+          setState(old => old ? { ...old, tabChats: overlayTabChats(result.tabChats, pendingTabChats.current) } : old);
+        } catch (error) {
+          if (tabChatVersions.current.get(key) !== version) return;
+          pendingTabChats.current.delete(key);
+          tabChatVersions.current.delete(key);
+          const current = await api<AppState>("/api/state").catch(() => undefined);
+          if (current) setState(old => old ? { ...old, tabChats: overlayTabChats(current.tabChats ?? {}, pendingTabChats.current) } : old);
+          setError(error instanceof Error ? error.message : String(error));
+        }
+      });
     } else if (home.ready && !home.panel) {
       try {
         if (id) sessionStorage.setItem(PAGE_CHAT_KEY, id);
@@ -736,6 +759,7 @@ export default function App() {
           runs={state.runs}
           activeIds={activeIds}
           selectedId={selectedId}
+          onSeen={markSeen}
           onOpen={(id) =>
             leaveSettings(() => {
               chooseChat(id);
@@ -745,6 +769,21 @@ export default function App() {
         />
       )}
       <main className="main-shell">
+        {newVersion && (
+          <div className="message update" role="status">
+            <RefreshCw size={16} />
+            <span>{t("Rove {version} is ready.", { version: newVersion })}</span>
+            <button
+              type="button"
+              className="text-button"
+              disabled={activeIds.length > 0}
+              title={activeIds.length ? t("Available once the running tasks are done") : undefined}
+              onClick={() => void api("/api/update", { method: "POST" }).catch((e) => setError(e.message))}
+            >
+              {t("Restart Rove")}
+            </button>
+          </div>
+        )}
         {error && (
           <div className="message error" role="alert">
             <CircleAlert size={17} />

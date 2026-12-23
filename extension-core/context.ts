@@ -1,5 +1,6 @@
 import type { Settings } from "../shared/types";
 import { SUMMARY_END } from "./compaction";
+import { finishedPictures, keepWhole, shortenNewSnapshots, wholeSnapshots } from "./observation";
 
 // A provider-neutral estimate, not the model's tokenizer. Image cost is separate
 // from its base64 transport size. Actual prompt usage is logged by the provider.
@@ -66,6 +67,23 @@ export function estimateConversation(messages: readonly unknown[], tools: unknow
 export const MIN_TOKEN_RATIO = 0.3;
 const ratioOf = (policy: { tokenRatio?: number }) => Math.max(MIN_TOKEN_RATIO, policy.tokenRatio || 1);
 
+const LEFT_OUT = "Left out: the page's text was read, and the page has changed since. Take a new screenshot if you need to see it.";
+const PICTURE = /^\[Rove screenshot \d+\]/;
+/** The newest picture of a conversation that was left out, by the message that says so. */
+const taken = new WeakMap<object, any[]>();
+/** Where the page looks again as in a picture that was left out, the agent only names that picture: send it after all. */
+function bringBack(messages: any[]) {
+  const newest = messages.findLastIndex((message) => message.role === "assistant");
+  for (let index = messages.length - 1; index > newest; index--) {
+    const { role, content } = messages[index];
+    const named = role === "user" && typeof content === "string" && /^(\[Rove screenshot \d+\]) (Automatic screenshot after \w+ \([^)]*\)): the page looks exactly as in that screenshot/.exec(content);
+    if (!named) continue;
+    const picture = taken.get(messages.findLast((message) => message.content === `${named[1]} ${LEFT_OUT}`) ?? messages);
+    if (picture) messages[index] = { role, content: [{ type: "text", text: `${named[1]} ${named[2]}${picture[0].text.slice(picture[0].text.indexOf("). ") + 1)}` }, ...picture.slice(1)] };
+  }
+}
+/** Makes the conversation ready to send, in place. What was sent before stays as it is, so that a
+ *  provider can read it from its cache, except where a picture or a step has to go. */
 export function compactContext(
   messages: any[],
   settings: Settings,
@@ -76,8 +94,21 @@ export function compactContext(
     maxInputTokens?: number;
   } = {},
 ) {
+  shortenNewSnapshots(messages);
   let images = 0;
   let removedImages = 0;
+  // A picture is finished with only a step or two after it was sent, so little that follows it has
+  // to be read again, and it no longer costs its 1,000 tokens and more in every later request.
+  const finished = finishedPictures(messages);
+  for (const index of finished) {
+    removedImages++;
+    const { content } = messages[index];
+    messages[index] = { ...messages[index], content: `${PICTURE.exec(content[0].text)![0]} ${LEFT_OUT}` };
+    if (index !== finished.at(-1)) continue;
+    for (const message of messages) taken.delete(message);
+    taken.set(messages[index], content);
+  }
+  bringBack(messages);
   for (let index = messages.length - 1; index >= 1; index--) {
     const message = messages[index];
     if (!Array.isArray(message.content)) continue;
@@ -159,7 +190,9 @@ export function compactContext(
     if (starts.length <= 1) break;
     const count = starts[1] - start;
     const removed = messages.splice(start, count);
-    for (const m of removed) {
+    // Later snapshots may only name lines that the removed ones show: write those out first.
+    messages.splice(start, Infinity, ...keepWhole(removed, messages.slice(start)));
+    for (const m of wholeSnapshots(removed)) {
       if (m.role === "assistant") {
         if (m.content)
           checkpoint += `Assistant progress: ${String(m.content).slice(0, 600)}\n`;

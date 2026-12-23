@@ -15,7 +15,7 @@ const modes = [
   ["browser_navigate", "browser_navigate", { url: "https://example.com" }, "browser_history", { direction: "back" }],
   ["browser_wait_for", "browser_wait_for", { text: "Ready" }, "browser_wait", { milliseconds: 0 }],
   ["browser_fill_form", "browser_fill_form", { fields: [single] }, "browser_select", { fields: [multiple] }],
-  ["browser_webmcp", "browser_webmcp_tools", {}, "browser_webmcp_call", { name: "order" }],
+  ["browser_webmcp", "browser_webmcp_tools", {}, "browser_webmcp_call", { tabId: 7, name: "order" }],
 ] as const;
 const without = (...names: string[]) => ({ ...DEFAULT_SETTINGS, disabledTools: [...DEFAULT_SETTINGS.disabledTools, ...names] });
 const wire = (tools: ToolDefinition[]) => tools.map(({ name, description, parameters }) => ({
@@ -27,13 +27,19 @@ describe("tool surface", () => {
     const actions = getTools(DEFAULT_SETTINGS);
     const original = structuredClone(actions);
     const tools = getModelTools(DEFAULT_SETTINGS);
-    expect(tools).toHaveLength(18);
-    expect(new Set(tools.map((tool) => tool.name)).size).toBe(18);
+    expect(tools).toHaveLength(19);
+    expect(new Set(tools.map((tool) => tool.name)).size).toBe(19);
     expect(JSON.stringify(wire(tools)).length).toBeLessThan(10128);
     expect(JSON.stringify(wire(tools)).length).toBeLessThan(JSON.stringify(wire(actions)).length);
     expect(actions).toEqual(original);
     for (const action of actions) {
-      if (!modes.some(([, a, , b]) => action.name === a || action.name === b)) expect(tools).toContainEqual(action);
+      if (!modes.some(([, a, , b]) => action.name === a || action.name === b)) {
+        // The same tool, without the limits that only Rove's own check needs.
+        const offered = tools.find((tool) => tool.name === action.name)!;
+        expect({ ...offered, parameters: undefined }).toEqual({ ...action, parameters: undefined });
+        expect(Object.keys((offered.parameters as any).properties)).toEqual(Object.keys((action.parameters as any).properties));
+        expect(JSON.stringify(offered)).not.toMatch(/"(?:maximum|minLength|additionalProperties)"/);
+      }
     }
     expect(JSON.stringify(tools)).not.toMatch(/browser_(close_tab|history|select|wait\b|webmcp_tools|webmcp_call)/);
     const names = getModelTools({ ...DEFAULT_SETTINGS, vision: false, webSearch: "exa" }).map((t) => t.name);
@@ -49,9 +55,13 @@ describe("tool surface", () => {
           expect(tool).toBeUndefined();
           continue;
         }
-        const validator = new Validator(tool!.parameters);
-        expect(validator.validate(first).valid).toBe(!disabled.includes(a));
-        expect(validator.validate(second).valid).toBe(!disabled.includes(b));
+        // Which of the two forms the definition shows: the arguments of the other one are not offered.
+        const shows = (form: Record<string, unknown>) => {
+          const { properties, required = [] } = tool!.parameters as any;
+          return Object.keys(form).every((key) => key in properties) && required.every((key: string) => key in form) && new Validator(tool!.parameters).validate(form).valid;
+        };
+        expect(shows(first)).toBe(!disabled.includes(a));
+        expect(shows(second)).toBe(!disabled.includes(b));
         const actions = getTools(without(...disabled)).filter((t) => t.name === a || t.name === b);
         expect(tool!.risk).toBe(actions.some((t) => t.risk === "write") ? "write" : "read");
       }
@@ -65,7 +75,7 @@ describe("tool surface", () => {
       ["browser_wait", { milliseconds: 5 }], ["browser_wait_for", { text: "ok", timeout: 42 }],
       ["browser_fill_form", { fields: [single, { ref: "box", value: true }] }],
       ["browser_select", { ref: "r", values: ["a"] }], ["browser_webmcp_tools", target],
-      ["browser_webmcp_call", { name: "order" }], ["browser_snapshot", target],
+      ["browser_webmcp_call", { tabId: 7, name: "order" }], ["browser_snapshot", target],
     ] as const) expect(resolveCall(name, args)).toEqual({ name, args });
   });
 
@@ -239,10 +249,11 @@ describe("resolved actions in the agent loop", () => {
       expect(denied.execute).not.toHaveBeenCalled();
       expect(denied.approvals).toEqual([]);
       expect(denied.results.map((r) => r.error)).toEqual(calls.map(() => expect.stringContaining("disabled")));
-      const enabled = await batch(modes.map(([name, , first, , second]) => [name, disableFirst ? second : first]),
+      const order = [...modes.slice(1), modes[0]]; // Closing the tab comes last: the calls after it would have none.
+      const enabled = await batch(order.map(([name, , first, , second]) => [name, disableFirst ? second : first]),
         { disabledTools });
-      expect(enabled.results.map((r) => r.name)).toEqual(modes.map(([, a, , b]) => disableFirst ? b : a));
-      expect(enabled.results.some((r) => r.error)).toBe(false);
+      expect(enabled.results.map((r) => r.name)).toEqual(order.map(([, a, , b]) => disableFirst ? b : a));
+      expect(enabled.results.flatMap((r) => r.error ?? [])).toEqual([]);
     }
   });
 });

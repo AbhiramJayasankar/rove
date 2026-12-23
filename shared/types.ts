@@ -131,7 +131,15 @@ export interface RunEvent {
   type: string;
   data: Record<string, any>;
 }
+/** A message sent while a task runs: for before its next step, or for when it is done. */
+export type WaitingMessage = { id: string; message: string; when: "now" | "next" };
 export interface RunRecord {
+  /** The task that started this one, when the user asked it to. */
+  startedBy?: string;
+  /** It ended and nobody has looked at it yet. */
+  unseen?: boolean;
+  /** Its result goes to a connected app, not to the user: it never counts as unseen. */
+  quiet?: boolean;
   revision?: number;
   /** Set on summaries, which omit events: the newest stored event, so clients can detect gaps. */
   lastEventId?: number;

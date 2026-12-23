@@ -19,21 +19,26 @@ export type At = {
   frame?: boolean | string;
 };
 export type Step =
-  | { tool: "navigate"; path: string }
+  | { tool: "navigate"; path: string; direction?: never }
+  | { tool: "navigate"; direction: "back" | "forward" | "reload"; path?: never }
   | { tool: "snapshot"; frame?: boolean | string; textOffset?: number; textLimit?: number }
-  | ({ tool: "click" | "hover" } & At)
-  | ({ tool: "type"; text: string } & At)
+  | { tool: "screenshot" }
+  | ({ tool: "click" | "hover"; button?: "left" | "middle" | "right" } & At)
+  | { tool: "click"; x: number; y: number; button?: "left" | "middle" | "right" }
+  | ({ tool: "type"; text: string; clear?: boolean } & At)
   | ({ tool: "select"; values: string[] } & At)
   | { tool: "fill"; fields: [string, string | boolean][]; frame?: boolean | string }
   | { tool: "drag"; from: At; to: At }
+  | { tool: "drag"; fromX: number; fromY: number; toX: number; toY: number; steps?: number }
   | { tool: "key"; key: string }
-  | { tool: "scroll"; deltaY: number; x?: number; y?: number }
+  | { tool: "scroll"; deltaY?: number; x?: number; y?: number; until?: string }
   /** Scroll and read again until the element is listed. */
   | ({ tool: "seek"; deltaY: number } & At)
   | { tool: "wait"; ms: number }
-  | { tool: "wait_for"; text: string }
-  | { tool: "dialog"; accept: boolean }
+  | { tool: "wait_for"; text?: string; textGone?: string }
+  | { tool: "dialog"; accept: boolean; promptText?: string }
   | { tool: "downloads" }
+  | { tool: "save_file"; filename: string; content: string }
   | { tool: "webmcp"; name: string; input: Record<string, unknown> }
   /** The final answer. `seen` must be in something a tool returned, so the route proves the page can be read. */
   | { tool: "answer"; text: string; seen?: string };

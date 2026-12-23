@@ -6,7 +6,7 @@ function runtime() {
   return chrome.runtime;
 }
 
-export async function api<T>(path: string, options?: RequestInit): Promise<T> {
+export async function api<T>(path: string, options?: RequestInit & { rawJson?: boolean }): Promise<T> {
   if (options?.body != null && typeof options.body !== "string")
     throw new Error("Rove requests must use JSON.");
   options?.signal?.throwIfAborted();
@@ -53,7 +53,8 @@ export async function api<T>(path: string, options?: RequestInit): Promise<T> {
           chunks.push(message.data);
         } else if (message.type === "end") {
           try {
-            const value = JSON.parse(chunks.join("")) as T;
+            const serialized = chunks.join("");
+            const value = (options?.rawJson ? serialized : JSON.parse(serialized)) as T;
             settled = true;
             cleanup();
             resolve(value);

@@ -9,7 +9,7 @@ const fixture = vi.hoisted(() => ({
   detachAll: vi.fn(async () => {}),
   releaseTab: vi.fn(async (_id: number) => true),
   prepare: vi.fn(async (id: number, claim: (id: number) => void) => { claim(id); return { tabId: id }; }),
-  perform: vi.fn(async (_action: string, args: any, claim: (id: number) => void) => { claim(args.tabId); return { tabId: args.tabId }; }),
+  perform: vi.fn(async (_action: string, args: any, claim: (id: number) => void): Promise<any> => { claim(args.tabId); return { tabId: args.tabId }; }),
   tabs: [] as { id: number; url: string; title: string; windowId: number }[],
 }));
 vi.mock("../../extension-src/browser.js", () => ({
@@ -264,14 +264,14 @@ describe("concurrent runtime lifecycle", () => {
     const pending = rpc("/api/runs", "POST", { prompt: "admitting", tabId: 7 });
     await vi.waitFor(() => expect(prepare).toBeTypeOf("function"));
     const second = rpc("/api/runs", "POST", { prompt: "second", tabId: null });
-    const third = rpc("/api/runs", "POST", { prompt: "third", tabId: null });
+    const third = Promise.all(["third", "fourth", "fifth"].map((prompt) => rpc("/api/runs", "POST", { prompt, tabId: null })));
     try {
-      await vi.waitFor(async () => expect((await rpc("/api/state")).activeRunIds).toHaveLength(2));
-      expect((await raw("/api/runs", "POST", { prompt: "fourth", tabId: null })).error).toBe("Up to 3 tasks can run at once.");
+      await vi.waitFor(async () => expect((await rpc("/api/state")).activeRunIds).toHaveLength(4));
+      expect((await raw("/api/runs", "POST", { prompt: "sixth", tabId: null })).error).toBe("Up to 5 tasks can run at once.");
       expect((await raw("/api/settings", "PUT", DEFAULT_SETTINGS)).error).toBe("Stop the active tasks before changing settings.");
     } finally { prepare(); }
     await Promise.all([pending, second, third]);
-    expect((await rpc("/api/state")).activeRunIds).toHaveLength(3);
+    expect((await rpc("/api/state")).activeRunIds).toHaveLength(5);
   });
 });
 
@@ -504,13 +504,13 @@ describe("scheduled tasks", () => {
     await rpc("/api/schedules", "PUT", { id: saved.id, name: "Morning check", prompt: "Read the news", repeat: { kind: "hours", hours: 24, start: due } });
     await new Promise((resolve) => setTimeout(resolve, 400));
     alarmFired({ name: `rove-schedule:${saved.id}` });
-    await vi.waitFor(async () => expect((await rpc("/api/state")).schedules[0].lastRun?.outcome).toMatch(/^(running|awaiting_approval)$/)); // It asks its first question at once.
+    await vi.waitFor(async () => expect((await rpc("/api/state")).schedules[0].lastRun?.outcome).toMatch(/^(running|awaiting_approval|awaiting_user)$/)); // It asks its first question at once.
     const state = await rpc("/api/state");
     const runId = state.schedules[0].lastRun.runId;
     expect(state.activeRunIds).toContain(runId);
     expect(fixture.prepare).not.toHaveBeenCalled();
     // The next time moves on a day, and its alarm with it.
-    expect(state.schedules[0].nextAt).toBe(due + 24 * 3600_000);
+    await vi.waitFor(async () => expect((await rpc("/api/state")).schedules[0].nextAt).toBe(due + 24 * 3600_000));
     expect(alarms.get(`rove-schedule:${saved.id}`)?.scheduledTime).toBe(due + 24 * 3600_000);
   });
   it("refuses a one-off in the past and a schedule with no days", async () => {
@@ -525,7 +525,7 @@ describe("scheduled tasks", () => {
     await rpc("/api/schedules", "PUT", { id: saved.id, name: "", prompt: "Check mail", repeat: daily, enabled: true });
     expect(alarms.has(`rove-schedule:${saved.id}`)).toBe(true);
     await rpc("/api/schedules", "DELETE", { id: saved.id });
-    expect(alarms.size).toBe(0);
+    expect([...alarms.keys()].filter((name) => name.startsWith("rove-schedule:"))).toEqual([]);
     expect((await rpc("/api/state")).schedules).toEqual([]);
   });
   it("a duplicate or early alarm for the same time starts the task only once", async () => {
@@ -533,7 +533,7 @@ describe("scheduled tasks", () => {
     await new Promise((resolve) => setTimeout(resolve, 1600));
     alarmFired({ name: `rove-schedule:${saved.id}` });
     alarmFired({ name: `rove-schedule:${saved.id}` });
-    await vi.waitFor(async () => expect((await rpc("/api/state")).schedules[0].lastRun?.outcome).toMatch(/^(running|awaiting_approval)$/)); // It asks its first question at once.
+    await vi.waitFor(async () => expect((await rpc("/api/state")).schedules[0].lastRun?.outcome).toMatch(/^(running|awaiting_approval|awaiting_user)$/)); // It asks its first question at once.
     await new Promise((resolve) => setTimeout(resolve, 200));
     alarmFired({ name: `rove-schedule:${saved.id}` });
     await new Promise((resolve) => setTimeout(resolve, 200));
@@ -553,4 +553,223 @@ describe("scheduled tasks", () => {
     expect((await rpc("/api/state")).activeRunIds).toContain(runId);
     expect((await rpc("/api/state")).schedules[0].nextAt).toBe(saved.nextAt);
   });
+});
+
+it("never retains a credential when restored settings change its origin", async () => {
+  await rpc("/api/settings", "PUT", { ...(await rpc("/api/settings")).settings, apiKey: "fixture-key" });
+  const backup = await rpc("/api/backup");
+  backup.storage.settings = { ...backup.storage.settings, baseUrl: "https://other.example/v1" };
+  await rpc("/api/backup", "POST", backup);
+  expect(storage.modelApiKey).toBe("");
+  expect(Object.values(storage.modelProviderKeys)).not.toContain("fixture-key");
+});
+
+
+it("disconnects the authenticated mock MCP socket when its token is rotated", async () => {
+  class Socket {
+    static OPEN = 1;
+    readyState = 1;
+    onmessage?: (e: {data: string})=>void;
+    onclose?: ()=>void;
+    onerror?: ()=>void;
+    send = vi.fn();
+    close = vi.fn(() => { this.readyState = 3; this.onclose?.(); });
+  }
+  const sockets: Socket[] = [];
+  vi.stubGlobal("WebSocket", class extends Socket { constructor() { super(); sockets.push(this); } });
+  const settings = (await rpc("/api/settings")).settings;
+  try {
+    await rpc("/api/settings","PUT",{...settings,mcpEnabled:true});
+    const token = (await rpc("/api/mcp")).token;
+    const old = sockets[0];
+    old.onmessage?.({data:JSON.stringify({type:"hello",server:"rove-mcp",token})});
+    expect((await rpc("/api/mcp")).connected).toBe(true);
+    await rpc("/api/mcp/token","POST");
+    expect(old.close).toHaveBeenCalledOnce();
+    expect((await rpc("/api/mcp")).connected).toBe(false);
+  } finally { await rpc("/api/settings","PUT",{...settings,mcpEnabled:false}); for(const s of sockets) s.close(); }
+});
+
+
+it("waits for an in-flight new-tab action before releasing a stopped run", async () => {
+  let finish!: () => void;
+  const gate = new Promise<void>(resolve => finish = resolve);
+  let started = false;
+  fixture.perform.mockImplementation(async (action,args,claim) => {
+    if(action !== "browser_navigate") { claim(args.tabId); return {tabId:args.tabId}; }
+    claim(20);
+    started = true;
+    await gate;
+    return {tabId:20};
+  });
+  vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({choices:[{message:{role:"assistant",content:null,tool_calls:[{id:"nav",type:"function",function:{name:"browser_navigate",arguments:'{"url":"https://fixture.example/","newTab":true}'}}]}}]})));
+  const run = await rpc("/api/runs","POST",{prompt:"Go.",tabId:null});
+  await vi.waitFor(()=>expect(started).toBe(true));
+  try {
+    await rpc("/api/runs/"+run.id+"/stop","POST");
+    await new Promise(r=>setTimeout(r,30));
+    expect(fixture.releaseTab).not.toHaveBeenCalledWith(20);
+  } finally { finish(); await vi.waitFor(()=>expect(fixture.releaseTab).toHaveBeenCalledWith(20)); }
+});
+
+
+it("does not attribute the user's new-tab page or another run's own blank tab to a recent click", async () => {
+  fixture.perform.mockImplementation(async (action,args,claim) => {
+    if(action==="browser_click"){
+      claim(7);
+      tabCreated({id:21,windowId:1,openerTabId:7,pendingUrl:"chrome://newtab/",active:true});
+      return {tabId:7,clicked:true};
+    }
+    if(action==="browser_navigate") {
+      tabCreated({id:22,windowId:1,openerTabId:7,pendingUrl:"about:blank",active:false});
+      claim(22);
+      return {tabId:22,url:"https://fixture.example/"};
+    }
+    claim(args.tabId); return {tabId:args.tabId};
+  });
+  const toolReply=(name:string,args:any)=>new Response(JSON.stringify({choices:[{message:{role:"assistant",content:null,tool_calls:[{id:name,type:"function",function:{name,arguments:JSON.stringify(args)}}]}}]}));
+  vi.mocked(fetch).mockResolvedValueOnce(toolReply("browser_click",{tabId:7,x:1,y:1}));
+  const a=await start("Go.",7);
+  expect((await rpc("/api/state")).tabChats["21"]).toBeUndefined();
+  vi.mocked(fetch).mockResolvedValueOnce(toolReply("browser_navigate",{url:"https://fixture.example/",newTab:true}));
+  const b=await start("Go.",null);
+  expect((await rpc("/api/state")).tabChats["22"]).toBe(b.id);
+  expect(a.id).not.toBe(b.id);
+});
+
+
+it("rejects invalid provider records before writing a backup",async()=>{
+  const backup=await rpc("/api/backup");
+  const before=structuredClone(storage);
+  for(const invalid of [{modelProviderKeys:null},{modelProviders:[{id:"bad",baseUrl:"invalid"}]}]){
+    const result=await raw("/api/backup","POST",{...backup,storage:{...backup.storage,...invalid}});
+    expect(result.ok).toBe(false);
+    expect(result.error).toMatch(/provider/i);
+    expect(storage).toEqual(before);
+  }
+});
+it("restoring settings refreshes the enabled MCP connection immediately",async()=>{
+  class Socket {
+    static OPEN=1; readyState=1; onmessage?: (e:{data:string})=>void;onclose?:()=>void;onerror?:()=>void;
+    send=vi.fn();close=vi.fn(()=>{this.readyState=3;this.onclose?.();});
+  }
+  const sockets:Socket[]=[];
+  vi.stubGlobal("WebSocket",class extends Socket{constructor(){super();sockets.push(this);}});
+  const settings=(await rpc("/api/settings")).settings;
+  try{
+    const disabled=await rpc("/api/backup");
+    await rpc("/api/settings","PUT",{...settings,mcpEnabled:true});
+    const socket=sockets[0],token=(await rpc("/api/mcp")).token;
+    socket.onmessage?.({data:JSON.stringify({type:"hello",server:"rove-mcp",token})});
+    expect((await rpc("/api/mcp")).connected).toBe(true);
+    await rpc("/api/backup","POST",disabled);
+    expect(socket.close).toHaveBeenCalledOnce();
+    expect((await rpc("/api/mcp")).connected).toBe(false);
+  }finally{await rpc("/api/settings","PUT",{...settings,mcpEnabled:false});for(const socket of sockets)socket.close();}
+});
+
+
+it("serializes backup restore with later settings edits",async()=>{
+  const backup=await rpc("/api/backup");
+  const original=chrome.storage.local.set.bind(chrome.storage.local);
+  let open!:()=>void,started=false,finished=false;
+  const gate=new Promise<void>(r=>open=r);
+  vi.spyOn(chrome.storage.local,"set").mockImplementation((async(data:any)=>{
+    if(data.settings?.systemPrompt==="restore fixture"){started=true;await gate;}
+    return original(data);
+  }) as any);
+  backup.storage.settings={...backup.storage.settings,systemPrompt:"restore fixture"};
+  const restore=rpc("/api/backup","POST",backup);
+  await vi.waitFor(()=>expect(started).toBe(true));
+  const edit=rpc("/api/approval-mode","PUT",{mode:"always"}).then(()=>{finished=true;});
+  try{await new Promise(r=>setTimeout(r,30));expect(finished).toBe(false);}
+  finally{open();await Promise.all([restore,edit]);}
+  expect((await rpc("/api/settings")).settings.approvalMode).toBe("always");
+});
+
+
+it("scheduled tasks distinguish a question from an approval",async()=>{
+  const saved=await rpc("/api/schedules","PUT",{prompt:"Check fixture",repeat:{kind:"days",time:"09:00",days:[0,1,2,3,4,5,6]}});
+  await rpc("/api/schedules/run","POST",{id:saved.id});
+  await vi.waitFor(async()=>expect((await rpc("/api/state")).schedules[0].lastRun.outcome).toBe("awaiting_user"));
+  expect(notifications.create).toHaveBeenCalledWith(expect.any(String),expect.objectContaining({title:expect.stringMatching(/^Question:/)}));
+});
+it("scheduler observes a terminal status before startRun returns",async()=>{
+  const {Scheduler}=await import("../../extension-src/schedules");
+  let scheduler:InstanceType<typeof Scheduler>;
+  scheduler=new Scheduler({
+    startRun:async (_prompt:string, register?: (id:string)=>void)=>{
+      register?.("fast");
+      if(scheduler.owns("fast"))scheduler.onRunStatus("fast","failed","fixture");
+      return {id:"fast"};
+    },
+    canStart:()=>true,changed:()=>{},notify:vi.fn()
+  });
+  const saved=await scheduler.save({name:"fixture",prompt:"fixture",enabled:true,repeat:{kind:"days",time:"09:00",days:[0,1,2,3,4,5,6]}});
+  await scheduler.runNow(saved.id);
+  expect(scheduler.schedules[0].lastRun?.outcome).toBe("failed");
+});
+
+
+it("does not detach under a manual wait when a dialog closes",async()=>{
+  let resume!:()=>void,started=false;
+  const gate=new Promise<void>(r=>resume=r);
+  fixture.perform.mockImplementation(async(action,args,claim)=>{claim(args.tabId);if(action==="browser_wait_for"){started=true;await gate;}return {tabId:args.tabId};});
+  const waiting=rpc("/api/browser","POST",{action:"browser_wait_for",args:{tabId:7,text:"fixture"}});
+  await vi.waitFor(()=>expect(started).toBe(true));
+  fixture.detachAll.mockClear();
+  try{
+    fixture.notify("browser_notice",{event:"dialog_closed",tabId:8});
+    await new Promise(r=>setTimeout(r,30));
+    expect(fixture.detachAll).not.toHaveBeenCalled();
+  }finally{resume();await waiting;}
+});
+it("reconnect cancels a pending MCP mock handshake",async()=>{
+  class Socket {
+    static OPEN=1; readyState=1; onmessage?: (e:{data:string})=>void;onclose?:()=>void;onerror?:()=>void;
+    send=vi.fn();close=vi.fn(()=>{this.readyState=3;this.onclose?.();});
+  }
+  const sockets:Socket[]=[];
+  vi.stubGlobal("WebSocket",class extends Socket{constructor(){super();sockets.push(this);}});
+  const settings=(await rpc("/api/settings")).settings;
+  try{
+    await rpc("/api/settings","PUT",{...settings,mcpEnabled:true});
+    const old=sockets[0];
+    await rpc("/api/mcp/port","PUT",{port:49152});
+    expect(old.close).toHaveBeenCalledOnce();
+    expect(sockets.length).toBe(2);
+  }finally{await rpc("/api/settings","PUT",{...settings,mcpEnabled:false});for(const socket of sockets)socket.close();}
+});
+it("an MCP batch keeps its tab while another operation attempts access, then forgets a closed tab",async()=>{
+  class Socket {
+    static OPEN=1; readyState=1; onmessage?: (e:{data:string})=>void;onclose?:()=>void;onerror?:()=>void;
+    send=vi.fn();close=vi.fn(()=>{this.readyState=3;this.onclose?.();});
+  }
+  const sockets:Socket[]=[];
+  vi.stubGlobal("WebSocket",class extends Socket{constructor(){super();sockets.push(this);}});
+  const settings=(await rpc("/api/settings")).settings;
+  let resume!:()=>void,started=false;const gate=new Promise<void>(r=>resume=r);
+  fixture.perform.mockImplementation(async(action,args,claim)=>{
+    if(action==="browser_wait"){started=true;await gate;return {waited:1};}
+    claim(args.tabId);
+    if(action==="browser_close_tab"){tabRemoved(args.tabId);return {closed:args.tabId};}
+    return {tabId:args.tabId,url:"https://example.com",text:"fixture",elements:[]};
+  });
+  try{
+    await rpc("/api/settings","PUT",{...settings,mcpEnabled:true});
+    const socket=sockets[0],token=(await rpc("/api/mcp")).token;
+    socket.onmessage?.({data:JSON.stringify({type:"hello",server:"rove-mcp",token})});
+    function call(id:string,tool:string,args:any){socket.onmessage?.({data:JSON.stringify({type:"call",id,tool,args,client:{name:"fixture"}})});}
+    const response=async(id:string)=>{let result:any;await vi.waitFor(()=>{result=socket.send.mock.calls.map(([msg])=>JSON.parse(msg)).find((m:any)=>m.id===id);expect(result).toBeDefined();});return result;};
+    call("batch","browser_batch",{calls:[{tool:"browser_snapshot",args:{tabId:7}},{tool:"browser_wait",args:{milliseconds:1}},{tool:"browser_snapshot",args:{tabId:7}}]});
+    await vi.waitFor(()=>expect(started).toBe(true));
+    const other=raw("/api/browser","POST",{action:"browser_snapshot",args:{tabId:7}});
+    // A batch may hold the tab by rejecting access or by deferring it; here reject competing tasks.
+    try { expect((await other).ok).toBe(false); } finally { resume(); }
+    await response("batch");
+    call("close","browser_tabs",{action:"close",tabId:7});
+    await response("close");
+    call("read","browser_snapshot",{});
+    expect((await response("read")).error).toMatch(/No tab yet/);
+  }finally{resume();await rpc("/api/settings","PUT",{...settings,mcpEnabled:false});for(const socket of sockets)socket.close();}
 });

@@ -9,6 +9,7 @@ import { html, post, type BenchTask } from "./kit";
 import { CONTROL_TASKS } from "./tasks-controls";
 import { FLOW_TASKS } from "./tasks-flows";
 import { READING_TASKS } from "./tasks-reading";
+import { TOOL_TASKS } from "./tasks-tools";
 
 /** The first twelve tasks. Their sites, prompts and checks stay as they are, so scores on them compare with older runs. */
 const FIRST_TASKS: BenchTask[] = [
@@ -151,4 +152,4 @@ const FIRST_TASKS: BenchTask[] = [
   },
 ];
 
-export const TASKS: BenchTask[] = [...FIRST_TASKS, ...CONTROL_TASKS, ...FLOW_TASKS, ...READING_TASKS];
+export const TASKS: BenchTask[] = [...FIRST_TASKS, ...CONTROL_TASKS, ...FLOW_TASKS, ...READING_TASKS, ...TOOL_TASKS];

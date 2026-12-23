@@ -28,7 +28,7 @@ Rove is on its way to the Chrome Web Store; until it is listed, you load it as a
 4. Click **Load unpacked** and choose the `rove-<version>` folder (the one that contains `manifest.json`).
 5. Click the puzzle-piece icon in Chrome's toolbar and **pin Rove**. Click its icon, or press `Alt+Shift+O`, to open the side panel on the current tab. The panel stays with the tabs you open it on.
 
-**To update**, unzip the new release anywhere, then either load the new folder with **Load unpacked** or copy its files over the old folder and click the reload icon on Rove's card. Rove has a fixed extension ID, so both routes update the Rove you have and keep your settings and chats. (Updating from 2.6.x or older is the exception; see below.) **Settings > Backup** saves everything to a file if you want a copy first.
+**To update**, unzip the new release anywhere, then either load the new folder with **Load unpacked** or copy its files over the old folder. From 2.17.0 on, Rove then restarts with the new version by itself once it is idle; before that, click the reload icon on Rove's card. Rove has a fixed extension ID, so both routes update the Rove you have and keep your settings and chats. (Updating from 2.6.x or older is the exception; see below.) **Settings > Backup** saves everything to a file if you want a copy first.
 
 ### Updating from 2.6.x or older
 
@@ -53,7 +53,7 @@ The built extension is committed, so you do not need Node.js:
 git clone https://github.com/AbhiramJayasankar/rove.git
 ```
 
-Then follow steps 3 to 5 above and choose the `extension` folder inside the clone. To update later, `git pull` and click the reload icon on Rove's card in `chrome://extensions`.
+Then follow steps 3 to 5 above and choose the `extension` folder inside the clone. To update later, `git pull`: Rove restarts with the new version once it is idle, or at once when you press **Restart Rove** in its panel.
 
 ### Option 3: build it yourself
 
@@ -143,7 +143,7 @@ That chat ran 319 steps over 16 hours, read 99 million tokens (96% of them cache
 - **Fill forms and wait in one step.** `browser_fill_form` fills text fields, selects, checkboxes and dates in one call. `browser_wait_for` waits for text to appear or disappear, or for the URL to change, instead of guessing a delay.
 - **Use the tools sites offer to agents.** Rove reads [WebMCP](https://developer.chrome.com/docs/ai/webmcp) tools, from `document.modelContext` and from forms marked with `toolname`, and can call them. Tools a site marks consequential always ask first.
 - **Check its own work.** After a task that changed something, a short second look compares the answer with what the pages showed and sends the task back once if they disagree. For long tasks the model keeps a checklist that stays in view, and a scheduled task's next run starts from the steps that worked last time.
-- **Run up to three tasks at once,** each with its own tabs, while you keep browsing.
+- **Run up to five tasks at once,** each with its own tabs, while you keep browsing. Add to a task while it works, leave what comes next, or have it start another one.
 - **Search the web** through Exa, Tavily or Parallel with your own key (**Settings > Search and voice**).
 - **Reuse prompts.** Standing instructions apply to every task, and a `/` menu inserts saved prompts.
 - **Attach context.** Add images, text files or a screenshot of the current tab.

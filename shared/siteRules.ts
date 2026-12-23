@@ -17,7 +17,8 @@ export function normalizePattern(input: string): string | null {
 
 export function hostOf(url: string): string | undefined {
   try {
-    const parsed = new URL(url);
+    // A blob: address belongs to the site that made it.
+    const parsed = new URL(url.replace(/^(?:blob|filesystem):/i, ""));
     // "example.com." with its closing dot is the same site.
     return ["http:", "https:"].includes(parsed.protocol) ? parsed.hostname.toLowerCase().replace(/\.+$/, "") || undefined : undefined;
   } catch {

@@ -11,7 +11,7 @@ const RETRY_FOR_MS = 30 * 60_000;
 const LATE_LIMIT_MS = 12 * 60 * 60_000;
 
 export type SchedulerDeps = {
-  startRun(prompt: string): Promise<{ id: string }>;
+  startRun(prompt: string, register: (id: string) => void): Promise<{ id: string }>;
   /** Notes on the steps a finished run took, added to the next run's prompt. */
   guideFor?(runId: string): Promise<string | undefined>;
   canStart(): boolean;
@@ -143,11 +143,16 @@ export class Scheduler {
     try {
       // The last successful run's steps go in as a guide, so a repeat run does not explore from scratch.
       const guide = schedule.lastSuccess ? await this.deps.guideFor?.(schedule.lastSuccess.runId).catch(() => undefined) : undefined;
-      runId = (await this.deps.startRun(guide ? `${schedule.prompt}\n\n${guide}` : schedule.prompt)).id;
-      this.runs.set(runId, schedule.id);
-      schedule.lastRun = { runId, at: now, outcome: "running" };
+      const register = (id: string) => {
+        runId = id;
+        this.runs.set(id, schedule.id);
+        schedule.lastRun = { runId: id, at: now, outcome: "running" };
+      };
+      const started = await this.deps.startRun(guide ? `${schedule.prompt}\n\n${guide}` : schedule.prompt, register);
+      if (runId === undefined) register(started.id);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      if (runId) this.runs.delete(runId);
       schedule.lastRun = { at: now, outcome: "failed", note: message };
       this.deps.notify(schedule, `Could not start: ${scheduleName(schedule)}`, message);
     }

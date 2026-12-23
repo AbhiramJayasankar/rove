@@ -19,6 +19,7 @@ import {
   FileText,
   ScanSearch,
   Globe,
+  ListEnd,
   LoaderCircle,
   Maximize2,
   Monitor,
@@ -45,13 +46,15 @@ import {
 } from "../shared/capabilities";
 import { TraceView } from "./ExecutionLog";
 import { RunImage } from "./RunImage";
-import { downloadJson, downloadText } from "./transport";
+import { downloadText } from "./transport";
 import { runToMarkdown } from "../shared/markdown";
-import type { AppState, RunRecord, Settings } from "../shared/types";
+import type { AppState, RunRecord, Settings, WaitingMessage } from "../shared/types";
+import WaitingMessages from "./WaitingMessages";
 import { api, json, toolTitle, type Action, type Page, type Shot } from "./ui";
 import { useT } from "./i18n";
 import { useStable } from "./fill";
-import { lastTabOf } from "./homeTab";
+import { lastTabOf, chatTabChange, type ChatTarget } from "./homeTab";
+import { scanTabShots } from "./events";
 type Props = {
   newChatVersion: number;
   state: AppState;
@@ -136,15 +139,15 @@ export default function Workbench({
       pickedTab.current = false;
     }
   }, [newChatVersion]);
+  const priorTarget = useRef<ChatTarget | undefined>(undefined);
   useEffect(() => {
-    // The side panel moved to another tab, or shows another chat: target the tab that chat works in,
-    // or the tab beside the panel.
-    if (homeTab === undefined) return;
-    const worked = lastTabOf(run?.events);
-    setTabId(isOpen(worked) ? worked : isOpen(homeTab) ? homeTab : undefined);
-    setManualShot(null);
-    pickedTab.current = false;
-  }, [run?.id, homeTab]);
+    const next = {runId:run?.id,homeTab,loaded:!!run?.events.length};
+    const target = chatTabChange(priorTarget.current,next,lastTabOf(run?.events),pickedTab.current,isOpen);
+    priorTarget.current = next;
+    if (!target.change) return;
+    setTabId(target.tabId);
+    if (target.reset) { setManualShot(null); pickedTab.current = false; }
+  }, [run?.id, homeTab, run?.events.length]);
   // A new tab becomes usable only once it leaves the New Tab page. Until the user picks a tab
   // themselves, a fresh chat then targets the page beside the panel.
   const pickedTab = useRef(false);
@@ -184,24 +187,9 @@ export default function Workbench({
   // Newest screenshot of each tab, from every chat this page has loaded. Chats that are not shown
   // drop their events, so remember where their screenshots are (a few numbers each, no pictures).
   const tabShots = useRef(new Map<number | "any", Shot & { time: string }>());
-  const scanned = useRef(new Map<string, number>());
+  const scanned = useRef(new Map<string, { revision: number; id: number }>());
   const lastShot = useMemo(() => {
-    for (const record of state.runs) {
-      const events = record.events;
-      const seen = scanned.current.get(record.id) ?? 0;
-      if (!events.length || events.at(-1)!.id <= seen) continue;
-      scanned.current.set(record.id, events.at(-1)!.id);
-      // Only events this scan has not seen, newest first.
-      for (let i = events.length - 1; i >= 0 && events[i].id > seen; i--) {
-        const e = events[i];
-        if (e.type !== "screenshot") continue;
-        const found = { ...(e.data as Shot), runId: record.id, eventId: e.id, time: e.time };
-        for (const key of [e.data.tabId ?? "any", "any"] as const) {
-          const known = tabShots.current.get(key);
-          if (!known || known.time < e.time) tabShots.current.set(key, found);
-        }
-      }
-    }
+    scanTabShots(state.runs, scanned.current, tabShots.current);
     let shot: (Shot & { time: string }) | undefined;
     let count = 0;
     for (const e of run?.events ?? []) {
@@ -332,7 +320,10 @@ export default function Workbench({
   }, [run?.id]);
   useEffect(() => {
     setManualShot(null);
-    if (followsBrowser.current && runShot?.tabId) setTabId(runShot.tabId);
+    if (!followsBrowser.current || pickedTab.current) return;
+    const worked = homeTab !== undefined ? lastTabOf(run?.events) : undefined;
+    if (isOpen(worked)) setTabId(worked);
+    else if (isOpen(runShot?.tabId)) setTabId(runShot!.tabId);
   }, [shots.length, run?.id]);
   useLayoutEffect(() => {
     if (follows.current && scrollRef.current)
@@ -395,8 +386,43 @@ export default function Workbench({
     });
   }
   const compactCommand = /^\/compact(?:\s+([\s\S]*))?$/i.exec(prompt.trim());
+  /** A message while Rove works: for its next step, or for when it is done. */
+  async function sendDuring(when: "now" | "next") {
+    const message = prompt.trim();
+    if (!run || !message) return;
+    await action("send", async () => {
+      const result = await api<{ id?: string; ended?: true }>(`/api/runs/${run.id}/send`, {
+        method: "POST",
+        body: json({ message, when, ...(attachments.length ? { attachments: attachmentPayload(attachments) } : {}) }),
+      });
+      if (result.ended) return void setTimeout(() => sendAfterEnd.current(), 0);
+      setPrompt("");
+      setAttachments([]);
+      follows.current = true;
+    });
+  }
+  // The task ended while the message was on its way: it is an ordinary follow-up then.
+  const sendAfterEnd = useRef(() => {});
+  sendAfterEnd.current = () => void startRun();
+  const changeWaiting = (id: string, change: "remove" | "now") =>
+    void action("waiting", async () => {
+      await api(`/api/runs/${run!.id}/waiting`, { method: "POST", body: json({ id, change }) });
+    });
+  const waitingMessages: WaitingMessage[] = busy ? chat!.events.findLast((event) => event.type === "waiting_messages")?.data.items ?? [] : [];
+  // Messages the task never got to come back to the box, to be sent or changed.
+  const ending = run && !busy ? run.events.findLast((event) => event.type === "status") : undefined;
+  const givenBack = useRef("");
+  useEffect(() => {
+    const unsent: string[] = ending?.data.unsent ?? [], key = `${run?.id}:${ending?.id}`;
+    if (!unsent.length || givenBack.current === key) return;
+    givenBack.current = key;
+    setPrompt([...unsent, prompt.trim()].filter(Boolean).join("\n\n"));
+  }, [run?.id, ending?.id]);
+  // Also in the moment after a task was started, while its start is still being confirmed.
+  const canSendDuring = busy && !question && !!prompt.trim() && (!pending || pending === "run") && !compactCommand;
   function submit() {
-    if (compactCommand && !pending) void compactChat(compactCommand[1]);
+    if (canSendDuring) void sendDuring("now");
+    else if (compactCommand && !pending) void compactChat(compactCommand[1]);
     else if (question && prompt.trim() && !pending) void answerQuestion();
     else if (canRun) startRun();
   }
@@ -449,10 +475,10 @@ export default function Workbench({
   });
   const exportRun = useStable(() => {
     void action("export-run", async () => {
-      const record = await api<RunRecord>(
-        `/api/runs/${run!.id}/export`,
+      const record = await api<string>(
+        `/api/runs/${run!.id}/export`, { rawJson: true },
       );
-      await downloadJson(record, `rove-run-${record.id}.json`);
+      await downloadText(record, `rove-run-${run!.id}.json`, "application/json");
     });
   });
   const selectModel = useStable((model: string, _context?: number, providerId?: string) => runOptions({ model, providerId }));
@@ -715,12 +741,13 @@ export default function Workbench({
           )}
         </div>
         <form
-          className="task-composer"
+          className={`task-composer ${canSendDuring ? "sending" : ""}`}
           onSubmit={(e) => {
             e.preventDefault();
             submit();
           }}
         >
+          <WaitingMessages items={waitingMessages} onChange={changeWaiting} />
           {attachments.length > 0 && (
             <div className="attachment-chips" role="group" aria-label={t("Attachments")}>
               {attachments.map((item) => (
@@ -754,7 +781,7 @@ export default function Workbench({
           <textarea
             ref={promptRef}
             aria-label={t("Task prompt")}
-            placeholder={question ? t("Answer Rove’s question…") : run ? t("Reply to Rove…") : t("Ask Rove…")}
+            placeholder={question ? t("Answer Rove’s question…") : busy ? t("Add to this task, or say what comes next…") : run ? t("Reply to Rove…") : t("Ask Rove…")}
             rows={1}
             readOnly={voiceBusy}
             value={prompt}
@@ -784,7 +811,8 @@ export default function Workbench({
                 !e.nativeEvent.isComposing
               ) {
                 e.preventDefault();
-                submit();
+                if (e.altKey && canSendDuring) void sendDuring("next");
+                else submit();
               }
             }}
           />
@@ -848,7 +876,7 @@ export default function Workbench({
             <AttachButton
               tabId={tabId}
               count={attachments.length}
-              disabled={busy || voiceBusy}
+              disabled={voiceBusy}
               onAdd={(items) => {
                 setAttachError("");
                 setAttachments([...attachments, ...items]);
@@ -867,6 +895,12 @@ export default function Workbench({
                 <ArrowUp size={18} />
               </button>
             ) : busy ? (
+              <>
+              {canSendDuring && (
+                <button className="run-button queue-message" type="button" aria-label={t("Send when done")} title={t("Send when done (Alt+Enter)")} onClick={() => void sendDuring("next")}>
+                  <ListEnd size={16} />
+                </button>
+              )}
               <button
                 className="run-button stop-generation"
                 type="button"
@@ -877,6 +911,12 @@ export default function Workbench({
               >
                 <Square size={16} fill="currentColor" />
               </button>
+              {canSendDuring && (
+                <button className="run-button" type="submit" aria-label={t("Send now")} title={t("Send now (Enter)")}>
+                  <ArrowUp size={18} />
+                </button>
+              )}
+              </>
             ) : (
               <button
                 className="run-button"

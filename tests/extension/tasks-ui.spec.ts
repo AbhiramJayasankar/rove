@@ -51,7 +51,7 @@ test("a second task can start while the first runs, and each finishes on its own
   await ui.getByRole("button", { name: "New task", exact: true }).click();
   await prompt.fill("beta task");
   await ui.getByRole("button", { name: "Run task", exact: true }).click();
-  const strip = ui.getByRole("navigation", { name: "Running tasks" });
+  const strip = ui.getByRole("navigation", { name: "Tasks" });
   await expect(strip.getByRole("button")).toHaveCount(2);
   expect((await rpc("/api/state")).activeRunIds).toHaveLength(2);
   await ui.screenshot({ path: "test-results/tasks-strip.png" });

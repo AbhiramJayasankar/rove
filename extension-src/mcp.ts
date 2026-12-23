@@ -32,6 +32,7 @@ export type McpDeps = {
 export class McpBridge {
   private socket?: WebSocket;
   private connecting = false;
+  private connectingSocket?: WebSocket;
   private scanTimer?: ReturnType<typeof setTimeout>;
   private pingTimer?: ReturnType<typeof setInterval>;
   private clients = new Map<string, McpClient>();
@@ -77,9 +78,11 @@ export class McpBridge {
       this.connecting = false;
       return this.later();
     }
+    this.connectingSocket = socket;
     let accepted = false;
     const giveUp = setTimeout(() => socket.close(), 5000);
     socket.onmessage = (event) => {
+      if (accepted ? this.socket !== socket : this.connectingSocket !== socket) return;
       let message: any;
       try {
         message = JSON.parse(String(event.data));
@@ -95,6 +98,7 @@ export class McpBridge {
         }
         accepted = true;
         this.connecting = false;
+        this.connectingSocket = undefined;
         this.socket = socket;
         if (message.client?.name) this.clients.set(String(message.client.name), { name: String(message.client.name), version: message.client.version });
         this.lastTools = JSON.stringify(this.deps.tools());
@@ -116,8 +120,8 @@ export class McpBridge {
         this.clients.clear();
         this.deps.changed(this.status());
       }
-      if (!accepted) this.connecting = false;
-      this.later();
+      if (this.connectingSocket === socket) { this.connectingSocket = undefined; this.connecting = false; }
+      if (!this.socket && !this.connecting) this.later();
     };
     socket.onerror = () => {};
   }
@@ -128,10 +132,13 @@ export class McpBridge {
 
   private disconnect() {
     clearInterval(this.pingTimer);
-    const socket = this.socket;
+    const socket = this.socket, pending = this.connectingSocket;
     this.socket = undefined;
+    this.connectingSocket = undefined;
+    this.connecting = false;
     this.clients.clear();
     socket?.close();
+    pending?.close();
     this.deps.changed(this.status());
   }
 
@@ -152,6 +159,6 @@ export class McpBridge {
     }
     this.activity = [entry, ...this.activity].slice(0, 20);
     this.deps.changed(this.status());
-    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(reply));
+    if (this.socket === socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(reply));
   }
 }

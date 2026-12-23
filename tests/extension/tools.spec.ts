@@ -123,7 +123,8 @@ test('snapshot pagination reports complete totals; a ref lasts until its page go
   const last = await action('browser_snapshot', { elementOffset: 100, elementLimit: 20, textOffset: first.textLength, textLimit: 100 });
   expect(last.elements).toHaveLength(10);
   expect(last.hasMoreElements).toBe(false);
-  expect(last.text).toBe('');
+  expect(last.text).toBe((await action('browser_snapshot', { textOffset: -100, textLimit: 100, elementLimit: 0 })).text); // Past the end: the last part.
+  expect(last.text).toHaveLength(100);
   // After a reload the same positions hold new elements: old refs are refused, never reused.
   await action('browser_history', { direction: 'reload' });
   const fresh = await action('browser_snapshot', { elementLimit: 20 });

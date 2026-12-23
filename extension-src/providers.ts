@@ -1,11 +1,13 @@
 import * as z from "zod/mini";
 import type { Settings } from "../shared/types";
 
-const profileSchema = z.object({
+export const profileSchema = z.object({
   id: z.string().check(z.minLength(1), z.maxLength(100)), name: z.string().check(z.trim(), z.minLength(1), z.maxLength(80)),
-  baseUrl: z.url().check(z.refine((value: string) => ["https:", "http:"].includes(new URL(value).protocol) && !new URL(value).username && !new URL(value).password)),
+  baseUrl: z.url().check(z.refine((value: string) => URL.canParse(value) && ["https:", "http:"].includes(new URL(value).protocol) && !new URL(value).username && !new URL(value).password)),
   model: z.string().check(z.maxLength(200)), reasoningEffort: z._default(z.string(), "default"),
 });
+export const providerProfilesSchema = z.array(profileSchema).check(z.maxLength(20));
+export const providerKeysSchema = z.record(z.string(), z.string().check(z.maxLength(10000)));
 type Profile = z.infer<typeof profileSchema>;
 export class ProviderStore {
   profiles: Profile[] = [];
@@ -13,9 +15,9 @@ export class ProviderStore {
   private keys: Record<string, string> = {};
   async init(settings: Settings, key: string) {
     const saved = await chrome.storage.local.get(["modelProviders", "modelProviderKeys", "activeModelProviderId"]);
-    const parsed = z.array(profileSchema).check(z.maxLength(20)).safeParse(saved.modelProviders);
+    const parsed = providerProfilesSchema.safeParse(saved.modelProviders);
     this.profiles = parsed.success ? parsed.data : [];
-    const keys = z.record(z.string(), z.string().check(z.maxLength(10000))).safeParse(saved.modelProviderKeys);
+    const keys = providerKeysSchema.safeParse(saved.modelProviderKeys);
     this.keys = keys.success ? keys.data : {};
     this.activeId = typeof saved.activeModelProviderId === "string" && this.profiles.some(p => p.id === saved.activeModelProviderId) ? saved.activeModelProviderId : this.profiles[0]?.id || crypto.randomUUID();
     if (!this.profiles.length) this.profiles.push({ id: this.activeId, name: new URL(settings.baseUrl).hostname.replace(/^api\./, ""), baseUrl: settings.baseUrl, model: settings.model, reasoningEffort: settings.reasoningEffort });

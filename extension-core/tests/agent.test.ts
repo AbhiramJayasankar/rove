@@ -901,7 +901,7 @@ describe("concurrent chats", () => {
     expect(ctx.engine.activeRunId).toBeNull();
   });
 
-  it("rejects a fourth run and rejects the same chat without disturbing other runs", async () => {
+  it("rejects a sixth run and rejects the same chat without disturbing other runs", async () => {
     const ctx = setup();
     const first = ctx.engine.start("first");
     const second = ctx.engine.start("second");
@@ -909,8 +909,9 @@ describe("concurrent chats", () => {
     // Even a stale terminal record must not bypass the identity check in begin().
     expect(() => ctx.engine.restart({ ...recordOf(first), status: "completed" }, "edit")).toThrow("current response");
     const third = ctx.engine.start("third");
-    expect(() => ctx.engine.start("fourth")).toThrow("Up to 3 tasks can run at once.");
-    for (const run of [first, second, third]) ctx.engine.stop(run.id);
+    const more = [ctx.engine.start("fourth"), ctx.engine.start("fifth")];
+    expect(() => ctx.engine.start("sixth")).toThrow("Up to 5 tasks can run at once.");
+    for (const run of [first, second, third, ...more]) ctx.engine.stop(run.id);
     expect(ctx.engine.activeRunIds).toEqual([]);
     await new Promise(resolve => setTimeout(resolve, 0));
   });

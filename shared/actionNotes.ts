@@ -6,6 +6,9 @@
 export const SEEN_AT = Symbol.for("rove.seenAt");
 /** On a call's arguments: the pattern of the Ask rule the user approved it for. */
 export const APPROVED_FOR = Symbol.for("rove.approvedFor");
+/** On a call's arguments: which reply of the model it was decided in. Calls of one reply were decided before any
+ *  of them had a result, so they cannot count on what those results say. */
+export const IN_REPLY = Symbol.for("rove.inReply");
 /** The address of the link a click landed on. */
 export const LINK = Symbol.for("rove.link");
 /** A tab the page itself opened, known for certain: one Rove may read without being asked to. */

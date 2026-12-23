@@ -53,6 +53,15 @@ export class Oracle {
         continue;
       }
       if (typeof result.tabId === "number") tabId ??= result.tabId;
+      if (Array.isArray(result.rows)) {
+        const found = result.rows.flatMap((row: any) =>
+          (row.controls ?? []).flatMap((line: string) => {
+            const match = /^\[(\S+)\] (\S+) ("(?:[^"\\]|\\.)*")/.exec(line);
+            return match ? [{ ref: match[1], role: match[2], name: JSON.parse(match[3]) }] : [];
+          }),
+        );
+        if (found.length) readings.push({ elements: found });
+      }
       if (!Array.isArray(result.elements)) continue;
       readings.push(result);
       frames = framesIn(content);
@@ -95,37 +104,57 @@ export class Oracle {
     this.cursors.set(task.id, index + 1);
     switch (step.tool) {
       case "navigate":
+        if (step.direction)
+          return call("browser_navigate", { tabId, direction: step.direction });
         // Rove may have opened the task's own page before the first request, and says so.
         if (index === 0 && step.path === "" && /Rove has already run browser_navigate/.test(String(messages.find((message) => message.role === "user")?.content))) return this.next(task, messages);
         return call("browser_navigate", { url: `${this.origin()}/t/${task.id}/${step.path}`, ...(tabId ? { tabId } : { newTab: true }) });
       case "snapshot":
         return call("browser_snapshot", { tabId, ...within(step.frame), ...(step.textOffset ? { textOffset: step.textOffset } : {}), ...(step.textLimit ? { textLimit: step.textLimit } : {}) });
+      case "screenshot":
+        return call("browser_screenshot", { tabId });
       case "click":
-        return call("browser_click", { tabId, ref: ref(step), ...within(step.frame) });
+        if ("x" in step)
+          return call("browser_click", { tabId, x: step.x, y: step.y, ...(step.button ? { button: step.button } : {}) });
+        return call("browser_click", { tabId, ref: ref(step), ...within(step.frame), ...(step.button ? { button: step.button } : {}) });
       case "hover":
         return call("browser_hover", { tabId, ref: ref(step), ...within(step.frame) });
       case "type":
-        return call("browser_type", { tabId, ref: ref(step), text: step.text, ...within(step.frame) });
+        return call("browser_type", { tabId, ref: ref(step), text: step.text, ...(step.clear ? { clear: true } : {}), ...within(step.frame) });
       case "select":
         return call("browser_fill_form", { tabId, ...within(step.frame), fields: [{ ref: ref(step), value: step.values }] });
       case "fill":
         return call("browser_fill_form", { tabId, ...within(step.frame), fields: step.fields.map(([name, value]) => ({ ref: ref({ name, frame: step.frame }), value })) });
       case "drag":
+        if ("fromX" in step)
+          return call("browser_drag", { tabId, fromX: step.fromX, fromY: step.fromY, toX: step.toX, toY: step.toY, ...(step.steps === undefined ? {} : { steps: step.steps }) });
         return call("browser_drag", { tabId, fromRef: ref(step.from), toRef: ref(step.to) });
       case "key":
         return call("browser_press_key", { tabId, key: step.key });
       case "scroll":
-        return call("browser_scroll", { tabId, deltaY: step.deltaY, ...(step.x === undefined ? {} : { x: step.x, y: step.y }) });
+        return call("browser_scroll", {
+          tabId,
+          ...(step.deltaY === undefined ? {} : { deltaY: step.deltaY }),
+          ...(step.x === undefined ? {} : { x: step.x, y: step.y }),
+          ...(step.until === undefined ? {} : { until: step.until }),
+        });
       case "seek": // Found: go on with the next step.
         return this.next(task, messages);
       case "wait":
         return call("browser_wait", { milliseconds: step.ms });
       case "wait_for":
-        return call("browser_wait_for", { tabId, text: step.text, timeout: 10000 });
+        return call("browser_wait_for", {
+          tabId,
+          ...(step.text === undefined ? {} : { text: step.text }),
+          ...(step.textGone === undefined ? {} : { textGone: step.textGone }),
+          timeout: 10000,
+        });
       case "dialog":
-        return call("browser_dialog", { tabId, accept: step.accept });
+        return call("browser_dialog", { tabId, accept: step.accept, ...(step.promptText === undefined ? {} : { promptText: step.promptText }) });
       case "downloads":
         return call("browser_downloads", { action: "list" });
+      case "save_file":
+        return call("browser_save_file", { filename: step.filename, content: step.content });
       case "webmcp":
         return call("browser_webmcp_call", { tabId, name: step.name, input: step.input });
       case "answer":

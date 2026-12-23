@@ -59,8 +59,7 @@ const sameStep = (a: Step, b: Step) =>
 
 /** One pass over the events. A step that did not change keeps the object it had in `before`, so it
  *  does not render again. */
-function stepsOf(events: RunEvent[], before: Step[]): Step[] {
-  const results = new Map<unknown, RunEvent>();
+export function stepsOf(events: RunEvent[], before: Step[]): Step[] {
   const responses = new Map<string, RunEvent>();
   const rejections = new Map<string, RunEvent>();
   const deltas = new Map<string, RunEvent[]>();
@@ -70,7 +69,11 @@ function stepsOf(events: RunEvent[], before: Step[]): Step[] {
     switch (e.type) {
       case "model_request": steps.push({ request: e, streamed: [], calls: [] }); break;
       case "tool_call": steps.at(-1)?.calls.push((call = { event: e })); break;
-      case "tool_result": results.set(e.data.callId, e); break;
+      case "tool_result": {
+        const item = steps.at(-1)?.calls.findLast(c => c.event.data.callId === e.data.callId && !c.result);
+        if (item) item.result = e;
+        break;
+      }
       case "model_response": responses.set(keyOf(e), e); break;
       case "model_error": {
         const key = `${e.data.step}:${e.data.attempt}`;
@@ -92,7 +95,6 @@ function stepsOf(events: RunEvent[], before: Step[]): Step[] {
     step.response = responses.get(keyOf(step.request));
     step.rejected = rejections.get(`${step.request.data.step}:${step.request.data.attempt}`);
     if (!step.response) step.streamed = deltas.get(keyOf(step.request)) ?? step.streamed;
-    for (const item of step.calls) item.result = results.get(item.event.data.callId);
     const known = before[index];
     return known && sameStep(known, step) ? known : step;
   });
@@ -411,6 +413,7 @@ export const TraceView = memo(function TraceView({
 const BLOCK = 40;
 /** From one closed record to the next, in px. Measured, as it depends on the font. */
 let recordHeight = 48;
+export function measuredTraceHeight(measured: number, height: number) { return measured > 0 && Math.abs(measured - height) > 0.01 ? measured : height; }
 /** The records of a trace. Closed ones are all equally high, so those out of sight can start as empty
  *  space of the right size: the scrollbar and the view are right from the first frame, and the
  *  records follow, nearest first, while the page stays responsive. */
@@ -442,9 +445,10 @@ function TraceList({ events, expanded, runId, scroller, follows }: {
   useLayoutEffect(() => {
     if (!missing.size || !scroller.current) return;
     const second = list.current?.querySelector(".trace-event:not([open]) + .trace-event:not([open])");
-    if (second) {
+    if (second && scroller.current.clientHeight > 0) {
       const measured = second.getBoundingClientRect().top - second.previousElementSibling!.getBoundingClientRect().top;
-      if (Math.abs(measured - height) > 0.01) setHeight((recordHeight = measured));
+      const next = measuredTraceHeight(measured, height);
+      if (next !== height) setHeight((recordHeight = next));
     }
     if (follows.current) scroller.current.scrollTop = scroller.current.scrollHeight;
     add(inView());

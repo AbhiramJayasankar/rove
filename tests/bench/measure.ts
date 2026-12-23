@@ -1,4 +1,5 @@
 // What a task cost, read from the run's own events, and the table that sums it up.
+import { formatResult } from "../../extension-core/observation";
 import { median, METRICS } from "./compare.mjs";
 
 export type Cost = {
@@ -100,4 +101,105 @@ export function costTable(outcomes: Outcome[]): string {
     row("Total", summarize(outcomes, total)),
     row("Median", summarize(outcomes, median), 1),
   ].join("\n");
+}
+
+function parseArgs(raw: unknown) {
+  if (typeof raw !== "string") return raw;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return raw;
+  }
+}
+
+/**
+ * Full per-task trace extracted from a run's events for `ROVE_BENCH_TRACES=1`.
+ * Keeps every model request's tool calls and usage, every tool call with its arguments,
+ * duration and result text as sent to the model, plan updates, notices and answer checks.
+ */
+export function traceOf(
+  events: any[],
+  meta: { id: string; round?: number; model: string; date: string; passed: boolean; status: string; answer: string; startedAt?: string },
+) {
+  const requests: any[] = [];
+  const requestByKey = new Map<string, any>();
+  const pendingCalls = new Map<string, any>();
+  const toolCalls: any[] = [];
+
+  for (const event of events) {
+    if (event.type === "model_request") {
+      const key = `${event.data.step}:${event.data.attempt}`;
+      const entry: any = {
+        step: event.data.step,
+        attempt: event.data.attempt,
+        time: event.time,
+        toolCalls: [],
+      };
+      requestByKey.set(key, entry);
+      requests.push(entry);
+    } else if (event.type === "model_response") {
+      const key = `${event.data.step}:${event.data.attempt}`;
+      let entry = requestByKey.get(key);
+      if (!entry) {
+        entry = { step: event.data.step, attempt: event.data.attempt, time: event.time, toolCalls: [] };
+        requests.push(entry);
+      }
+      entry.durationMs = event.data.durationMs;
+      if (event.data.usage !== undefined) entry.usage = event.data.usage;
+      const calls = Array.isArray(event.data.message?.tool_calls) ? event.data.message.tool_calls : [];
+      entry.toolCalls = calls.map((tc: any) => ({
+        id: tc.id,
+        name: tc.function?.name,
+        args: parseArgs(tc.function?.arguments),
+      }));
+    } else if (event.type === "model_error") {
+      const key = `${event.data.step}:${event.data.attempt}`;
+      const entry = requestByKey.get(key);
+      if (entry) entry.error = event.data.message;
+    } else if (event.type === "tool_call") {
+      pendingCalls.set(event.data.callId, event);
+    } else if (event.type === "tool_result") {
+      const start = pendingCalls.get(event.data.callId);
+      pendingCalls.delete(event.data.callId);
+      const error = event.data.error;
+      toolCalls.push({
+        callId: event.data.callId,
+        name: event.data.name ?? start?.data?.name,
+        args: start?.data?.args ?? {},
+        durationMs: start ? Date.parse(event.time) - Date.parse(start.time) : null,
+        resultText: error ? JSON.stringify({ error }) : formatResult(event.data.result),
+        ...(error ? { error } : {}),
+      });
+    }
+  }
+
+  // Record any tool call that never finished (e.g. stopped/stalled run).
+  for (const start of pendingCalls.values()) {
+    toolCalls.push({
+      callId: start.data.callId,
+      name: start.data.name,
+      args: start.data.args ?? {},
+      durationMs: null,
+      resultText: "",
+      incomplete: true,
+    });
+  }
+
+  return {
+    format: 1,
+    kind: "rove-bench-trace",
+    id: meta.id,
+    ...(meta.round ? { round: meta.round } : {}),
+    model: meta.model,
+    date: meta.date,
+    passed: meta.passed,
+    status: meta.status,
+    answer: meta.answer,
+    ...costOf(events, meta.startedAt),
+    requests,
+    toolCalls,
+    plans: events.filter((event) => event.type === "plan").map((event) => ({ time: event.time, callId: event.data.callId, steps: event.data.steps })),
+    notices: events.filter((event) => event.type === "notice").map((event) => ({ time: event.time, ...event.data })),
+    answerChecks: events.filter((event) => event.type === "answer_check").map((event) => ({ time: event.time, ...event.data })),
+  };
 }

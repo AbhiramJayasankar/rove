@@ -5,7 +5,7 @@ import { publicEvent } from "../shared/runEvents";
 import { ModelCatalogue, effectiveSettings } from "../extension-core/catalogue";
 import { BUILTIN_TOOLS, getTools } from "../extension-core/tools";
 import { getModelTools, resolveCall } from "../extension-core/surface";
-import { APPROVED_FOR, LINK, OPENED_BY_PAGE } from "../shared/actionNotes";
+import { APPROVED_FOR, IN_REPLY, LINK, OPENED_BY_PAGE } from "../shared/actionNotes";
 import { formatPageLogs, formatSnapshot, formatTabs, isPageLogs, isSnapshot, isTabList, screenshotNote } from "../extension-core/observation";
 import { injectionWarning } from "../extension-core/guards";
 import { runReport, taskState } from "../extension-core/report";
@@ -21,24 +21,26 @@ import type {
 } from "../shared/types";
 import { webSearch, SEARCH_PROVIDERS, SEARCH_PROVIDER_IDS, type SearchProvider } from "../extension-core/search";
 import { hostOf, ruleFor } from "../shared/siteRules";
-import { ExtensionStore } from "./store";
+import { ExtensionStore, exportJsonParts } from "./store";
 import { Scheduler } from "./schedules";
+import { UPDATE_ALARM, Updates, versionInFolder } from "./update";
 import { McpBridge, MCP_ALARM, MCP_PORT, type McpClient } from "./mcp";
 import type { Schedule } from "../extension-core/schedule";
-import { ProviderStore } from "./providers";
+import { ProviderStore, providerProfilesSchema, providerKeysSchema } from "./providers";
 import { settingsSchema, normalizeSettings } from "./validation";
 import * as schemas from "./schemas";
 import { BACKUP_FORMAT } from "./schemas";
 import {
-  perform,
+  perform as performBrowser,
   listTabs,
   detachAll,
   releaseTab,
-  prepareRun,
+  prepareRun as prepareBrowserRun,
   configureBrowser,
   groupTab,
   forgetGroup,
   setNotifier,
+  controlsTabs,
   hasPendingDialogs,
   recoverSessions,
   isBlankPage,
@@ -55,6 +57,7 @@ chrome.action.onClicked.addListener((tab) => {
 // Registered at start-up too, so an alarm or a notification click that wakes the worker is handled.
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === MCP_ALARM) void ready.then(() => mcp.scan()).catch(() => {});
+  else if (alarm.name === UPDATE_ALARM) void ready.then(() => updates.check()).catch(() => {});
   else void ready.then(() => scheduler.onAlarm(alarm.name)).catch(() => {});
 });
 chrome.notifications?.onClicked.addListener((notificationId) => {
@@ -89,11 +92,23 @@ let admissions = 0;
 const admitting = new Set<string>();
 // Leases are deliberately not persisted: restart fails every interrupted run.
 const tabLeases = new Map<number, string>();
+const mcpBatchTabs = new Map<number, symbol>();
 let settingsQueue = Promise.resolve();
 function changeSettings<T>(job: () => Promise<T>): Promise<T> {
   const result = settingsQueue.then(job);
   settingsQueue = result.then(() => {}, () => {});
   return result;
+}
+let creatingBlankTabs = 0;
+async function withBlankCreation<T>(creating: boolean, job: () => Promise<T>): Promise<T> {
+  if (creating) creatingBlankTabs++;
+  try { return await job(); } finally { if (creating) creatingBlankTabs--; }
+}
+function perform(...args: Parameters<typeof performBrowser>) {
+  return withBlankCreation(args[0] === "browser_navigate" && !!(args[1] as Record<string, unknown> | undefined)?.newTab, () => performBrowser(...args));
+}
+function prepareRun(...args: Parameters<typeof prepareBrowserRun>) {
+  return withBlankCreation(true, () => prepareBrowserRun(...args));
 }
 let tabs: BridgeStatus["tabs"] = [];
 // Browser work runs in lanes: one action at a time in each tab, different tabs side by side. Work
@@ -151,6 +166,7 @@ function leaseFor(runId?: string, signal?: AbortSignal) {
   };
 }
 function claimTab(tabId: number, runId?: string) {
+  if (mcpBatchTabs.has(tabId)) throw new Error("A connected app has a batch running in this tab.");
   const owner = tabLeases.get(tabId);
   if (owner && owner !== runId && (engine.isActive(owner) || admitting.has(owner)))
     throw new Error(runId
@@ -181,6 +197,8 @@ function bindTabChat(tabId: number, runId: string | null) {
 }
 chrome.tabs.onRemoved.addListener((tabId) => {
   bindTabChat(tabId, null);
+  mcpBatchTabs.delete(tabId);
+  for (const [client, id] of mcpTabs) if (id === tabId) mcpTabs.delete(client);
   recentActions.delete(tabId);
   openedTabs.delete(tabId);
   surelyOpened.delete(tabId);
@@ -231,8 +249,11 @@ function openerOf(tab: chrome.tabs.Tab): number | undefined {
   const live = (recent?: RecentAction) => !!recent && recent.until >= now && engine.isActive(recent.runId);
   // Chrome's opener is not always the page that opened the tab (a tab Rove created reports the tab
   // that was active then), so a mismatch falls through to the timing rule.
+  const url = tab.pendingUrl || tab.url;
+  // Chrome may report the active tab as opener even for tabs created by Rove or the user.
+  if ((isBlankPage(url) && url !== "about:blank") || (creatingBlankTabs && (!url || isBlankPage(url)))) return undefined;
   if (typeof tab.openerTabId === "number" && live(recentActions.get(tab.openerTabId))) return tab.openerTabId;
-  if (isBlankPage(tab.pendingUrl || tab.url)) return undefined;
+  if (isBlankPage(url)) return undefined;
   let best: number | undefined;
   for (const [tabId, recent] of recentActions)
     if (live(recent) && recent.windowId === tab.windowId && (best === undefined || recent.started > recentActions.get(best)!.started))
@@ -282,7 +303,7 @@ async function releaseRun(runId: string) {
   }
 }
 async function cleanupIdleBrowser() {
-  if (Date.now() - mcpLastAction < MCP_IDLE_MS) return;
+  if (working || mcpBatchTabs.size || Date.now() - mcpLastAction < MCP_IDLE_MS) return;
   if (!engine.activeRunIds.length && admissions === 0 && !hasPendingDialogs()) {
     await detachAll();
     tabLeases.clear();
@@ -323,15 +344,26 @@ function ruleRefusal(url: string, approvedPattern?: string): Error | undefined {
   if (rule?.action === "ask" && rule.pattern !== approvedPattern) return new Error(`This is now on ${host}. The user's site rules say to ask before acting on or reading that site, so nothing was done there. If the task needs it, call the tool again: the user is asked then.`);
   return undefined;
 }
+/** What only a task's own model can use: a connected app has its own ways to ask, plan and start tasks. */
+const AGENT_ONLY = ["ask_user", "update_plan", "start_task"];
+const MAX_STARTED = 5;
+/** A task that another one starts for the user. It has a chat and a tab of its own, and ends in the row of tasks. */
+async function startTask(parent: string, prompt: string) {
+  const runs = store.summaries().filter((run) => run.startedBy === parent && engine.isActive(run.id));
+  if (runs.length >= MAX_STARTED) throw new Error("This task has started enough others. Wait until one is done.");
+  const run = await route("/api/runs", "POST", { prompt, tabId: null }, false, undefined, { startedBy: parent });
+  return { started: true, runId: run.id, message: "The task is running on its own. The user sees it in Rove and gets its answer there; carry on with yours." };
+}
 function transportForRun(runId?: string): BrowserTransport {
   return {
     status: () => ({ connected: true, browser: "Chrome", tabs: tabsFor(runId) }),
     execute: (action, args, signal) => {
+      if (action === "start_task") return startTask(runId ?? "", String(args.prompt));
       // Web search talks to a search API, not the browser, so it does not wait for browser work.
       if (action === "web_search") return runWebSearch(args, signal);
       const job = async () => {
         signal?.throwIfAborted();
-        await store.flush();
+        await store.flush(runId);
         signal?.throwIfAborted();
         if (runId && !engine.isActive(runId)) throw new Error("Run is not active.");
         let actual = args;
@@ -353,7 +385,7 @@ function transportForRun(runId?: string): BrowserTransport {
           const approved = (args as any)[APPROVED_FOR];
           result = await perform(action, actual, leaseFor(runId, signal), !!runId, {
             signal,
-            ...(runId ? { refusal: (url: string) => ruleRefusal(url, approved) } : {}),
+            ...(runId ? { refusal: (url: string) => ruleRefusal(url, approved), reply: `${runId}:${(args as any)[IN_REPLY]}` } : {}),
           });
         } finally {
           if (tracked && recentActions.get(target!) === tracked) tracked.until = Date.now() + OPENED_TAB_WINDOW_MS;
@@ -389,7 +421,8 @@ function transportForRun(runId?: string): BrowserTransport {
         working++; // Still busy, so the browser is not let go meanwhile.
         return job().finally(() => { working--; });
       }
-      return enqueue(job, action === "browser_navigate" && !args.newTab && !Number.isInteger(args.tabId) ? undefined : lanesFor(action, Number.isInteger(args.tabId) ? Number(args.tabId) : undefined));
+      const names = action === "browser_navigate" && !args.newTab && !Number.isInteger(args.tabId) ? undefined : lanesFor(action, Number.isInteger(args.tabId) ? Number(args.tabId) : undefined);
+      return enqueue(job, names && runId ? [...names, `run:${runId}`] : names);
     },
   };
 }
@@ -399,7 +432,7 @@ const engine = new AgentEngine({
   transportForRun,
   getSettings: () => structuredClone(store.settings),
   getApiKey: () => apiKey,
-  checkpoint: () => store.flush(),
+  checkpoint: (runId) => store.flush(runId),
   resolveModel: (settings, key, signal) =>
     catalogue.resolve(settings, key, signal),
   learnContextBudget: (settings, key, budget, maxImages) => {
@@ -409,6 +442,8 @@ const engine = new AgentEngine({
   emit: (runId, event) => {
     // Pages fetch pictures when they show them; the stream carries only a marker.
     broadcast("event", { runId, event: publicEvent(event) });
+    if (scheduler.owns(runId) && event.type === "user_question") scheduler.onRunStatus(runId, "awaiting_user", String(event.data.question ?? ""));
+    if (scheduler.owns(runId) && event.type === "approval_required") scheduler.onRunStatus(runId, "awaiting_approval");
     if (event.type === "status") {
       if (engine.activeRunIds.length) {
         // New Tab mode has no debugger until the model opens a destination.
@@ -424,10 +459,14 @@ const engine = new AgentEngine({
         id: runId,
         status: event.data.status,
         updatedAt: event.time,
+        ...(event.data.unseen === undefined ? {} : { unseen: event.data.unseen }),
         activeRunIds: engine.activeRunIds,
         activeRunId: engine.activeRunId,
       });
-      if (scheduler.owns(runId)) void runSummary(runId, event.data.status, event.data.message).then((summary) => scheduler.onRunStatus(runId, event.data.status, summary));
+      if (scheduler.owns(runId) && event.data.status !== "awaiting_approval") {
+        if (["completed", "failed", "stopped"].includes(event.data.status)) void runSummary(runId, event.data.status, event.data.message).then(summary => scheduler.onRunStatus(runId, event.data.status, summary));
+        else scheduler.onRunStatus(runId, event.data.status);
+      }
       if (["completed", "failed", "stopped"].includes(event.data.status)) {
         queueMicrotask(() => {
           void enqueue(async () => {
@@ -464,8 +503,15 @@ function clip(text: string, length = 240) {
   const flat = text.replace(/\s+/g, " ").trim();
   return flat.length > length ? `${flat.slice(0, length - 1)}…` : flat;
 }
+/** Starts Rove again from its folder. Which chat belongs to which tab lives only as long as Rove runs, so it is
+ *  put aside for the new version. */
+async function restart() {
+  await chrome.storage.local.set({ [TAB_CHATS_KEY]: tabChats });
+  chrome.runtime.reload();
+}
+const updates = new Updates({ idle: () => !engine.activeRunIds.length && !admissions && !ports.size && !controlsTabs(), restart: () => void restart() });
 const scheduler = new Scheduler({
-  startRun: (prompt) => route("/api/runs", "POST", { prompt, tabId: null }),
+  startRun: (prompt, register) => route("/api/runs", "POST", { prompt, tabId: null }, false, register),
   guideFor: async (runId) => {
     const run = await store.getRun(runId);
     return run?.status === "completed" ? scheduleGuide(run.events, run.updatedAt) : undefined;
@@ -560,9 +606,10 @@ async function mcpBatch(args: Record<string, any>, client: McpClient) {
   if (!Array.isArray(calls) || !calls.length || calls.length > BATCH_LIMIT) throw new Error(`calls must be a list of 1 to ${BATCH_LIMIT} {tool, args} entries.`);
   const parts: string[] = [], images: string[] = [];
   // The batch's own current tab: another call of the same app may move on to another one meanwhile.
-  const own: { tab?: number } = { tab: mcpTabs.get(client.name) };
+  const own = { tab: mcpTabs.get(client.name), id: Symbol(`batch ${crypto.randomUUID()}`) };
   const replaced = new Set<number | undefined>(); // Tabs whose page changed since the batch began.
   let failed = false;
+  try {
   for (const [index, call] of calls.entries()) {
     const tool = String(call?.tool ?? "");
     try {
@@ -589,6 +636,7 @@ async function mcpBatch(args: Record<string, any>, client: McpClient) {
     }
   }
   return { mcpText: parts.join("\n"), mcpImages: images, ...(failed ? { mcpError: true } : {}) };
+  } finally { for (const [tabId, owner] of mcpBatchTabs) if (owner === own.id) mcpBatchTabs.delete(tabId); }
 }
 /** Connected apps pay for every character they are sent, so opening a page returns only what it is
  *  unless the app asks to read it too. Rove's own agent always gets the snapshot. */
@@ -631,7 +679,7 @@ function describeForApp(name: string, description: string) {
 function mcpTools() {
   const settings = store.settings;
   const browser = settings.mcpBrowserTools
-    ? getModelTools(settings).filter((tool) => tool.name !== "ask_user" && tool.name !== "update_plan").map((tool) => ({
+    ? getModelTools(settings).filter((tool) => !AGENT_ONLY.includes(tool.name)).map((tool) => ({
         name: tool.name,
         description: tool.name === "browser_navigate"
           ? `${tool.description.replace(" Returns a snapshot of the page, so no separate browser_snapshot is needed.", "")} Returns the tab, final URL, title and the start of the text; pass snapshot:true to also get the page's elements and text in the same call.`
@@ -711,13 +759,13 @@ async function taskReport(runId: string, waitSeconds: number) {
     report: runReport(run, engine.isActive(runId)),
   };
 }
-async function mcpCall(tool: string, args: Record<string, any>, client: McpClient, own?: { tab?: number }) {
+async function mcpCall(tool: string, args: Record<string, any>, client: McpClient, own?: { tab?: number; id: symbol }) {
   const settings = store.settings;
   if (RUN_TOOLS.some((item) => item.name === tool)) {
     if (!settings.mcpRunTasks) throw new Error("Rove's settings do not let connected apps start Rove tasks.");
     if (tool === "rove_run_task") {
       const prompt = schemas.taskText.parse(args.prompt);
-      const run = await route("/api/runs", "POST", { prompt, tabId: null });
+      const run = await route("/api/runs", "POST", { prompt, tabId: null }, false, undefined, { quiet: true });
       return taskReport(run.id, Number.isFinite(args.waitSeconds) ? Number(args.waitSeconds) : 120);
     }
     if (tool === "rove_list_tasks") {
@@ -762,7 +810,7 @@ async function mcpCall(tool: string, args: Record<string, any>, client: McpClien
   const { snapshot: wanted, ...rest } = args;
   const wantsSnapshot = wanted === true;
   ({ name: tool, args } = resolveCall(tool, tool === "browser_navigate" && typeof wanted === "boolean" ? rest : args));
-  const definition = getTools(settings).find((item) => item.name === tool && item.name !== "ask_user" && item.name !== "update_plan");
+  const definition = getTools(settings).find((item) => item.name === tool && !AGENT_ONLY.includes(item.name));
   if (!definition) throw new Error(`${tool} is not available. It may be switched off in Rove's settings.`);
   const actual: Record<string, any> = { ...args };
   const remembered = own ? own.tab : mcpTabs.get(client.name);
@@ -786,12 +834,20 @@ async function mcpCall(tool: string, args: Record<string, any>, client: McpClien
   try {
     const result: any = await enqueue(() => perform(tool, pictureScale === undefined ? actual : { ...actual, scale: pictureScale }, (tabId: number, info?: { created?: boolean }) => {
       if (busyWithAnotherRun(tabId)) throw new Error(`A Rove task is working in tab ${tabId}. Use another tab, or newTab:true.`);
+      const batchOwner = mcpBatchTabs.get(tabId);
+      if (batchOwner && batchOwner !== own?.id) throw new Error("Another connected app batch is working in this tab.");
+      if (own) mcpBatchTabs.set(tabId, own.id);
       if (info?.created) void groupTab(`mcp:${client.name}`, tabId);
-    }, !MCP_NO_TAB.has(tool), { refusal: mcpRefusal }), lanesFor(tool, Number.isInteger(actual.tabId) && !actual.newTab ? actual.tabId : undefined));
+    }, !MCP_NO_TAB.has(tool), { refusal: mcpRefusal, reply: own?.id }), lanesFor(tool, Number.isInteger(actual.tabId) && !actual.newTab ? actual.tabId : undefined));
     const used = result && typeof result === "object" && Number.isInteger(result.tabId) ? result.tabId : Number.isInteger(actual.tabId) ? actual.tabId : undefined;
     if (used !== undefined) {
-      mcpTabs.set(client.name, used);
-      if (own) own.tab = used;
+      if (tool === "browser_close_tab") {
+        for (const [name, id] of mcpTabs) if (id === used) mcpTabs.delete(name);
+        if (own && own.tab === used) own.tab = undefined;
+      } else {
+        mcpTabs.set(client.name, used);
+        if (own) own.tab = used;
+      }
     }
     if (tool === "browser_tabs") tabs = result;
     // A redirect or a click can land on a site other than the one the rule was checked for.
@@ -865,7 +921,9 @@ const ready = (async () => {
   await chrome.storage.session.remove("apiKey");
   const savedSearchKeys = searchKeysSchema.safeParse((await chrome.storage.local.get(SEARCH_KEYS_STORAGE_KEY))[SEARCH_KEYS_STORAGE_KEY]);
   searchKeys = savedSearchKeys.success ? savedSearchKeys.data : {};
-  const savedTabChats = (await chrome.storage.session.get(TAB_CHATS_KEY))[TAB_CHATS_KEY];
+  const keptTabChats = (await chrome.storage.local.get(TAB_CHATS_KEY))[TAB_CHATS_KEY];
+  if (keptTabChats) await chrome.storage.local.remove(TAB_CHATS_KEY);
+  const savedTabChats = (await chrome.storage.session.get(TAB_CHATS_KEY))[TAB_CHATS_KEY] ?? keptTabChats;
   if (savedTabChats && typeof savedTabChats === "object") {
     const open = new Set((await chrome.tabs.query({})).map((tab) => String(tab.id)));
     tabChats = Object.fromEntries(
@@ -891,6 +949,7 @@ const ready = (async () => {
   const savedPort = Number((await chrome.storage.local.get(MCP_PORT_KEY))[MCP_PORT_KEY]);
   if (Number.isInteger(savedPort) && savedPort >= 1024 && savedPort <= 65535) mcpPort = savedPort;
   await mcp.refresh();
+  await updates.watch();
 })();
 function state(): AppState {
   return {
@@ -934,7 +993,7 @@ function reserveAdmission(runId: string) {
     throw new Error("Stop the current response before continuing this chat.");
   // Connection probes also hold idle cleanup, but do not consume a task slot.
   if (engine.activeRunIds.length + admitting.size >= MAX_CONCURRENT_RUNS)
-    throw new Error("Up to 3 tasks can run at once.");
+    throw new Error(`Up to ${MAX_CONCURRENT_RUNS} tasks can run at once.`);
   admitting.add(runId);
   admissions++;
 }
@@ -1005,12 +1064,14 @@ async function restore(body: unknown) {
   const values = Object.fromEntries(Object.entries(input.storage).filter(([key]) => allowed.has(key)));
   // Reject a backup the worker could not start from, before anything is written.
   try {
-    normalizeSettings(values.settings);
+    if ("settings" in values) values.settings = normalizeSettings(values.settings);
   } catch {
     throw new Error("This backup's settings are not valid for this version of Rove.");
   }
   if (values[SEARCH_KEYS_STORAGE_KEY] !== undefined && !searchKeysSchema.safeParse(values[SEARCH_KEYS_STORAGE_KEY]).success)
     throw new Error("This backup's web search keys are not valid.");
+  if ("modelProviderKeys" in values && !providerKeysSchema.safeParse(values.modelProviderKeys).success) throw new Error("This backup's provider keys are not valid.");
+  if ("modelProviders" in values && !providerProfilesSchema.safeParse(values.modelProviders).success) throw new Error("This backup's providers are not valid.");
   // A backup without keys keeps the keys saved here, but only for the same provider at the same
   // address: a key must never follow a provider whose address the backup changed.
   const current = await chrome.storage.local.get(["modelProviders", "modelProviderKeys", "activeModelProviderId", "voiceSettings"]);
@@ -1025,19 +1086,32 @@ async function restore(body: unknown) {
   }
   if (!(API_KEY_STORAGE_KEY in values)) {
     const active = String(values.activeModelProviderId ?? current.activeModelProviderId ?? "");
-    values[API_KEY_STORAGE_KEY] = (values.modelProviderKeys as Record<string, string>)[active] ?? "";
+    const profiles: any[] = Array.isArray(values.modelProviders) ? values.modelProviders : Array.isArray(current.modelProviders) ? current.modelProviders : [];
+    const profile = profiles.find(p => p?.id === active) ?? profiles[0];
+    const keys = values.modelProviderKeys as Record<string, string>;
+    const destination = values.settings === undefined ? store.settings.baseUrl : normalizeSettings(values.settings).baseUrl;
+    if (profile && !sameOrigin(profile.baseUrl, destination)) delete keys[profile.id];
+    values[API_KEY_STORAGE_KEY] = profile && sameOrigin(profile.baseUrl, destination) ? keys[profile.id] ?? "" : "";
   }
   if (!("voiceApiKey" in values) && values.voiceSettings !== undefined && !sameOrigin((current.voiceSettings as any)?.baseUrl, (values.voiceSettings as any)?.baseUrl))
     values.voiceApiKey = "";
   await chrome.storage.local.set(values);
 }
-async function route(path: string, method: string, body: any, settingsLocked = false): Promise<any> {
+async function route(path: string, method: string, body: any, settingsLocked = false, onStart?: (id: string) => void, origin?: Pick<RunRecord, "startedBy" | "quiet">): Promise<any> {
   const url = new URL(path, "https://rove.invalid");
   path = url.pathname;
   if (!settingsLocked && ((method === "PUT" && ["/api/settings", "/api/approval-mode", "/api/run-options"].includes(path)) ||
-      (path === "/api/providers" && ["POST", "PUT", "DELETE"].includes(method))))
+      (path === "/api/providers" && ["POST", "PUT", "DELETE"].includes(method)) ||
+      (method === "POST" && path === "/api/backup")))
     return changeSettings(() => route(path, method, body, true));
   if (method === "GET" && path === "/api/state") return state();
+  if (path === "/api/update" && method === "GET") return { version: (await versionInFolder())?.version ?? null };
+  if (path === "/api/update" && method === "POST") {
+    if (engine.activeRunIds.length || admissions) throw new Error("Wait until the running tasks are done, or stop them first.");
+    if (!(await versionInFolder())) throw new Error("There is no other version in Rove's folder.");
+    setTimeout(() => void restart(), 100); // After the answer.
+    return { ok: true };
+  }
   if (method === "GET" && path === "/api/health")
     return { ok: true, version: "2.0.0", runtime: "chrome-extension" };
   if (method === "GET" && path === "/api/tabs") {
@@ -1192,11 +1266,16 @@ async function route(path: string, method: string, body: any, settingsLocked = f
   if (method === "GET" && path === "/api/backup") return backup(url.searchParams.get("keys") === "1");
   if (method === "POST" && path === "/api/backup") {
     if (engine.activeRunIds.length || admissions) throw new Error("Stop the active tasks before restoring settings.");
-    await restore(body);
-    await loadSavedState();
-    const result = settingsResult();
-    broadcast("settings", result);
-    return { ok: true, ...result };
+    admissions++;
+    try {
+      await restore(body);
+      await loadSavedState();
+      await mcp.refresh();
+      mcp.toolsChanged();
+      const result = settingsResult();
+      broadcast("settings", result);
+      return { ok: true, ...result };
+    } finally { admissions--; }
   }
   if (method === "GET" && path === "/api/mcp") return { token: mcpToken, port: mcpPort, ...mcp.status() };
   if (method === "PUT" && path === "/api/mcp/port") {
@@ -1209,7 +1288,7 @@ async function route(path: string, method: string, body: any, settingsLocked = f
   if (method === "POST" && path === "/api/mcp/token") {
     mcpToken = newToken();
     await chrome.storage.local.set({ [MCP_TOKEN_KEY]: mcpToken });
-    await mcp.refresh();
+    await mcp.refresh(true);
     return { token: mcpToken };
   }
   if (method === "GET" && path === "/api/schedules") return scheduler.schedules;
@@ -1222,7 +1301,7 @@ async function route(path: string, method: string, body: any, settingsLocked = f
   if (method === "POST" && path === "/api/browser") {
     const input = schemas.browserAction.parse(body);
     const definition = BUILTIN_TOOLS.find((tool) => tool.name === input.action);
-    if (!definition || input.action === "ask_user" || input.action === "update_plan")
+    if (!definition || AGENT_ONLY.includes(input.action))
       throw new Error("Unknown browser action.");
     const validation = new Validator(definition.parameters).validate(
       input.args,
@@ -1250,7 +1329,8 @@ async function route(path: string, method: string, body: any, settingsLocked = f
       // Snapshot settings and key only after any concurrent picker commit finishes.
       const run = await changeSettings(async () => {
         if (!store.settings.model.trim()) throw new Error("Choose a model in settings first.");
-        const run = engine.start(input.prompt, selected.tabId, runId, input.attachments);
+        onStart?.(runId);
+        const run = engine.start(input.prompt, selected.tabId, runId, input.attachments, origin);
         endAdmission(runId); reserved = false;
         return run;
       });
@@ -1271,7 +1351,7 @@ async function route(path: string, method: string, body: any, settingsLocked = f
     return { dataUrl };
   }
   const match = path.match(
-    /^\/api\/runs\/([^/]+)(?:\/(export|stop|approval|reply|messages|compact))?$/,
+    /^\/api\/runs\/([^/]+)(?:\/(export|stop|approval|reply|messages|compact|send|waiting|seen))?$/,
   );
   if (match) {
     const [, id, action] = match;
@@ -1366,7 +1446,22 @@ async function route(path: string, method: string, body: any, settingsLocked = f
       const full = await store.withImages(run, run.events.filter((event) => event.data?.image).map((event) => event.id));
       return { ...full, events: expandedRequests(full.events) };
     }
-    if (method === "POST" && action === "stop") engine.stop(id);
+    if (method === "POST" && action === "send") {
+      const input = schemas.duringMessage.parse(body);
+      if (!engine.isActive(id)) return { ended: true }; // It has just finished: the page sends it as a follow-up.
+      const item = engine.send(id, input.message, input.when, input.attachments);
+      await store.flush(id);
+      return item;
+    }
+    if (method === "POST" && action === "seen") {
+      await store.markSeen(id);
+      broadcast("seen", { id });
+      return { ok: true };
+    }
+    if (method === "POST" && action === "waiting") {
+      const input = schemas.changeWaiting.parse(body);
+      engine.changeWaiting(id, input.id, input.change);
+    } else if (method === "POST" && action === "stop") engine.stop(id);
     else if (method === "POST" && action === "approval") {
       const input = schemas.approval.parse(body);
       engine.approve(id, input.approvalId, input.approved);
@@ -1436,6 +1531,17 @@ chrome.runtime.onConnect.addListener((port) => {
             !request.path.startsWith("/api/")
           )
             throw new Error("Invalid operation.");
+          const exported = request.method === "GET" || request.method === undefined ? new URL(request.path, "https://rove.invalid").pathname.match(/^\/api\/runs\/([^/]+)\/export$/) : null;
+          if (exported) {
+            const run = await store.getRun(exported[1]);
+            if (!run) throw new Error("Task not found.");
+            for await (const part of exportJsonParts(run, (id, eventId) => store.image(id, eventId))) {
+              if (disconnected) return;
+              for (let offset = 0; offset < part.length && !disconnected; offset += 1_000_000) post({ type: "chunk", data: part.slice(offset, offset + 1_000_000) });
+            }
+            post({ type: "end" });
+            return;
+          }
           const value = await route(
             request.path,
             request.method || "GET",

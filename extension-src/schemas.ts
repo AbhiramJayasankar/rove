@@ -137,6 +137,9 @@ export const newRun = z.object({
   reuseTabId: z.optional(positiveInt()),
   attachments,
 });
+/** A message for a task that is running. */
+export const duringMessage = z.object({ message: taskText, when: z._default(z.enum(["now", "next"]), "now"), attachments });
+export const changeWaiting = z.object({ id: text(100), change: z.enum(["remove", "now"]) });
 export const newMessage = z.object({
   message: taskText,
   editMessageId: z.optional(z.int().check(z.nonnegative())),

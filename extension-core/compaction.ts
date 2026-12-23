@@ -9,6 +9,8 @@
  *   tool calls, their results and screenshots) and anything after it.
  */
 
+import { keepWhole, wholeSnapshots } from "./observation";
+
 /** Messages that start with this are Rove's notes on earlier history (see context.ts). */
 export const CHECKPOINT_MARKER = "[Rove context checkpoint]";
 /** Ends the summary inside a checkpoint; older-step notes added later go after it. */
@@ -55,7 +57,8 @@ const clip = (text: string, max: number) =>
  *  task, the end the latest state). */
 export function transcriptOf(messages: readonly any[], maxChars: number): string {
   const lines: string[] = [];
-  for (const message of messages) {
+  // Written out: a snapshot that names lines of an earlier one could name some that are clipped here.
+  for (const message of wholeSnapshots(messages)) {
     if (message.role === "assistant") {
       const content = textOf(message.content).trim();
       if (content) lines.push(`ASSISTANT: ${clip(content, 6000)}`);
@@ -116,9 +119,10 @@ export function summaryMessage(summary: string, trigger: CompactionTrigger, late
   };
 }
 
-/** The chat with the summary in place of the range. Messages are reused, never edited. */
+/** The chat with the summary in place of the range. Messages are reused, never edited; one that names
+ *  lines of a snapshot in the range is replaced by a copy with those lines written out. */
 export function applyCompaction(messages: readonly any[], range: { start: number; end: number }, summary: any): any[] {
-  return [...messages.slice(0, range.start), summary, ...messages.slice(range.end)];
+  return [...messages.slice(0, range.start), summary, ...keepWhole(messages.slice(range.start, range.end), messages.slice(range.end))];
 }
 
 /** What the user wrote in a message, without pictures. */

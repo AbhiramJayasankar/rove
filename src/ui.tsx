@@ -164,6 +164,7 @@ export function toolTitle(
     browser_evaluate: "Run page script",
     browser_cdp: "Run browser command",
     ask_user: "Ask a question",
+    start_task: args.prompt ? t("Start a task: {name}", { name: String(args.prompt).slice(0, 80) }) : "Start another task",
   };
   return titles[name] ? t(titles[name]) : name;
 }

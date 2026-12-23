@@ -2,6 +2,36 @@ const e=`# Changelog
 
 Rove follows [semantic versioning](https://semver.org). The version lives in \`package.json\`; the build copies it into the extension manifest and the app.
 
+## 2.17.0 - 2026-12-23
+
+Talk to Rove while it works, let one task start another, and see at a glance what has finished. Underneath, tasks take fewer steps: on our 45 benchmark tasks 16% fewer model requests and 28% fewer input tokens than 2.16, and clicks are checked much more strictly.
+
+### Added
+- **Send messages while a task runs.** Enter sends one right away: Rove takes it into account at its next step and carries on. Alt+Enter, or the button beside it, leaves one for when the task is done; it then goes on by itself. Waiting messages stand above the message box, where you can send them now or take them back.
+- **Stop, add something, and Rove carries on** with the task it was doing instead of treating your message as a new one. Messages it had not got to come back to the box.
+- **A task can start another one.** Ask for it ("carry on, and start a separate task that compares the desks") and it runs in a chat and a tab of its own. A started task cannot start more, and asks before anything that buys, sends, posts or deletes.
+- **Finished tasks stay in the row at the top** until you open them or dismiss them, also after Chrome restarts. Up to five tasks run at once, instead of three.
+- **Scroll until found:** \`browser_scroll\` with \`until\` goes on until a row holds all the given words, also in lists that load as they go, and returns that row with its buttons.
+- **Searching a page's text:** a \`query\` in \`browser_snapshot\` finds text lines as well as controls. A negative \`textOffset\` reads a page from its end.
+- **Several keys in one call,** such as \`ArrowDown*3 Enter\`.
+- **Dates in one step:** \`browser_fill_form\` takes a date as \`2027-02-27\` and works the site's own calendar with it, turning months, using year menus and pressing "Apply" where needed. It checks what the field shows afterwards, names the free days when a day is blocked, and types the date in the form a text field asks for.
+- **New versions load by themselves.** After you put a newer version in Rove's folder, Rove restarts with it as soon as it has nothing to do and no Rove page is open. With one open, it shows a "Restart Rove" button instead. A version that asks for more permissions always waits for you.
+
+### Changed
+- **Results say what an action did, so the model need not look again.** Controls that changed come with their refs and states, not only new ones; "Searching…" is waited out for up to 3 seconds; a form that comes back to its own address counts as a new page; a wait, an answered dialog and a scroll report what came of them; a click by coordinates says what it hit.
+- **In long tasks a page is not sent again:** a new read names the lines that an earlier one already shows. On long tasks with ordinary pages that is more than half of the input.
+- **One set of rules for the model instead of two that repeated each other,** and shorter tool descriptions. A test proves that every tool, option and value can still be reached.
+- **The answer check runs only when something is left open:** an action without a visible effect, an error, an unfinished plan or many steps.
+- **Names, roles and states of controls match Chrome's own accessibility tree,** apart from 27 listed cases where another choice serves a model better.
+- A Rove page that shows a chat stays on it when another task starts.
+
+### Fixed
+- **Clicks on the wrong thing.** A list that reuses its rows could get a click meant for another item, also when two calls of one reply followed each other; a control clipped by a scrolling box or covered by something around its frame was reported as clicked although nothing was hit; clicks in scaled or rotated frames landed beside the control.
+- **Site rules:** the words of a JavaScript dialog, \`blob:\` pages, going back to a blocked page, waiting for text inside a blocked frame, and text left over from a blocked page in a later comparison are covered now.
+- A restored backup can no longer pair a saved API key with another address. Changing the connection key for apps drops the old connection at once.
+- A task that is stopped while it opens a tab no longer leaves it attached. Rove's own and your new tabs are never taken over by another task. One failed save no longer blocks reading all chats.
+- A refusal of the model is shown as its answer instead of being asked for again.
+
 ## 2.16.4 - 2026-12-23
 
 Rove got much faster. Until now a click in a background tab took 3 seconds, a screenshot of one 3 to 4 in everyday Chrome, and one slow page held up every other tab. \`docs/verification.md\` has the measurements.

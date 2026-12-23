@@ -7,7 +7,7 @@ import path from "node:path";
 // This drives the real server script and the real extension, the way Claude Code does.
 let context: BrowserContext, ui: Page, server: http.Server, origin: string;
 // Not Rove's usual port, so tests never meet a real Rove MCP server running on this machine.
-const TEST_PORT = 47871;
+let TEST_PORT = 0;
 const servers: ChildProcessWithoutNullStreams[] = [];
 async function rpc(route: string, method = "GET", body?: unknown): Promise<any> {
   const result = await ui.evaluate(({ route, method, body }) => chrome.runtime.sendMessage({ type: "rove-api", path: route, method, body }), { route, method, body });
@@ -63,6 +63,14 @@ test.beforeAll(async () => {
   server = http.createServer(async (request, response) => {
     if (request.url?.startsWith("/redirect?to=")) return void response.writeHead(302, { location: decodeURIComponent(request.url.slice(13)) }).end();
     if (request.url?.startsWith("/slowredirect?to=")) { await new Promise((resolve) => setTimeout(resolve, 700)); return void response.writeHead(302, { location: decodeURIComponent(request.url.slice(17)) }).end(); }
+    if (request.url === "/shifting") {
+      response.setHeader("content-type", "text/html");
+      return void response.end(`<!doctype html><title>Shifting</title><ul id=l></ul><p id=log></p><script>let rows=['Asha 1387','Ravi 1420','Meera 1502','Kiran 1610'];const draw=()=>{[...l.children].forEach((li,i)=>{li.hidden=!rows[i];li.querySelector('span').textContent=rows[i]||'';li.querySelector('button').textContent='Archive '+(rows[i]||'')})};l.innerHTML=rows.map(()=>'<li><span></span> <button></button></li>').join('');draw();[...l.children].forEach((li,i)=>li.querySelector('button').onclick=()=>{log.textContent+=' '+rows[i];rows.splice(i,1);draw()})</script>`);
+    }
+    if (request.url === "/later") {
+      response.setHeader("content-type", "text/html");
+      return void response.end(`<!doctype html><title>Later</title><button onclick="setTimeout(()=>{out.innerHTML='<p>Report ready</p><button>Download report</button>'},1500)">Generate</button><div id=out></div><button onclick="st.textContent='Waiting for approval';setTimeout(()=>st.textContent='Approved completely',1500)">Start job</button><p id=st>Idle</p><button onclick="if(confirm('Delete it?'))st.textContent='Item deleted'">Delete item</button>`);
+    }
     if (request.url === "/host") {
       response.setHeader("content-type", "text/html");
       return void response.end(`<!doctype html><title>Host</title><h1>Allowed page</h1><iframe src="http://localhost:${new URL(origin).port}/private" style="position:absolute;left:0;top:200px;width:300px;height:200px;border:0"></iframe>`);
@@ -96,8 +104,12 @@ test.beforeAll(async () => {
   ui = await context.newPage();
   await ui.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);
   const { settings } = await rpc("/api/state");
-  await rpc("/api/settings", "PUT", { ...settings, baseUrl: origin + "/v1", model: "fixture", apiKey: "fixture-key", approvalMode: "never", mcpEnabled: true });
+  const probe = http.createServer();
+  await new Promise<void>(resolve => probe.listen(0, "127.0.0.1", resolve));
+  TEST_PORT = (probe.address() as any).port;
+  await new Promise<void>(resolve => probe.close(() => resolve()));
   expect(await rpc("/api/mcp/port", "PUT", { port: TEST_PORT })).toEqual({ port: TEST_PORT });
+  await rpc("/api/settings", "PUT", { ...settings, baseUrl: origin + "/v1", model: "fixture", apiKey: "fixture-key", approvalMode: "never", mcpEnabled: true });
 });
 test.afterAll(async () => {
   for (const child of servers) child.kill();
@@ -259,6 +271,49 @@ test("site rules hold where an action meets the page: after a wait in the queue,
   // Beside the frame, the allowed page still works.
   expect((await client.call("browser_click", { tabId, x: 300, y: 120 })).isError).toBeFalsy();
   await rpc("/api/settings", "PUT", { ...settings, siteRules: [] });
+  await client.call("browser_tabs", { action: "close", tabId });
+});
+
+test("a wait and an answered dialog say what came of the action before them", async () => {
+  const client = mcpClient((await rpc("/api/mcp")).token, "later");
+  await client.start();
+  await expect.poll(() => client.tools(), { timeout: 30000 }).toContain("browser_navigate");
+  const { tabId } = JSON.parse(textOf(await client.call("browser_navigate", { url: origin + "/later", newTab: true })));
+  await client.call("browser_click", { tabId, ref: 'button "Generate"' });
+  const text = JSON.parse(textOf(await client.call("browser_wait_for", { tabId, text: "report ready", timeout: 5000 })));
+  expect(text.lines).toContain("Report ready");
+  expect(text.pageChange.newControls).toEqual([expect.stringMatching(/^\[[\w:]+\] button "Download report"$/)]);
+  expect(JSON.parse(textOf(await client.call("browser_click", { tabId, ref: 'button "Start job"' }))).pageChange.addedText).toEqual(["Waiting for approval"]);
+  const gone = JSON.parse(textOf(await client.call("browser_wait_for", { tabId, textGone: "Waiting for approval", timeout: 5000 })));
+  expect(gone.pageChange).toMatchObject({ addedText: ["Approved completely"], removedText: ["Waiting for approval"] });
+  const asked = await client.call("browser_click", { tabId, ref: 'button "Delete item"' });
+  expect(textOf(asked)).toMatch(/browser_dialog/);
+  const answered = JSON.parse(textOf(await client.call("browser_dialog", { tabId, accept: true })));
+  // Chrome closes a dialog in a background tab by itself; Rove then answers the next one.
+  if (answered.handled) expect(answered.pageChange.addedText).toContain("Item deleted");
+  else expect(answered.armed).toBe(true);
+  await client.call("browser_tabs", { action: "close", tabId });
+});
+
+test("a row that another item moved into is not acted on by a call decided before that", async () => {
+  const client = mcpClient((await rpc("/api/mcp")).token, "shifting");
+  await client.start();
+  await expect.poll(() => client.tools(), { timeout: 30000 }).toContain("browser_batch");
+  const { tabId } = JSON.parse(textOf(await client.call("browser_navigate", { url: origin + "/shifting", newTab: true })));
+  const refOf = (text: string, name: string) => new RegExp(`\\[([\\w:]+)\\] button "Archive ${name}`).exec(text)![1];
+  const page = textOf(await client.call("browser_snapshot", { tabId }));
+  // Archiving the first moves the others up, each into the row before it.
+  const batch = textOf(await client.call("browser_batch", { calls: [
+    { tool: "browser_click", args: { tabId, ref: refOf(page, "Asha") } }, { tool: "browser_click", args: { tabId, ref: refOf(page, "Ravi") } },
+  ] }));
+  expect(batch).toMatch(/2\. browser_click failed: .*it now shows/);
+  const after = textOf(await client.call("browser_snapshot", { tabId, elementLimit: 0 }));
+  expect(after).toContain("Asha 1387");
+  expect(after).not.toMatch(/Asha 1387 (?:Ravi|Meera)/);
+  // The result of the first click said what each row holds now: a later call can use that.
+  const told = /\[([\w:]+)\] button \\?"Archive Ravi/.exec(batch)![1];
+  await client.call("browser_click", { tabId, ref: told });
+  expect(textOf(await client.call("browser_snapshot", { tabId, elementLimit: 0 }))).toMatch(/Asha 1387 Ravi 1420/);
   await client.call("browser_tabs", { action: "close", tabId });
 });
 

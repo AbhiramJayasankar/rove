@@ -1,10 +1,10 @@
 import { test, expect, chromium, type BrowserContext, type Page } from "@playwright/test";
 import path from "node:path";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { DEFAULT_SETTINGS } from "../../shared/defaults";
 import { median } from "./compare.mjs";
 import type { BenchTask } from "./kit";
-import { costOf, costTable, summarize, total, type Outcome } from "./measure";
+import { costOf, costTable, summarize, total, traceOf, type Outcome } from "./measure";
 import { startSite } from "./site";
 import { TASKS } from "./tasks";
 
@@ -20,7 +20,7 @@ const rounds = Math.max(1, Math.trunc(Number(process.env.ROVE_BENCH_ROUNDS)) || 
 const only = process.env.ROVE_BENCH_TASKS?.split(",").map((id) => id.trim()).filter(Boolean);
 const tasks = only?.length ? TASKS.filter((task) => only.includes(task.id)) : TASKS;
 
-let context: BrowserContext, ui: Page, site: Awaited<ReturnType<typeof startSite>>;
+let context: BrowserContext, ui: Page, site: Awaited<ReturnType<typeof startSite>>, downloads = "";
 
 async function rpc(route: string, method = "GET", body?: unknown): Promise<any> {
   const result = await ui.evaluate(({ route, method, body }) => chrome.runtime.sendMessage({ type: "rove-api", path: route, method, body }), { route, method, body });
@@ -45,7 +45,7 @@ test.beforeAll(async () => {
   await expect.poll(async () => (await rpc("/api/health")).runtime).toBe("chrome-extension");
   // Playwright saves downloads under random names; the file-name task needs Chrome's own naming.
   mkdirSync("test-results/bench", { recursive: true });
-  const downloads = mkdtempSync(path.resolve("test-results/bench", "downloads-"));
+  downloads = mkdtempSync(path.resolve("test-results/bench", "downloads-"));
   await (await context.newCDPSession(ui)).send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloads });
   await rpc("/api/settings", "PUT", {
     ...DEFAULT_SETTINGS,
@@ -64,8 +64,10 @@ test.afterAll(async () => {
 // result says how often that happened. A model that is merely slower than this is counted here too.
 const STALL_MS = Number(process.env.ROVE_BENCH_STALL_MS) || 120_000;
 const LIMIT_MS = real ? 360_000 : 60_000;
-async function runTask(task: BenchTask): Promise<Outcome> {
+async function runTask(task: BenchTask): Promise<{ outcome: Outcome; events: any[]; createdAt: string }> {
   site.reset(task.id);
+  const savedDir = path.join(downloads, "Rove");
+  rmSync(savedDir, { recursive: true, force: true });
   const started = Date.now();
   const run = await rpc("/api/runs", "POST", { prompt: task.prompt(site.origin), tabId: null });
   let saved: any, stalled = false;
@@ -92,16 +94,26 @@ async function runTask(task: BenchTask): Promise<Outcome> {
   const answer = String(events.findLast((event) => event.type === "assistant")?.data.content ?? "");
   // A form the last action submitted (after a dialog, say) may reach the site a moment after the
   // run ends, so the check gets up to 3 seconds to see it.
+  const record = site.record(task.id);
+  record.state.savedCalls = events
+    .filter((event) => event.type === "tool_call" && event.data.name === "browser_save_file")
+    .map((event) => ({ filename: event.data.args?.filename, content: event.data.args?.content }));
+  const readSavedFiles = () => {
+    if (!existsSync(savedDir)) return;
+    record.state.savedFiles = readdirSync(savedDir)
+      .filter((name) => !name.endsWith(".crdownload"))
+      .map((name) => ({ name, content: readFileSync(path.join(savedDir, name), "utf8") }));
+  };
   let passed = false;
   if (saved.status === "completed")
-    for (const end = Date.now() + 3000; !(passed = task.check(site.record(task.id), answer)) && Date.now() < end; )
+    for (const end = Date.now() + 3000; readSavedFiles(), !(passed = task.check(record, answer)) && Date.now() < end; )
       await new Promise((resolve) => setTimeout(resolve, 200));
   // A page left open goes on running, and one that never finishes loading keeps a connection busy.
   await ui.evaluate(async (match) => {
     const open = (await chrome.tabs.query({})).filter((tab) => (tab.url || tab.pendingUrl || "").includes(match));
     await chrome.tabs.remove(open.map((tab) => tab.id!));
   }, `/t/${task.id}/`).catch(() => {});
-  return {
+  const outcome: Outcome = {
     id: task.id,
     tests: task.tests,
     passed,
@@ -112,13 +124,18 @@ async function runTask(task: BenchTask): Promise<Outcome> {
     // For a failed task: each tool call's outcome, to see where it went wrong.
     ...(passed ? {} : { trace: events.filter((event) => event.type === "tool_result").map((event) => `${event.data.name}: ${event.data.error ?? JSON.stringify(event.data.result).slice(0, 200)}`).concat([`site recorded: ${JSON.stringify(site.record(task.id))}`]) }),
   };
+  return { outcome, events, createdAt: run.createdAt };
 }
 
 test(`Rove benchmark (${real ? process.env.ROVE_BENCH_MODEL : "oracle route"})`, async () => {
   test.setTimeout(rounds * tasks.length * (real ? 900_000 : 90_000));
   const outcomes: Outcome[] = [];
-  const date = new Date().toISOString(), model = real ? process.env.ROVE_BENCH_MODEL : "oracle";
-  const file = `test-results/bench/${String(model).replace(/[^\w.-]+/g, "_")}-${date.slice(0, 19).replace(/:/g, "-")}.json`;
+  const date = new Date().toISOString(), model = String(real ? process.env.ROVE_BENCH_MODEL : "oracle");
+  const stamp = `${model.replace(/[^\w.-]+/g, "_")}-${date.slice(0, 19).replace(/:/g, "-")}`;
+  const file = `test-results/bench/${stamp}.json`;
+  const saveTraces = process.env.ROVE_BENCH_TRACES === "1";
+  const tracesDir = `test-results/bench/traces-${stamp}`;
+  if (saveTraces) mkdirSync(tracesDir, { recursive: true });
   const score = () => `${outcomes.filter((outcome) => outcome.passed).length}/${outcomes.length}`;
   // Saved after every task, so a long run that is cut short keeps what it has.
   const save = () => writeFileSync(file, JSON.stringify({
@@ -137,9 +154,30 @@ test(`Rove benchmark (${real ? process.env.ROVE_BENCH_MODEL : "oracle route"})`,
   }, null, 2));
   for (let round = 1; round <= rounds; round++)
     for (const task of tasks) {
-      let outcome = await runTask(task), stalls = 0;
-      while (outcome.status === "stalled" && ++stalls < 3) outcome = await runTask(task);
-      outcomes.push({ ...outcome, ...(rounds > 1 ? { round } : {}), ...(stalls ? { stalls } : {}) });
+      let run = await runTask(task), stalls = 0;
+      while (run.outcome.status === "stalled" && ++stalls < 3) run = await runTask(task);
+      const outcome = { ...run.outcome, ...(rounds > 1 ? { round } : {}), ...(stalls ? { stalls } : {}) };
+      outcomes.push(outcome);
+      if (saveTraces) {
+        const name = rounds > 1 ? `${task.id}-r${round}.json` : `${task.id}.json`;
+        writeFileSync(
+          path.join(tracesDir, name),
+          JSON.stringify(
+            traceOf(run.events, {
+              id: task.id,
+              ...(rounds > 1 ? { round } : {}),
+              model,
+              date,
+              passed: outcome.passed,
+              status: outcome.status,
+              answer: outcome.answer,
+              startedAt: run.createdAt,
+            }),
+            null,
+            2,
+          ),
+        );
+      }
       save();
     }
   console.log(`\nRove benchmark: ${score()} passed (${model})`);
@@ -150,11 +188,12 @@ test(`Rove benchmark (${real ? process.env.ROVE_BENCH_MODEL : "oracle route"})`,
     for (const line of outcome.trace ?? []) console.log(`      ${outcome.id}: ${line}`);
   }
   console.log(`\nSaved to ${file}`);
+  if (saveTraces) console.log(`Traces saved to ${tracesDir}`);
   if (!real)
     for (const task of tasks) {
       if (!task.knownProblem) continue;
       site.follow(task.id, task.knownProblem.route);
-      const { passed, trace } = await runTask(task);
+      const { outcome: { passed, trace } } = await runTask(task);
       console.log(`Known problem, ${task.id}: ${task.knownProblem.what} ${passed ? "It works now: make this the oracle route." : "Still there."}`);
       if (!passed) console.log(`      ${trace?.at(-1)}`);
     }

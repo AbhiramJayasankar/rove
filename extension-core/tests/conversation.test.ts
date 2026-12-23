@@ -234,7 +234,7 @@ describe("saved chat continuation", () => {
       reasoning_content: "Provider reasoning",
     });
     expect(messages.at(-1).content).toContain("Follow-up");
-    expect(messages.at(-1).content).toContain("Refresh the page snapshot");
+    expect(messages.at(-1).content).toContain("read it before using a ref from before");
     expect(execute).not.toHaveBeenCalled();
   });
 });

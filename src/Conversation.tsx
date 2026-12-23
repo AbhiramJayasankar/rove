@@ -133,6 +133,9 @@ export default memo(function Conversation({
   );
 });
 
+/** How an earlier turn ended. One that a message sent during the task came after has no end of its own. */
+const endedAs = (status?: RunRecord["status"]): RunRecord["status"] =>
+  !status || status === "running" || status === "awaiting_approval" ? "completed" : status;
 /** One message of the user's and everything Rove did about it. */
 const TurnView = memo(function TurnView({
   runId,
@@ -162,7 +165,7 @@ const TurnView = memo(function TurnView({
   const t = useT();
   const { events } = turn;
   const status: RunRecord["status"] =
-    runStatus ?? (events.findLast((event) => event.type === "status")?.data.status || "completed");
+    runStatus ?? endedAs(events.findLast((event) => event.type === "status")?.data.status);
   const attachments = events.filter((event) => event.type === "attachment");
   return (
     <section className="conversation-turn">

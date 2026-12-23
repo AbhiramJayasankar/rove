@@ -1,3 +1,4 @@
+import { expandedRequests } from "../extension-core/conversation";
 import { DEFAULT_SETTINGS } from "../shared/defaults";
 import type { RunEvent, RunRecord, Settings } from "../shared/types";
 import { imageDataUrl, imageRange, imageRows, isImageDataUrl, type ImageRow } from "../shared/images";
@@ -54,6 +55,8 @@ export class ExtensionStore {
   private sorted?: RunMeta[];
   private pending: Promise<void> = Promise.resolve();
   private failure?: Error;
+  private committedMetas = new Map<string, RunMeta>();
+  private failedRuns = new Map<string, Error>();
   async init() {
     const open = indexedDB.open(DB_NAME, DB_VERSION);
     open.onupgradeneeded = () => upgradeDatabase(open.result);
@@ -68,6 +71,7 @@ export class ExtensionStore {
     );
     for (const meta of metas) {
       this.metas.set(meta.id, meta);
+      this.committedMetas.set(meta.id, meta);
       this.counts.set(meta.id, meta.lastEventId);
     }
     // A browser/worker restart must never replay an action whose result is unknown.
@@ -95,34 +99,39 @@ export class ExtensionStore {
   /** Older versions kept pictures inside the events. Move them out, a few at a time, so start-up
    *  and running tasks are not held up. Safe to interrupt: each batch commits on its own. */
   async migrateImages(batch = 24) {
+    const marker = "historyImagesMigratedV2";
+    if ((await chrome.storage.local.get(marker))[marker]) return;
     let from: IDBValidKey | undefined;
     for (;;) {
       const tx = this.db.transaction(["events", "images"], "readwrite");
       const done = committed(tx);
+      void done.catch(() => {});
       const events = tx.objectStore("events");
       const range = from === undefined ? undefined : IDBKeyRange.lowerBound(from, true);
-      let moved = 0, last: IDBValidKey | undefined, finished = true;
+      let scanned = 0, last: IDBValidKey | undefined, finished = true;
       await new Promise<void>((resolve, reject) => {
         const cursor = events.openCursor(range);
         cursor.onerror = () => reject(cursor.error);
         cursor.onsuccess = () => {
-          const at = cursor.result;
-          if (!at) return resolve();
-          last = at.key;
-          const value = at.value as RunEvent & { runId: string };
-          const { event, picture } = withoutPicture(value);
-          if (picture) {
-            putImage(tx, imageRows(value.runId, value.id, picture));
-            at.update({ ...event, runId: value.runId });
-            if (++moved >= batch) { finished = false; return resolve(); }
-          }
-          at.continue();
+          try {
+            const at = cursor.result;
+            if (!at) return resolve();
+            last = at.key;
+            const value = at.value as RunEvent & { runId: string };
+            const { event, picture } = withoutPicture(value);
+            if (picture) {
+              let rows: ImageRow[] | undefined;
+              try { rows = imageRows(value.runId, value.id, picture); } catch { /* Preserve an unreadable legacy record; don't stall other history. */ }
+              if (rows) { putImage(tx, rows); at.update({ ...event, runId: value.runId }); }
+            }
+            if (++scanned >= batch) { finished = false; return resolve(); }
+            at.continue();
+          } catch (error) { reject(error); }
         };
       });
       await done;
-      if (finished) return;
+      if (finished) { await chrome.storage.local.set({ [marker]: true }); return; }
       from = last;
-      // Give running tasks the database between batches.
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
   }
@@ -143,7 +152,7 @@ export class ExtensionStore {
     return this.sorted.map((meta) => ({ ...meta, events: [] }));
   }
   async replaceRun(run: RunRecord) {
-    await this.flush();
+    await this.pending;
     const tx = this.db.transaction(["runs", "events", "images"], "readwrite", { durability: "strict" });
     const done = committed(tx);
     const { events, ...record } = run;
@@ -167,13 +176,30 @@ export class ExtensionStore {
     tx.objectStore("runs").put(meta);
     await done;
     this.counts.set(run.id, meta.lastEventId);
+    this.committedMetas.set(run.id, meta);
+    this.failedRuns.delete(run.id);
     this.setMeta(meta);
+  }
+  /** The user has looked at a finished task, or put it away. */
+  async markSeen(id: string) {
+    await this.pending;
+    const meta = this.metas.get(id);
+    if (!meta?.unseen) return;
+    const next = { ...meta, unseen: false };
+    const tx = this.db.transaction("runs", "readwrite");
+    const done = committed(tx);
+    tx.objectStore("runs").put(next);
+    await done;
+    this.committedMetas.set(id, next);
+    this.setMeta(next);
   }
   private setMeta(meta: RunMeta) {
     this.metas.set(meta.id, meta);
     this.sorted = undefined;
   }
   saveRun(run: RunRecord) {
+    // Once a batch fails, later deltas for this run cannot safely skip the missing event.
+    if (this.failedRuns.has(run.id)) return;
     const lastEventId = run.events.at(-1)?.id || 0;
     const oldCount = this.counts.get(run.id) || 0;
     // Callers pass only new events; never write one twice.
@@ -182,15 +208,16 @@ export class ExtensionStore {
       : run.events.filter((event) => event.id > oldCount);
     const { events: _, ...record } = run;
     const meta = { ...record, lastEventId: Math.max(lastEventId, oldCount) };
-    this.counts.set(run.id, meta.lastEventId);
-    this.setMeta(meta);
     // Convert pictures now, outside the transaction, so the write itself stays short.
     const rows = events.map((item) => {
       const { event, picture } = withoutPicture(item);
       return { events: eventRows(run.id, event), image: picture ? imageRows(run.id, item.id, picture) : undefined };
     });
+    this.counts.set(run.id, meta.lastEventId);
+    this.setMeta(meta);
     this.pending = this.pending
       .then(async () => {
+        if (this.failedRuns.has(run.id)) return;
         const tx = this.db.transaction(rows.some((row) => row.image) ? ["runs", "events", "images"] : ["runs", "events"], "readwrite", {
           durability: "strict",
         });
@@ -201,19 +228,26 @@ export class ExtensionStore {
           for (const row of events) tx.objectStore("events").put(row);
         }
         await done;
+        this.committedMetas.set(run.id, meta);
       })
       .catch((error) => {
-        this.failure =
-          error instanceof Error ? error : new Error(String(error));
+        const failure = error instanceof Error ? error : new Error(String(error));
+        this.failure = failure;
+        this.failedRuns.set(run.id, failure);
+        const saved = this.committedMetas.get(run.id);
+        if (saved) { this.counts.set(run.id, saved.lastEventId); this.setMeta(saved); }
+        else { this.counts.delete(run.id); this.metas.delete(run.id); this.sorted = undefined; }
       });
   }
-  async flush() {
+  async flush(runId?: string) {
     await this.pending;
-    if (this.failure) throw this.failure;
+    const failure = runId ? this.failedRuns.get(runId) : this.failure;
+    if (this.failure === failure) this.failure = undefined;
+    if (failure) throw failure;
   }
   /** A run with its events. Pictures are markers (`data.image`); read them with `image()`. */
   async getRun(id: string, options: ReadOptions = {}): Promise<RunRecord | undefined> {
-    await this.flush();
+    await this.pending;
     const meta = this.metas.get(id);
     if (!meta) return;
     const stored = await request<EventRow[]>(
@@ -226,7 +260,7 @@ export class ExtensionStore {
   }
   /** The newest events of the given types, newest last, reading backwards and stopping early. */
   async lastEvents(id: string, types: string[], limit = 1): Promise<RunEvent[]> {
-    await this.flush();
+    await this.pending;
     const found: RunEvent[] = [];
     // Read backwards, the further rows of a large event come before its first.
     let parts: EventRow[] = [];
@@ -250,7 +284,7 @@ export class ExtensionStore {
   }
   /** The picture of one event as a data URL, wherever this version or an older one kept it. */
   async image(runId: string, eventId: number): Promise<string | undefined> {
-    await this.flush();
+    await this.pending;
     const tx = this.db.transaction(["images", "events"]);
     const [stored, event] = await Promise.all([
       request<ImageRow[]>(tx.objectStore("images").getAll(imageRange(runId, eventId))),
@@ -263,15 +297,31 @@ export class ExtensionStore {
   async withImages(run: RunRecord, ids: Iterable<number>): Promise<RunRecord> {
     const wanted = new Set(ids);
     if (!wanted.size) return run;
-    const events = await Promise.all(
-      run.events.map(async (event) => {
-        if (!wanted.has(event.id) || !event.data?.image) return event;
-        const dataUrl = await this.image(run.id, event.id);
-        if (!dataUrl) return event;
-        const { image: _, ...data } = event.data;
-        return { ...event, data: { ...data, dataUrl } };
-      }),
-    );
+    const events: RunEvent[] = [];
+    for (const event of run.events) {
+      if (!wanted.has(event.id) || !event.data?.image) { events.push(event); continue; }
+      const dataUrl = await this.image(run.id, event.id);
+      if (!dataUrl) { events.push(event); continue; }
+      const { image: _, ...data } = event.data;
+      events.push({ ...event, data: { ...data, dataUrl } });
+    }
     return { ...run, events };
   }
+}
+
+/** The export wire format is unchanged; serialize pictures one event at a time. */
+export async function* exportJsonParts(run: RunRecord, image: (runId: string, eventId: number) => Promise<string | undefined>) {
+  const { events, ...meta } = run;
+  yield JSON.stringify(meta).slice(0,-1) + ',"events":[';
+  let first = true;
+  for (const original of expandedRequests(events)) {
+    let event = original;
+    if (event.data?.image) {
+      const dataUrl = await image(run.id,event.id);
+      if (dataUrl) { const { image: _, ...data } = event.data; event = { ...event, data: { ...data, dataUrl } }; }
+    }
+    yield (first ? "" : ",") + JSON.stringify(event);
+    first = false;
+  }
+  yield "]}";
 }

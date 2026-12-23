@@ -251,6 +251,19 @@
   color: var(--accent);
   background: var(--accent-soft);
 }
+.run-button.queue-message {
+  background: transparent;
+  color: var(--accent);
+}
+/* No model can be chosen while a task runs, and a narrow panel needs the room for the ways to send. */
+@media (max-width: 520px) {
+  .task-composer.sending .composer-controls > .model-picker-trigger {
+    display: none;
+  }
+}
+.run-button.queue-message:hover {
+  background: var(--accent-soft);
+}
 .target-picker {
   flex: 1;
   height: 34px;

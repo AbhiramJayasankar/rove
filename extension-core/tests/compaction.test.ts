@@ -219,7 +219,9 @@ describe("compaction in the agent", () => {
         }),
       );
       const ctx = engineWith({ autoCompact, maxOutputTokens: 2000 }, 40000);
-      ctx.execute.mockResolvedValue({ text: "Page data. ".repeat(900), elements: [{ ref: "r1", name: "Button" }], url: "https://example.test", title: "Example" });
+      // Six different pages: a page that is read again only names what the first read shows.
+      let page = 0;
+      ctx.execute.mockImplementation(async () => ({ text: `Page ${++page} data. `.repeat(700), elements: [{ ref: "r1", name: "Button" }], url: `https://example.test/${page}`, title: "Example" }));
       const run = ctx.engine.start("Read six pages.", 7);
       await until(() => !ctx.engine.activeRunId);
       expect(run.status).toBe("completed");
