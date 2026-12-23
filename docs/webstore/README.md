@@ -4,7 +4,7 @@ Everything needed to list Rove in the Chrome Web Store: the package, the images,
 
 ## Steps for the publisher
 
-1. **Developer account.** At https://chrome.google.com/webstore/devconsole, sign in with the Google account that will own Rove (its email cannot be changed later), accept the developer agreement and pay the one-time registration fee (US$5).
+1. **Developer account.** At https://chrome.google.com/webstore/devconsole, sign in with the Google account that will own Rove (the account's email cannot be changed later), accept the developer agreement and pay the one-time registration fee (US$5).
 2. **Account settings.** Turn on 2-Step Verification for that Google account (required to publish), set a publisher name, and verify the contact email.
 3. **Trader declaration.** Choose trader or non-trader. A free extension with no business behind it is usually non-trader; a trader must show an address and phone number to EU users.
 4. **New item.** Upload `release/rove-<version>-webstore.zip` (from the GitHub release, or `npm run package:store`).
@@ -34,12 +34,12 @@ A store install has a different extension ID. Settings > Connected apps adds `RO
 
 ## Images
 
-Made by `node scripts/store-assets.mjs`. Screenshots 1 to 4 and the README's top picture show real tasks: Rove's panel on a turn of a real run (the person's prompts reworded) and a screenshot Rove took of the page, with other people's names and addresses and the account details on each page removed. Screenshot 5 uses the demo pictures from `node scripts/readme-screenshots.mjs`.
+Made by `node scripts/store-assets.mjs`. Screenshots 1 and 4 and the README's top picture show Rove's panel on a turn of a real run (the person's prompts reworded) and a screenshot Rove took of the page, with other people's names and addresses and the account details on each page removed. Screenshots 2 and 3 replay a real run with sub-sessions in the current panel (`node scripts/session-screenshots.mjs`). Screenshot 5 uses the demo pictures from `node scripts/readme-screenshots.mjs`.
 
 | Field | File | Size |
 |---|---|---|
 | Store icon (also `icons/128.png` in the package) | `icon-128.png` | 128x128, 96 px artwork, 16 px clear on each side |
-| Screenshots | `screenshot-1.png` to `screenshot-5.png` | 1280x800; 1 to 4 are real tasks from Rove's history (sources in `docs/images/real/`, names and addresses removed) |
+| Screenshots | `screenshot-1.png` to `screenshot-5.png` | 1280x800; 1 to 4 are real tasks (sources in `docs/images/real/`, names and addresses removed) |
 | Small promo tile | `promo-small.png` | 440x280 |
 | Marquee promo tile (optional) | `promo-marquee.png` | 1400x560 |
 
@@ -67,18 +67,20 @@ Give it whole jobs, not just one click:
 • Turn a meeting transcript into a follow-up email: it finds the recipients in Gmail, drafts the mail, has Gemini polish it, and leaves it in Drafts for you to send.
 • Research a purchase across several tabs of search results, product pages and reviews, and get a comparison.
 • Build and test an AI agent in a web app, following its docs, and add an MCP server to it.
+• Compare several things at once: Rove can split a job over sub-sessions that work side by side, each in its own tab, and put their results together.
 
 It reads the page, clicks, types, scrolls, opens tabs and fills in forms the way you would, and answers in Chrome's side panel. Every step is listed with what it saw, so you can check its work.
 
 You stay in charge
 • Ask before every action, only before risky ones, or never.
 • Block sites, or set them to ask first.
-• Stop a task at any time.
+• Send a message while a task runs to steer it, or stop it at any time.
+• See every session and the tabs it works in, in one list.
 
 Your model, your key
 • Works with OpenAI, OpenRouter, Google Gemini, Groq, DeepSeek, a model on your own computer, or any OpenAI-compatible endpoint.
 • The model picker shows each model's context size, prices and whether it can see images.
-• No Rove account and no Rove server: your settings, keys and chats stay in your Chrome profile, and requests go only to the services you set up.
+• No Rove account and no Rove server: your settings, keys and chats stay in your Chrome profile. The text and screenshots of the pages a task works on go to the model service you set up, and Rove tells you so before you connect it.
 
 More
 • Scheduled tasks that run by themselves and notify you when they finish.
@@ -122,10 +124,13 @@ Rove carries out tasks the user asks for in their Chrome tabs (reading pages, cl
 **Data usage: what the extension collects.** Rove has no server, so its developer collects nothing. The store counts data sent to any third party, though, and Rove sends the following to the endpoints the user configures, so tick:
 
 - **Website content**: the text and screenshots of pages a task works on go to the user's AI endpoint.
+- **Web history**: when a task looks for a tab or a download, the titles and addresses of the open tabs, or of recent downloads, go there too.
 - **Authentication information**: the API keys the user enters are sent to the services they belong to.
 - **Personal communications**: only if the user points Rove at email or chat pages, whose text then goes to the model. Tick it to be safe; an under-declared form is a rejection reason, an over-declared one is not.
 
-Leave the rest unticked (personally identifiable, health, financial, location, web history, user activity): Rove does not gather these on its own; they reach the model only as part of a page the user asked it to work on, which "Website content" covers.
+Leave the rest unticked (personally identifiable, health, financial, location, user activity): Rove does not gather these on its own; they reach the model only as part of a page the user asked it to work on, which "Website content" covers.
+
+Rove shows a new user what it sends and asks for an "Agree and continue" before a model can be connected (`src/DataNotice.tsx`), as the store's disclosure rules ask.
 
 **Certify** all three: data is not sold to third parties; not used or transferred for purposes unrelated to the single purpose; not used to determine creditworthiness or for lending.
 
@@ -140,5 +145,7 @@ Leave the rest unticked (personally identifiable, health, financial, location, w
 ## Notes for the reviewer (Test instructions tab, if offered)
 
 ```
+On first use Rove shows what data it sends; press "Agree and continue".
+
 Rove needs an AI endpoint to do anything. To test without a paid account: Settings > Model, choose OpenRouter and a model marked "free", and paste an OpenRouter API key (free to create), or use a free Gemini API key with the Gemini provider. Then open any web page, open Rove from the toolbar (or Alt+Shift+O), pick the tab, and ask something like "find the cheapest item on this page". Chrome shows a "Rove started debugging this browser" bar while a task works in a tab; that is the debugger permission in use.
 ```

@@ -17,6 +17,7 @@ test("a newer version in Rove's folder is offered and loaded, and the chats are 
     await page.goto("chrome://extensions");
     await page.evaluate(() => (chrome as any).developerPrivate.updateProfileConfiguration({ inDeveloperMode: true }));
     await page.goto(url);
+    await page.getByRole("button", { name: "Agree and continue" }).click();
     await expect(page.getByRole("textbox", { name: "Task prompt" })).toBeVisible();
     await expect(page.getByText(/is ready\./)).toHaveCount(0);
     const manifest = JSON.parse(fs.readFileSync(path.join(folder, "manifest.json"), "utf8"));

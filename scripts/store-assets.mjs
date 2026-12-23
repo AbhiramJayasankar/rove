@@ -53,23 +53,23 @@ const screens = [
     layout: "window", window: LYZR,
   },
   {
+    title: "Several sessions, side by side.",
+    text: "Three places, three sub-sessions, each in its own tab. The main one waits for them and compares.",
+    layout: "window", window: { page: "real/wikivoyage-hampi.jpg", panel: "real/panel-sessions-working.png", tab: "Hampi – Travel guide at Wikivoyage", url: "en.wikivoyage.org/wiki/Hampi" },
+  },
+  {
+    title: "They report back. You get one answer.",
+    text: "Open any session to read it or steer it. This comparison took about a minute on a free model.",
+    layout: "pair", images: ["real/panel-sessions-result.png", "real/panel-sessions-sub.png"],
+  },
+  {
     title: "From a meeting transcript to an email you only have to send.",
     text: "It found the organisers in Gmail, drafted the mail, had Gemini rewrite it, and left it in Drafts.",
     layout: "pair", images: ["real/panel-gmail-draft.png", "real/panel-gemini-neon.png"],
   },
   {
-    title: "Research across as many tabs as it takes.",
-    text: "USB, XLR and wireless mics on Amazon: searches, product pages and reviews, each in its own tab.",
-    layout: "window", window: { page: "real/amazon-xlr.jpg", panel: "real/panel-mic-research.png", tab: "Amazon.in : xlr condenser microphone", url: "amazon.in/s?k=xlr+condenser+microphone" },
-  },
-  {
-    title: "It asks when it needs you.",
-    text: "253 steps into a long chat, it asked which search service to connect, then added it to the agent as an MCP server.",
-    layout: "window", window: { page: "real/lyzr-mcp.jpg", panel: "real/panel-asks.png", tab: "Lyzr Agent Studio", url: "studio.lyzr.ai/configure/tools?tab=mcp" },
-  },
-  {
     title: "Your model, your key. No Rove server.",
-    text: "That whole chat ran on a free model: 319 steps, $0. Settings, keys and chats stay in your Chrome profile.",
+    text: "Use a paid model, a free one, or one on your own computer. Settings, keys and chats stay in your Chrome profile.",
     layout: "pair", images: ["model-picker.png", "settings-overview.png"],
   },
 ];
@@ -85,7 +85,7 @@ function screenHtml({ title, text, layout, images: files, window: win }) {
     <div class="frame window">${browserWindow(win)}</div>`;
   const panels = files.map((file) => `<div class="frame panel"><img src="${shot(file)}"></div>`).join("");
   return `<style>${base}
-    body { width: 1280px; height: 800px; display: grid; grid-template-columns: 440px 1fr; padding-left: 96px; }
+    body { width: 1280px; height: 800px; display: grid; grid-template-columns: 420px 1fr; padding: 0 36px 0 80px; }
     .copy { align-self: center; } .copy p { margin-top: 20px; }
     .panels { display: flex; gap: 28px; justify-content: center; align-items: center; }
     .panel { width: 340px; }

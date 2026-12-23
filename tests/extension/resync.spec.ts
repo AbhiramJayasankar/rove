@@ -33,6 +33,7 @@ test.beforeAll(async () => {
   const worker = context.serviceWorkers()[0] || await context.waitForEvent("serviceworker");
   ui = await context.newPage();
   await ui.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);
+  await ui.getByRole("button", { name: "Agree and continue" }).click();
   await expect(ui.getByRole("button", { name: "Settings", exact: true })).toBeVisible();
   await rpc("/api/settings", "PUT", { ...DEFAULT_SETTINGS, baseUrl: origin + "/v1", model: "slow:free", apiKey: "k" });
 });

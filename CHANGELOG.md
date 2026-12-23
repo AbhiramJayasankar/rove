@@ -2,6 +2,14 @@
 
 Rove follows [semantic versioning](https://semver.org). The version lives in `package.json`; the build copies it into the extension manifest and the app.
 
+## 2.19.4 - 2026-12-24
+
+### Added
+- **Rove says what it sends before you connect your first model:** what goes to your model's service, what goes to search and voice services, and that its developer gets nothing. The privacy policy now also names the titles and addresses of open tabs and recent downloads.
+
+### Fixed
+- Tables in answers no longer break the names in their first column in the middle of a word.
+
 ## 2.19.3 - 2026-12-23
 
 ### Fixed

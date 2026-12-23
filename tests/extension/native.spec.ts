@@ -225,6 +225,7 @@ test.beforeAll(async () => {
   ui = await context.newPage();
   ui.on("pageerror", (error) => errors.push(error.message));
   await ui.goto(`chrome-extension://${extensionId}/index.html?view=tab`);
+  await ui.getByRole("button", { name: "Agree and continue" }).click();
   await expect(
     ui.getByRole("button", { name: "Settings", exact: true }),
   ).toBeVisible();

@@ -137,6 +137,7 @@ test.beforeAll(async () => {
   await ui.goto(
     `chrome-extension://${new URL(worker.url()).host}/index.html?view=tab`,
   );
+  await ui.getByRole("button", { name: "Agree and continue" }).click();
   await expect(
     ui.getByRole("button", { name: "Settings", exact: true }),
   ).toBeVisible();

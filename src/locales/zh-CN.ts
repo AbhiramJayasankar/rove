@@ -612,5 +612,15 @@ const zhCN: Record<string, string> = {
   "Find sessions about {name}": "查找关于 {name} 的会话",
   "Find sessions": "查找会话",
   "Read a session": "阅读会话",
+  "Your messages and files, and the text, addresses and screenshots of the pages a task works on. That can include personal things on those pages. The titles and addresses of your other open tabs can be sent too.": "您的消息和文件，以及任务所处理页面的文字、网址和截图，其中可能包含这些页面上的个人信息。您打开的其他标签页的标题和网址也可能被发送。",
+  "What Rove sends": "Rove 会发送什么",
+  "To your model’s service": "发送给您的模型服务",
+  "To search and voice services, when you use them": "使用搜索和语音服务时，发送给这些服务",
+  "To Rove’s developer": "发送给 Rove 的开发者",
+  "Search terms, or what you say into the microphone.": "搜索词，或您对着麦克风说的话。",
+  "Rove works in your tabs with an AI model you choose. For the tasks you give it, it has to send some of what it sees.": "Rove 使用您选择的 AI 模型在您的标签页中工作。为完成您交给它的任务，它需要发送它看到的部分内容。",
+  "Read the privacy policy": "阅读隐私政策",
+  "Nothing. Rove has no server. Your keys, settings and chats are kept in this Chrome profile.": "什么都不发送。Rove 没有服务器。您的密钥、设置和对话都保存在此 Chrome 个人资料中。",
+  "Agree and continue": "同意并继续",
 };
 export default zhCN;

@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import DataNotice, { useDataNotice } from "./DataNotice";
 import {
   ArrowLeft,
   CalendarClock,
@@ -76,6 +77,7 @@ function runPath(id: string, mine?: RunRecord, revision?: number) {
   return `/api/runs/${id}?compact=1${after ? `&after=${after}` : ""}`;
 }
 export default function App() {
+  const dataNotice = useDataNotice();
   const appearance = useAppearance();
   const theme = appearance.mode;
   const t = useT();
@@ -694,6 +696,9 @@ export default function App() {
     });
   }
 
+  // Before the first model is connected nothing can be sent, so this is where a new user is asked.
+  if (state && !state.settings.model && dataNotice.agreed !== true)
+    return <div className="app-shell">{dataNotice.agreed === false && <DataNotice onAgree={dataNotice.agree} />}</div>;
   return (
     <div className="app-shell">
       <header className="extension-header">

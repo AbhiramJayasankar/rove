@@ -612,5 +612,15 @@ const zhTW: Record<string, string> = {
   "Find sessions about {name}": "查找關於 {name} 的工作階段",
   "Find sessions": "查找工作階段",
   "Read a session": "閱讀工作階段",
+  "Your messages and files, and the text, addresses and screenshots of the pages a task works on. That can include personal things on those pages. The titles and addresses of your other open tabs can be sent too.": "您的訊息和檔案，以及任務所處理頁面的文字、網址和截圖，其中可能包含這些頁面上的個人資訊。您開啟的其他分頁的標題和網址也可能被傳送。",
+  "What Rove sends": "Rove 會傳送什麼",
+  "To your model’s service": "傳送給您的模型服務",
+  "To search and voice services, when you use them": "使用搜尋和語音服務時，傳送給這些服務",
+  "To Rove’s developer": "傳送給 Rove 的開發者",
+  "Search terms, or what you say into the microphone.": "搜尋字詞，或您對著麥克風說的話。",
+  "Rove works in your tabs with an AI model you choose. For the tasks you give it, it has to send some of what it sees.": "Rove 使用您選擇的 AI 模型在您的分頁中工作。為完成您交給它的任務，它需要傳送它看到的部分內容。",
+  "Read the privacy policy": "閱讀隱私權政策",
+  "Nothing. Rove has no server. Your keys, settings and chats are kept in this Chrome profile.": "什麼都不傳送。Rove 沒有伺服器。您的金鑰、設定和對話都保存在此 Chrome 設定檔中。",
+  "Agree and continue": "同意並繼續",
 };
 export default zhTW;

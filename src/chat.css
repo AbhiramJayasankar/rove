@@ -104,6 +104,59 @@
   transform: rotate(45deg);
 }
 
+/* What Rove sends, before the first model is connected */
+.app-shell .data-notice {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  max-width: 560px;
+  padding: 20px 22px 28px;
+}
+.app-shell .data-notice-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font: 700 21px/1 Syne, sans-serif;
+}
+.app-shell .data-notice h1 {
+  margin: 36px 0 12px;
+  font-size: clamp(28px, 8vw, 36px);
+  font-weight: 700;
+  line-height: 1.08;
+  letter-spacing: -1.2px;
+}
+.app-shell .data-notice p,
+.app-shell .data-notice dd {
+  margin: 0;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+.app-shell .data-notice dl {
+  margin: 24px 0 28px;
+  padding: 18px;
+  border-radius: 18px;
+  background: var(--panel);
+}
+.app-shell .data-notice dt {
+  margin-bottom: 4px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.app-shell .data-notice dd + dt {
+  margin-top: 16px;
+}
+.app-shell .data-notice > a {
+  margin: 16px 0 0 4px;
+  color: var(--muted);
+  font-size: 13px;
+  text-underline-offset: 3px;
+}
+
 /* Conversation */
 .app-shell .user-message {
   padding: 11px 16px;
@@ -125,7 +178,7 @@
 .app-shell .markdown th,
 .app-shell .markdown td {
   border: 0;
-  padding: 9px 14px;
+  padding: 9px 8px;
 }
 .app-shell .markdown th {
   color: var(--muted);
@@ -137,6 +190,13 @@
 }
 .app-shell .markdown td {
   overflow-wrap: anywhere;
+}
+/* Mostly names: the wider cells beside them must not break them in the middle. */
+.app-shell .markdown td:first-child:not(:has(a, code)) {
+  overflow-wrap: break-word;
+}
+.app-shell .markdown :is(th, td):first-child {
+  padding-left: 14px;
 }
 .app-shell .markdown pre {
   border-radius: 14px;
