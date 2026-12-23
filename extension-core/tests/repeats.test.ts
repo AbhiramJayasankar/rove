@@ -50,7 +50,7 @@ describe("a snapshot that repeats an earlier one", () => {
     const changed = page("ab1", "list", [...menu, { role: "textbox", name: "Search", tag: "input", value: "tea" }, ...rows], text.replace("empty", "1 item"));
     const second = step(messages, changed);
     expect(second).toBe([
-      "snapshot: 2, same page as snapshot 1. [=snapshot N, ...] stands for exactly those lines of snapshot N above.",
+      "snapshot: 2, same page as snapshot 1. [=snapshot N, ...] stands for those 1-based lines under the matching heading of snapshot N above (same page as snapshot N omits matching url/title/viewport); ', now <prefix>:...' replaces only each ref's prefix before ':' while keeping the listed ref numbers (not necessarily contiguous).",
       "tabId: 7",
       "elements 1-51 of 51:",
       "[=snapshot 1, elements 1-30: ab1:1 to ab1:30]",

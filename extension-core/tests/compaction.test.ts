@@ -72,6 +72,10 @@ describe("compaction helpers", () => {
     expect(long.startsWith("USER: start")).toBe(true);
     expect(long.endsWith(" end")).toBe(true);
     expect(long).toContain("left out");
+    const cjk = transcriptOf([{ role: "user", content: "中".repeat(1000) }], 600);
+    expect(new TextEncoder().encode(cjk).length).toBeLessThan(700);
+    expect(cjk).toContain("bytes from the middle");
+    expect(cjk).not.toContain("\uFFFD");
   });
   it("passes the user's instructions to the summarizer", () => {
     const request = summaryRequest("USER: hi", "Keep every price.");

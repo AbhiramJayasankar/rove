@@ -761,6 +761,7 @@ export class AgentEngine {
       ) - 1500;
       const ratio = Math.max(MIN_TOKEN_RATIO, policy.tokenRatio || 1);
       const transcript = transcriptOf(messages.slice(range.start, range.end), Math.floor((Math.max(2048, room) / ratio) * 3 * 0.9));
+      await this.checkpoint(active);
       const response = await complete(
         { ...settings, maxOutputTokens: outputTokens },
         active.apiKey,
@@ -794,7 +795,7 @@ export class AgentEngine {
       });
       return true;
     } catch (error) {
-      if (signal.aborted) throw error;
+      if (signal.aborted || error instanceof CheckpointError) throw error;
       this.event(active, "compaction_failed", { trigger, message: error instanceof Error ? error.message : String(error) });
       return false;
     }
@@ -815,6 +816,7 @@ export class AgentEngine {
   ): void {
     if (this.runs.get(active.run.id) !== active) return;
     this.runs.delete(active.run.id);
+    active.controller.abort();
     // Stopped by hand, the user knows. Everything else stays in sight until they have looked.
     const unseen = !active.run.quiet && !active.compactOnly && !(status === "stopped" && message === STOPPED_BY_USER);
     active.run.unseen = active.run.listed = unseen;
@@ -848,6 +850,7 @@ export class AgentEngine {
     const started = Date.now();
     try {
       const image = settings.vision ? active.newestImage?.data : undefined;
+      await this.checkpoint(active);
       const response = await complete(
         { ...settings, stream: false, maxOutputTokens: Math.min(settings.maxOutputTokens, 1500) },
         active.apiKey,
@@ -1213,6 +1216,14 @@ export class AgentEngine {
         let response!: Awaited<ReturnType<typeof complete>>;
         let given = false; // The request was given up for a message of the user's.
         for (let attempt = 1; attempt <= 4; attempt++) {
+          // The model sees its plan in the update_plan call it made. Once that call has been dropped or
+          // summarized, the plan rides in the system message instead. Keep it there once added so a later
+          // update_plan does not toggle the prefix off and bust the prompt cache.
+          // Requests encode each message object once, so the object is replaced, not edited.
+          if (messages[0]?.role === "system" && typeof messages[0].content === "string" && !messages.includes(active.planMessage)) {
+            const content = messages[0].content.split(PLAN_MARK)[0] + planText(active.plan);
+            if (content !== messages[0].content) messages[0] = { ...messages[0], content };
+          }
           const context = compactContext(messages, settings, tools, {
             inputBudget: workingInputBudget,
             tokenRatio,
@@ -1253,6 +1264,7 @@ export class AgentEngine {
             reasoningBuffer = "",
             lastFlush = 0;
           const flush = (final = false) => {
+            if (this.runs.get(active.run.id) !== active) return;
             const drain = (text: string) => {
               const safe = scrub(text);
               const end = final
@@ -1275,14 +1287,6 @@ export class AgentEngine {
           };
           try {
             await this.checkpoint(active);
-            // The model sees its plan in the update_plan call it made. Once that call has been dropped or
-            // summarized, the plan rides in the system message instead. Not before: a changed system
-            // message makes the provider read the whole chat again instead of using its prompt cache.
-            // Requests encode each message object once, so the object is replaced, not edited.
-            if (messages[0]?.role === "system" && typeof messages[0].content === "string") {
-              const content = messages[0].content.split(PLAN_MARK)[0] + (messages.includes(active.planMessage) ? "" : planText(active.plan));
-              if (content !== messages[0].content) messages[0] = { ...messages[0], content };
-            }
             const request = (active.request = new AbortController());
             if (active.waiting.some((item) => item.when === "now")) request.abort();
             response = await complete(
@@ -1378,12 +1382,12 @@ export class AgentEngine {
               0,
             );
             let strategy: string;
-            if (imageCount > 1) {
+            if (correctedLimit) {
+              strategy = "apply_reported_context_limit";
+            } else if (imageCount > 1) {
               settings.maxImages = 1;
               learnedImageLimit = 1;
               strategy = "retain_latest_image";
-            } else if (correctedLimit) {
-              strategy = "apply_reported_context_limit";
             } else {
               workingInputBudget = Math.floor(
                 Math.min(

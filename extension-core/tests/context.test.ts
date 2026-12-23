@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { compactContext, estimateTokens } from "../context";
+import { formatSnapshot, shortenNewSnapshots } from "../observation";
 import { DEFAULT_SETTINGS } from "../../shared/defaults";
 
 const turn = (id: string, size = 100) => [
@@ -140,5 +141,43 @@ describe("small model context", () => {
       { role: "user", content: "x".repeat(40000) },
     ];
     expect(() => compactContext(messages, small, [])).toThrow(/This chat's newest step needs about [\d,]+ tokens, more than the [\d,]+ this model has room for/);
+  });
+  it("sizes reservedOutputTokens from the expanded newest snapshot", () => {
+    const snap = (url: string, prefix: string) => formatSnapshot({
+      tabId: 1, url, title: "Docs",
+      viewport: { width: 1280, height: 800 },
+      elements: Array.from({ length: 40 }, (_, i) => ({ ref: `${prefix}:${i + 1}`, role: "link", name: `Navigation entry number ${i + 1} description`, href: `https://docs.example/item-${i + 1}` })),
+      text: "Shared page body. ".repeat(100),
+      textLength: 1800,
+    });
+    const fullSnap = snap("https://docs.example/page", "bb2");
+    // Pre-fill notes slightly above the 2000-char trim floor so eviction does not grow past the tight budget.
+    const checkpoint = { role: "user", content: "[Rove context checkpoint]\n" + "n".repeat(2050) };
+    const shortened: any[] = [
+      { role: "system", content: "Instructions" },
+      { role: "user", content: "Task" },
+      checkpoint,
+      { role: "assistant", content: null, tool_calls: [{ id: "1", type: "function", function: { name: "browser_snapshot", arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "1", content: snap("https://docs.example/page", "aa1") },
+    ];
+    shortenNewSnapshots(shortened);
+    shortened.push(
+      { role: "assistant", content: null, tool_calls: [{ id: "2", type: "function", function: { name: "browser_snapshot", arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "2", content: fullSnap },
+    );
+    const expandedOnly: any[] = [
+      { role: "system", content: "Instructions" },
+      { role: "user", content: "Task" },
+      checkpoint,
+      { role: "assistant", content: null, tool_calls: [{ id: "2", type: "function", function: { name: "browser_snapshot", arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "2", content: fullSnap },
+    ];
+    const windowCfg = { ...DEFAULT_SETTINGS, contextWindow: 12000, maxOutputTokens: 12000, maxImages: 0 };
+    const fromFull = compactContext(expandedOnly, windowCfg, []);
+    // Verify the expanded snapshot actually forces reservedOutputTokens below maxOutputTokens.
+    expect(fromFull.reservedOutputTokens).toBeLessThan(windowCfg.maxOutputTokens);
+    const fromShort = compactContext(shortened, { ...windowCfg, maxOutputTokens: fromFull.reservedOutputTokens + 500 }, []);
+    // If shortened fails to expand during sizing, reservedOutputTokens would jump by hundreds of tokens.
+    expect(Math.abs(fromShort.reservedOutputTokens - fromFull.reservedOutputTokens)).toBeLessThanOrEqual(8);
   });
 });

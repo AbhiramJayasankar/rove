@@ -41,3 +41,14 @@ export function ruleFor(rules: SiteRule[], host: string | undefined): SiteRule |
   }
   return best;
 }
+
+/** Hide tabs on blocked sites and strip titles/paths on ask sites before returning a tab list to callers. */
+export function visibleTabs<T extends { url: string; title: string }>(list: T[], rules: SiteRule[]): T[] {
+  return list.flatMap((tab) => {
+    const host = hostOf(tab.url);
+    const rule = ruleFor(rules, host);
+    if (rule?.action === "block") return [];
+    if (rule?.action === "ask") return [{ ...tab, url: `https://${host}/`, title: "" }];
+    return [tab];
+  });
+}

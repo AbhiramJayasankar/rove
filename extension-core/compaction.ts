@@ -76,10 +76,15 @@ export function transcriptOf(messages: readonly any[], maxChars: number): string
     }
   }
   const all = lines.join("\n\n");
-  if (all.length <= maxChars) return all;
-  const head = Math.floor(maxChars * 0.3);
-  const tail = maxChars - head;
-  return `${all.slice(0, head)}\n\n[... ${all.length - maxChars} characters from the middle of the chat left out ...]\n\n${all.slice(-tail)}`;
+  // Callers compute maxChars as a UTF-8 byte budget (3 bytes/token).
+  const enc = new TextEncoder(), dec = new TextDecoder();
+  const bytes = enc.encode(all);
+  if (bytes.length <= maxChars) return all;
+  let head = Math.floor(maxChars * 0.3);
+  while (head > 0 && (bytes[head] & 0xc0) === 0x80) head--;
+  let tailStart = bytes.length - (maxChars - head);
+  while (tailStart < bytes.length && (bytes[tailStart] & 0xc0) === 0x80) tailStart++;
+  return `${dec.decode(bytes.subarray(0, head))}\n\n[... ${bytes.length - maxChars} bytes from the middle of the chat left out ...]\n\n${dec.decode(bytes.subarray(tailStart))}`;
 }
 
 const SUMMARY_SYSTEM = `You compact the history of a chat between a user and Rove, an AI agent that works in the user's Chrome tabs. Your summary replaces that history: Rove will continue the chat from it, and from the newest step, which it still has in full. Anything you leave out is gone for Rove.

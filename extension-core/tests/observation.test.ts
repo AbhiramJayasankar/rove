@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatResult, formatSnapshot, needsPicture, screenshotNote } from "../observation";
+import { formatResult, formatSnapshot, keepWhole, needsPicture, screenshotNote, shortenNewSnapshots } from "../observation";
 import { injectionWarning } from "../guards";
 import { evidenceOf } from "../verify";
 import { readResult } from "../../tests/snapshot-text";
@@ -146,5 +146,39 @@ describe("evidence for the answer check", () => {
     ]);
     expect(evidence).toContain("ORDER FAILED");
     expect(evidence).not.toContain("ORDER CONFIRMED");
+  });
+});
+
+describe("snapshot deduplication", () => {
+  const big = (url: string, prefix: string, extra = "") => formatSnapshot({
+    tabId: 1, url, title: "Docs",
+    viewport: { width: 1280, height: 800 },
+    elements: Array.from({ length: 10 }, (_, i) => ({ ref: `${prefix}:${i + 1}`, role: "link", name: `Navigation item number ${i + 1}`, href: `https://docs.example/item-${i + 1}` })),
+    text: `Shared header text that repeats across pages. ${extra}`,
+    textLength: 45 + extra.length,
+  });
+  it("scopes free-text call exclusions to their own assistant batch when ids repeat", () => {
+    const snap1 = big("https://docs.example/a", "aa1");
+    const snap2 = big("https://docs.example/b", "bb2", "Second page.");
+    const messages: any[] = [
+      { role: "assistant", tool_calls: [{ id: "dup", function: { name: "browser_snapshot", arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "dup", content: snap1 },
+      { role: "assistant", tool_calls: [{ id: "dup", function: { name: "browser_evaluate", arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "dup", content: snap1 },
+      { role: "assistant", tool_calls: [{ id: "snap2", function: { name: "browser_snapshot", arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "snap2", content: snap2 },
+    ];
+    const firstTurn = [messages[0], messages[1]];
+    shortenNewSnapshots(firstTurn);
+    messages[1] = firstTurn[1];
+    const first = messages[1];
+    shortenNewSnapshots(messages);
+    // The reused id in the evaluate batch must not stop snapshot 1 from anchoring snapshot 2 or keepWhole.
+    expect(messages[5].content).toContain("snapshot: 2");
+    expect(messages[5].content).toContain(", now bb2:");
+    expect(messages[5].content).toContain("replaces only each ref's prefix before ':'");
+    const kept = keepWhole(messages.slice(0, 2), messages.slice(2));
+    expect(kept[3].content).toContain("[bb2:1]");
+    expect(first.content).toContain("snapshot: 1");
   });
 });

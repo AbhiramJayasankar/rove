@@ -487,6 +487,17 @@ export async function complete(
     } catch (error) {
       if (signal.aborted) throw signal.reason;
       if (timedOut()) throw silent();
+      const gem = (error as any)?.gemini;
+      if (gem?.error) {
+        let details: any;
+        try { details = JSON.parse(redact(JSON.stringify(gem), apiKey)); } catch {}
+        throw new ModelEndpointError(
+          redact(gem.error.message || "Gemini request failed.", apiKey),
+          Number(gem.error.code) || 400,
+          gem.error.status || gem.error.code,
+          details,
+        );
+      }
       throw new Error(redact(error instanceof Error ? error.message : String(error), apiKey));
     }
   }

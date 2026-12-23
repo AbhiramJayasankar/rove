@@ -686,3 +686,25 @@ describe("in the browser layer", () => {
     expect(chrome.debugger.attach).toHaveBeenCalledOnce();
   });
 });
+
+describe("browser_logs refusal guard", () => {
+  it("does not advance the cursor or read bodies when refusal denies the current page", async () => {
+    const send = vi.fn(async () => ({ body: "secret", base64Encoded: false }));
+    const network = createNetworkClaims(send);
+    const logs = createPageLogs(send, () => ({ disabledTools: [], siteRules: [{ pattern: "ask.example", action: "ask" }] }), network);
+    await logs.start(7);
+    logs.event({ tabId: 7 }, "Runtime.executionContextCreated", { context: { id: 1, origin: "https://ok.example", auxData: { frameId: "top", isDefault: true } } });
+    logs.event({ tabId: 7 }, "Runtime.consoleAPICalled", { type: "log", executionContextId: 1, args: [{ type: "string", value: "first" }] });
+    logs.event({ tabId: 7 }, "Network.requestWillBeSent", { requestId: "r1", loaderId: "l1", documentURL: "https://ok.example/", request: { url: "https://ok.example/a", method: "GET" }, timestamp: 1, type: "Fetch" });
+    logs.event({ tabId: 7 }, "Network.responseReceived", { requestId: "r1", response: { status: 200, mimeType: "text/plain" }, timestamp: 2 });
+    logs.event({ tabId: 7 }, "Network.loadingFinished", { requestId: "r1", timestamp: 3 });
+
+    const denyAsk = (url: string) => (url.startsWith("https://ask.example") ? new Error("Ask rule blocks read") : undefined);
+    await expect(logs.read(7, "https://ask.example/private", { sinceLast: true }, denyAsk)).rejects.toThrow("Ask rule blocks read");
+    await expect(logs.read(7, "https://ask.example/private", { requestId: "r1" }, denyAsk)).rejects.toThrow("Ask rule blocks read");
+    expect(send).not.toHaveBeenCalledWith(7, "Network.getResponseBody", expect.anything(), undefined);
+    // Because the withheld call did not advance the cursor, the allowed call still sees "first".
+    const ok = await logs.read(7, "https://ok.example/", { sinceLast: true });
+    expect((ok as { logs: string[] }).logs).toEqual(expect.arrayContaining(['log "first"']));
+  });
+});

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hostOf, normalizePattern, ruleFor } from "../../shared/siteRules";
+import { hostOf, normalizePattern, ruleFor, visibleTabs } from "../../shared/siteRules";
 
 describe("site rules", () => {
   it("normalizes what people type", () => {
@@ -34,5 +34,19 @@ describe("site rules", () => {
     expect(hostOf("https://Sub.Example.com/x")).toBe("sub.example.com");
     expect(hostOf("file:///c:/x")).toBeUndefined();
     expect(hostOf("nonsense")).toBeUndefined();
+  });
+  it("hides blocked tabs and strips title and path on ask tabs", () => {
+    const rules = [
+      { pattern: "bank.example", action: "block" as const },
+      { pattern: "mail.example", action: "ask" as const },
+    ];
+    expect(visibleTabs([
+      { id: 1, url: "https://bank.example/accounts", title: "Secret balance" },
+      { id: 2, url: "https://mail.example/inbox/123", title: "Private subject" },
+      { id: 3, url: "https://docs.example/guide", title: "Guide" },
+    ], rules)).toEqual([
+      { id: 2, url: "https://mail.example/", title: "" },
+      { id: 3, url: "https://docs.example/guide", title: "Guide" },
+    ]);
   });
 });

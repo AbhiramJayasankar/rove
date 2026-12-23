@@ -22,7 +22,7 @@ import type {
   BridgeStatus,
 } from "../shared/types";
 import { webSearch, SEARCH_PROVIDERS, SEARCH_PROVIDER_IDS, type SearchProvider } from "../extension-core/search";
-import { hostOf, ruleFor } from "../shared/siteRules";
+import { hostOf, ruleFor, visibleTabs } from "../shared/siteRules";
 import { ExtensionStore, exportJsonParts } from "./store";
 import { Scheduler } from "./schedules";
 import { UPDATE_ALARM, Updates, versionInFolder } from "./update";
@@ -540,7 +540,7 @@ function transportForRun(runId?: string): BrowserTransport {
         }
         if (action === "browser_tabs") {
           tabs = result;
-          return tabsFor(runId);
+          return visibleTabs(tabsFor(runId), store.settings.siteRules ?? []);
         }
         return result;
       };
@@ -1003,7 +1003,10 @@ async function mcpCall(tool: string, args: Record<string, any>, client: McpClien
         if (own) own.tab = used;
       }
     }
-    if (tool === "browser_tabs") tabs = result;
+    if (tool === "browser_tabs") {
+      tabs = result;
+      return forConnectedApp(tool, visibleTabs(result, settings.siteRules ?? []), wantsSnapshot);
+    }
     // A redirect or a click can land on a site other than the one the rule was checked for.
     const landed = tool === "browser_tabs" ? undefined : blockedLanding(settings, result);
     if (landed)

@@ -707,27 +707,30 @@ export function createPageLogs(send: Send, options: () => LogOptions | undefined
 
   // ---------- Reading ----------
 
-  /** Whether the user's site rules keep an entry back. `approved` is the rule this call was already allowed under. */
-  function ruleCheck(rules: SiteRule[], topUrl: string) {
-    const approved = ruleFor(rules, siteOf(topUrl) ?? undefined)?.pattern;
+  /** Whether the user's site rules keep an entry back. When the caller passes `refusal`, it carries the approved rule. */
+  function ruleCheck(rules: SiteRule[], topUrl: string, refusal?: (url: string) => Error | undefined) {
+    const approved = refusal ? undefined : ruleFor(rules, siteOf(topUrl) ?? undefined)?.pattern;
     const strict = rules.some((rule) => rule.action !== "allow");
     return (entry: Entry) => entry.hosts === undefined ? strict : entry.hosts.some((host) => {
+      if (refusal) return !!refusal(`https://${host}/`);
       const rule = ruleFor(rules, host);
       return rule?.action === "block" || (rule?.action === "ask" && rule.pattern !== approved);
     });
   }
-  function view(tabId: number, tabUrl: string) {
+  function view(tabId: number, tabUrl: string, refusal?: (url: string) => Error | undefined) {
     const log = tabs.get(tabId);
     if (!isOn()) throw new Error(`${LOGS_TOOL} is off. The user can turn it on in Settings > Tools.`);
     if (!log) throw new Error("Rove is not collecting this tab's logs yet. If the page shows a dialog, answer it with browser_dialog, then try again.");
     const url = (log.top && log.frames.get(log.top)?.url) || tabUrl;
     let origin: string | undefined;
     try { origin = new URL(url).origin; } catch {}
-    return { log, url, origin: origin === "null" ? undefined : origin, held: ruleCheck(options()?.siteRules ?? [], url) };
+    return { log, url, origin: origin === "null" ? undefined : origin, held: ruleCheck(options()?.siteRules ?? [], url, refusal) };
   }
 
-  function list(tabId: number, tabUrl: string, args: LogArgs) {
-    const { log, url, origin, held } = view(tabId, tabUrl);
+  function list(tabId: number, tabUrl: string, args: LogArgs, refusal?: (url: string) => Error | undefined) {
+    const { log, url, origin, held } = view(tabId, tabUrl, refusal);
+    const denied = refusal?.(url);
+    if (denied) throw denied;
     const limit = Math.min(200, Math.max(1, args.limit ?? 50));
     const wanted = args.level ? SEVERITY[args.level] : 3;
     const filter = (args.filter ?? "").trim().toLowerCase();
@@ -753,8 +756,10 @@ export function createPageLogs(send: Send, options: () => LogOptions | undefined
     return { tabId, url: redactUrl(url), shown: notes.filter(Boolean).join(" "), logs: shown };
   }
 
-  async function body(tabId: number, tabUrl: string, id: string) {
-    const before = view(tabId, tabUrl);
+  async function body(tabId: number, tabUrl: string, id: string, refusal?: (url: string) => Error | undefined) {
+    const before = view(tabId, tabUrl, refusal);
+    const denied = refusal?.(before.url);
+    if (denied) throw denied;
     const request = before.log.requests.find((entry) => entry.id === id);
     if (!request) throw new Error(`No request ${id} on this page. List the requests again: they are cleared when the page navigates.`);
     if (before.held(request)) throw new Error(`Request ${id} involves a site the user's site rules block or ask about, so it is held back. Do not look for another way to read it.`);
@@ -777,7 +782,9 @@ export function createPageLogs(send: Send, options: () => LogOptions | undefined
       throw new Error(`Chrome no longer has the body of ${id} (${cut(error instanceof Error ? error.message : error, 200)}). It keeps bodies up to ${sizeText(NETWORK_LIMITS.maxResourceBufferSize)}, for the current page only.`);
     }
     // The page may have moved on, or a rule may have changed, while Chrome answered.
-    const after = view(tabId, tabUrl);
+    const after = view(tabId, tabUrl, refusal);
+    const deniedAfter = refusal?.(after.url);
+    if (deniedAfter) throw deniedAfter;
     if (after.log !== before.log || !after.log.requests.includes(request)) throw new Error(`The page navigated while Rove was reading ${id}, so its body is gone.`);
     if (after.held(request)) throw new Error(`Request ${id} is held back by the user's site rules.`);
     let text = String(result?.body ?? "");
@@ -798,8 +805,8 @@ export function createPageLogs(send: Send, options: () => LogOptions | undefined
     const log = tabs.get(tabId);
     return log && { frames: log.frames.size, contexts: log.contexts.size, sessions: log.sessions.size };
   }
-  async function read(tabId: number, tabUrl: string, args: LogArgs = {}) {
-    return args.requestId ? body(tabId, tabUrl, args.requestId) : list(tabId, tabUrl, args);
+  async function read(tabId: number, tabUrl: string, args: LogArgs = {}, refusal?: (url: string) => Error | undefined) {
+    return args.requestId ? body(tabId, tabUrl, args.requestId, refusal) : list(tabId, tabUrl, args, refusal);
   }
   return { start, sync, settingsSaved, event, forget, read, sizes };
 }

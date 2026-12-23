@@ -60,6 +60,7 @@ export function chatUsage(events: RunEvent[], fallback?: ModelInfo | null, basel
     reasoning = 0,
     cost = 0,
     responses = 0,
+    extraCalls = 0,
     inputReports = 0,
     outputReports = 0,
     costReports = 0;
@@ -69,6 +70,7 @@ export function chatUsage(events: RunEvent[], fallback?: ModelInfo | null, basel
     // no response to count, like a failed model request.
     if (event.type === "answer_check" ? event.data.verdict === "error" : event.type !== "model_response" && event.type !== "context_compacted") continue;
     responses++;
+    if (event.type === "context_compacted" || event.type === "answer_check") extraCalls++;
     const usage = event.data.usage;
     const inTokens = number(usage?.prompt_tokens ?? usage?.input_tokens),
       outTokens = number(usage?.completion_tokens ?? usage?.output_tokens);
@@ -116,9 +118,10 @@ export function chatUsage(events: RunEvent[], fallback?: ModelInfo | null, basel
       ? number(compaction.data.tokensAfter)
       : undefined;
   const used = compacted ?? reported ?? number(context?.estimatedTokens) ?? (events.length ? 0 : number(baseline) ?? 0);
+  // Count compaction and answer-check calls alongside model_request events so a failed request cannot hide behind them.
   const requests = Math.max(
     responses,
-    events.filter((event) => event.type === "model_request").length,
+    events.filter((event) => event.type === "model_request").length + extraCalls,
   );
   return {
     input,

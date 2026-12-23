@@ -134,4 +134,17 @@ describe("context shown in the chat box", () => {
     ];
     expect(chatUsage(events)).toMatchObject({ current: 4100, estimated: true });
   });
+  it("does not hide a failed model request behind compaction or answer checks", () => {
+    const first = normalizeModel({ id: "a", pricing: { input_usd_per_1m: 1, output_usd_per_1m: 1 } }, "fixture");
+    const summary = chatUsage([
+      event(1, "model_metadata", { model: first }),
+      event(2, "model_request", { step: 1 }),
+      event(3, "model_request", { step: 1 }),
+      event(4, "model_response", { usage: { prompt_tokens: 100, completion_tokens: 10 } }),
+      event(5, "context_compacted", { usage: { prompt_tokens: 50, completion_tokens: 5 } }),
+      event(6, "answer_check", { verdict: "pass", usage: { prompt_tokens: 20, completion_tokens: 5 } }),
+    ]);
+    expect(summary).toMatchObject({ requests: 4, responses: 3, inputReports: 3, outputReports: 3 });
+    expect(summary.cost).toBeUndefined();
+  });
 });

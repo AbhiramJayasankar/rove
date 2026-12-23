@@ -203,8 +203,16 @@ export class GeminiAnswer {
     this.id = chunk?.responseId || this.id;
     if (chunk?.usageMetadata) {
       const u = chunk.usageMetadata;
-      const completion = (Number(u.candidatesTokenCount) || 0) + (Number(u.thoughtsTokenCount) || 0);
-      this.usage = { prompt_tokens: Number(u.promptTokenCount) || 0, completion_tokens: completion, total_tokens: Number(u.totalTokenCount) || 0 };
+      const cached = Number(u.cachedContentTokenCount) || 0;
+      const thoughts = Number(u.thoughtsTokenCount) || 0;
+      const completion = (Number(u.candidatesTokenCount) || 0) + thoughts;
+      this.usage = {
+        prompt_tokens: Number(u.promptTokenCount) || 0,
+        completion_tokens: completion,
+        total_tokens: Number(u.totalTokenCount) || 0,
+        ...(cached ? { prompt_tokens_details: { cached_tokens: cached } } : {}),
+        ...(thoughts ? { completion_tokens_details: { reasoning_tokens: thoughts } } : {}),
+      };
     }
     if (chunk?.promptFeedback?.blockReason) this.blocked = chunk.promptFeedback.blockReason;
     const candidate = chunk?.candidates?.[0];

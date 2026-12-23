@@ -175,7 +175,7 @@ export function formatResult(value: unknown, limit = 16000): string {
  * others lean on hands its lines over before it leaves the conversation (keepWhole).
  */
 const OPENED = "\n\nThe page it opened:\n";
-const LEGEND = "[=snapshot N, ...] stands for exactly those lines of snapshot N above.";
+const LEGEND = "[=snapshot N, ...] stands for those 1-based lines under the matching heading of snapshot N above (same page as snapshot N omits matching url/title/viewport); ', now <prefix>:...' replaces only each ref's prefix before ':' while keeping the listed ref numbers (not necessarily contiguous).";
 type Kind = "frames" | "elements" | "text lines";
 /** Lines that another snapshot of the conversation shows. */
 type Repeat = { of: number; kind: Kind; from: number; to: number; prefix?: string; refs?: string };
@@ -400,8 +400,9 @@ function shorten(snapshot: Whole, before: Earlier[]): Snapshot {
 
 /** Tools whose result is plain text that a page can write, a copy of a snapshot included. */
 const FREE_TEXT = ["browser_evaluate", "browser_cdp", "browser_logs"];
-const freeText = (messages: readonly any[]): Set<string> =>
-  new Set(messages.flatMap((message) => message?.tool_calls ?? []).filter((call) => FREE_TEXT.includes(call.function?.name)).map((call) => call.id));
+// Scoped per assistant batch so a reused provider tool_call_id cannot taint earlier snapshots.
+const freeIds = (message: any): Set<string> =>
+  new Set((message?.tool_calls ?? []).filter((call: any) => FREE_TEXT.includes(call.function?.name)).map((call: any) => call.id));
 /** Characters from which a snapshot gets a number: a smaller one has too little worth naming. */
 const NUMBERED_FROM = 600;
 /** What each message's snapshot shows, all lines written out. Messages are replaced, never edited. */
@@ -418,8 +419,10 @@ function snapshotIn(message: any): Snapshot | undefined {
 /** The snapshots of a conversation: where they are, as they stand there, and written out. */
 function snapshotsIn(messages: readonly any[]): { index: number; snapshot: Snapshot; whole?: Whole }[] {
   const found: { index: number; snapshot: Snapshot; whole?: Whole }[] = [];
-  const byNumber = new Map<number, Whole>(), free = freeText(messages);
+  const byNumber = new Map<number, Whole>();
+  let free = new Set<string>();
   messages.forEach((message, index) => {
+    if (message?.role === "assistant") { free = freeIds(message); return; }
     const snapshot = snapshotIn(message);
     if (!snapshot || free.has(message.tool_call_id)) return;
     let whole = known.get(message);
@@ -461,8 +464,11 @@ export function keepWhole(dropped: readonly any[], kept: readonly any[]): any[] 
   const gone = new Map<number, Whole>();
   for (const { whole } of snapshotsIn(dropped)) if (whole) gone.set(whole.number, whole);
   if (!gone.size) return [...kept];
-  const only = new Set(gone.keys()), free = freeText(kept);
+  const only = new Set(gone.keys());
+  const lastAssistant = dropped.findLast((message) => message?.role === "assistant");
+  let free = lastAssistant ? freeIds(lastAssistant) : new Set<string>();
   return kept.map((message) => {
+    if (message?.role === "assistant") { free = freeIds(message); return message; }
     const snapshot = snapshotIn(message);
     if (!snapshot || free.has(message.tool_call_id) || !leansOn(snapshot, only)) return message;
     const written = writeOut(snapshot, (number) => gone.get(number), only);

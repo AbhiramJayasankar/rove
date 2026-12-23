@@ -1023,7 +1023,7 @@ export function snapshotInPage(prefix, options) {
     const [el] = els;
     return [
       (is("aria-expanded") || (el.localName === "summary" && el.parentElement?.open) || el.popoverTargetElement?.matches(":popover-open")) && "expanded",
-      (is("aria-selected") || (el.getAttribute("role") === "option" && is("aria-checked"))) && "selected",
+      (is("aria-selected") || (is("role", "option") && is("aria-checked"))) && "selected",
       is("aria-pressed") && "pressed",
       set("aria-current") && "current",
       (el.required || is("aria-required")) && "required",
@@ -1064,8 +1064,12 @@ export function snapshotInPage(prefix, options) {
   if (parts.size) for (const control of found) if (!control.dropped) parts.get(control.up)?.push(control.el);
   const caption = (control, label) => {
     let text = label;
-    if (!parts.has(control) || control.el.localName === "summary") return label; // The links in a summary are most of what it says.
-    for (const inner of parts.get(control)) { const said = clean(inner.innerText); if (said) text = text.replace(said, () => ""); }
+    if (!parts.has(control) || control.el.localName === "summary" || control.el.matches("[aria-label],[aria-labelledby],[title]")) return label; // The links in a summary are most of what it says.
+    const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    for (const inner of parts.get(control)) {
+      const said = clean(inner.innerText);
+      if (said) text = text.replace(new RegExp(`(?<![\\p{L}\\p{N}])${esc(said)}(?![\\p{L}\\p{N}])`, "u"), "");
+    }
     return clean(text) || label;
   };
   const OFF = "[aria-disabled=true]", off = !!document.querySelector(OFF);
@@ -1100,8 +1104,9 @@ export function snapshotInPage(prefix, options) {
     const value = valueOf(el, role, label);
     if (value !== undefined) item.value = value;
     if (el.disabled || ("disabled" in el && el.matches(":disabled")) || switchedOff(also ?? el) || (also && el.getAttribute("aria-disabled") === "true")) item.disabled = true;
+    const ariaChecked = /^(true|false)$/.test(el.getAttribute("aria-checked")) ? el.getAttribute("aria-checked") : also?.getAttribute("aria-checked");
     if ("checked" in el) item.checked = el.checked;
-    else if (/^(true|false)$/.test(el.getAttribute("aria-checked"))) item.checked = el.getAttribute("aria-checked") === "true";
+    else if (/^(true|false)$/.test(ariaChecked)) item.checked = ariaChecked === "true";
     if (tag === "select")
       item.options = [...el.options].map((o) => ({
         value: o.value,
@@ -1238,17 +1243,24 @@ async function allMatching(tabId, frameId, query) {
 async function refByName(tabId, frameId, wanted) {
   const [, role, raw] = NAMED_REF.exec(wanted);
   const name = raw.replace(/\\(["\\])/g, "$1").replace(/\s+/g, " ").trim();
+  if (!name) throw new Error(`Empty control name in ${wanted.trim()}.`);
   // Snapshots cut a long name short and end it with "…": what is left of it is enough here too.
   const has = (listed, how) => {
     const text = listed.toLowerCase(), sought = name.toLowerCase();
-    return text[how](sought) || (text.endsWith("…") && sought.startsWith(text.slice(0, -1).trimEnd()));
+    const prefix = text.slice(0, -1).trimEnd();
+    return text[how](sought) || (text.endsWith("…") && !!prefix && sought.startsWith(prefix));
   };
+  const lower = name.toLowerCase();
   for (const until = Date.now() + NAME_WAIT; ; await sleep(150)) {
     const found = (await allMatching(tabId, frameId, name.replace(/…$/, "").trim()).catch((error) => {
       if (Date.now() >= until) throw error; // The page is being replaced: look again.
       return [];
     })).filter((element) => has(element.name, "includes") && (!role || element.role.toLowerCase() === role.toLowerCase()));
-    const exact = found.filter((element) => element.name.length === name.length || element.name.endsWith("…") ? has(element.name, "startsWith") : false);
+    const exact = found.filter((element) => {
+      const elName = element.name.toLowerCase();
+      const prefix = elName.slice(0, -1).trimEnd();
+      return elName === lower || (elName.endsWith("…") && !!prefix && lower.startsWith(prefix));
+    });
     const matches = exact.length ? exact : found;
     if (matches.length === 1) return matches[0].ref;
     if (matches.length > 1)
@@ -1274,17 +1286,21 @@ async function withNamedRefs(tabId, args) {
 // An element in view is not scrolled (one in a frame is, since the frame itself may be out of view): it is quicker, and a list that reuses its rows would put another
 // item in it. One that has to be scrolled to is checked again afterwards for the same reason. Scrolling is
 // instant; the page's own scroll handlers get two frames, or 50 ms in a tab that is not being drawn.
-const REF_POINT = `const up=n=>n.parentNode||n.host;
+const IS_DISABLED = "const isOff=n=>{if(n.disabled||n.matches?.(':disabled'))return true;for(let c=n;c;c=c.parentElement||c.getRootNode?.()?.host)if(c.getAttribute?.('aria-disabled')==='true')return true;return false;};";
+// Ensure the target itself (or a descendant / enclosing contenteditable host) actually received focus before typing.
+const FOCUS_CHECK = "let a=document.activeElement;while(a?.shadowRoot?.activeElement)a=a.shadowRoot.activeElement;let focused=!!(a&&a.isContentEditable&&a.contains(el));for(let c=a;!focused&&c;c=c.parentNode||c.host)if(c===el)focused=true;if(!focused)throw new Error(a&&a!==document.body?'The page moved the focus to another field, so nothing was typed here. Take a fresh snapshot and type in the one it opened.':'This element takes no text: it cannot be focused.');";
+const REF_POINT = `${IS_DISABLED}
+const up=n=>n.parentNode||n.host;
 const within=(n,of)=>{for(;n;n=up(n))if(n===of)return true;return false;};
 const deep=(x,y)=>{let root=document,hit=null;for(let i=0;i<20;i++){const h=root.elementFromPoint(x,y);if(!h||h===hit)break;hit=h;if(!h.shadowRoot)break;root=h.shadowRoot;}return hit;};
 // What is around the element counts only where it speaks for it: a link around the picture that stands for it, or
 // one that takes the clicks itself. Any other box there means the element is clipped or covered at that point.
 const spokenFor=!el.matches('a[href],button,input,select,textarea,summary,[role],[tabindex],[contenteditable]')||getComputedStyle(el).pointerEvents==='none';
-const fits=h=>!!h&&(within(h,el)||(h.closest&&h.closest('label')?.control===el)||(spokenFor&&within(el,h)&&!!h.closest('a[href],button,label,summary,[role],[onclick],[tabindex]')));
+const fits=h=>!!h&&(within(h,el)||(h.closest&&h.closest('label')?.control===el)||(spokenFor&&within(el,h)&&!!h.matches('a[href],button,label,summary,[onclick],[role=button],[role=link],[role=menuitem],[role=option],[role=tab],[role=checkbox],[role=radio],[role=switch]')));
 const look=()=>{const b=el.getBoundingClientRect();const left=Math.max(b.left,0),top=Math.max(b.top,0),right=Math.min(b.right,innerWidth),bottom=Math.min(b.bottom,innerHeight),w=right-left,h=bottom-top;
 if(w>0&&h>0)for(const [fx,fy] of [[.5,.5],[.25,.5],[.75,.5],[.5,.25],[.5,.75],[.2,.2],[.8,.8],[.2,.8],[.8,.2]]){const x=left+w*fx,y=top+h*fy;if(fits(deep(x,y)))return {b,x,y};}
 return {b,left,top,w,h};};
-if(args.check&&(el.disabled||el.getAttribute('aria-disabled')==='true'||el.closest('fieldset[disabled]')))throw new Error('Element is disabled. Complete what the page still needs (or wait for it to become enabled), then take a fresh snapshot.');
+if(args.check&&isOff(el))throw new Error('Element is disabled. Complete what the page still needs (or wait for it to become enabled), then take a fresh snapshot.');
 let at=look();
 const whole=at.b.top>=0&&at.b.left>=0&&at.b.bottom<=innerHeight&&at.b.right<=innerWidth;
 if(at.x===undefined||window!==window.top||(!whole&&at.b.height<=innerHeight&&at.b.width<=innerWidth)){
@@ -1421,20 +1437,28 @@ const keyDefinitions = {
   PageDown: ["PageDown", "PageDown", 34],
   Space: [" ", "Space", 32, " "],
 };
+const PUNCT = {
+  ".": ["Period", 190], ",": ["Comma", 188], "-": ["Minus", 189], "=": ["Equal", 187], "+": ["Equal", 187],
+  "/": ["Slash", 191], ";": ["Semicolon", 186], "'": ["Quote", 222], "[": ["BracketLeft", 219],
+  "]": ["BracketRight", 221], "\\": ["Backslash", 220], "`": ["Backquote", 192],
+};
 /** "ArrowDown*3 Enter" is four keys. A space on its own is the space bar. */
 export function keySequence(value) {
   const parts = String(value).trim().split(/\s+/).filter(Boolean);
   if (!parts.length) return ["Space"];
   const keys = parts.flatMap((part) => {
     const [, key, times] = /^(.+?)\*(\d+)$/.exec(part) ?? [, part, 1];
-    return Array(Math.min(Number(times), 100)).fill(key);
+    const n = Number(times);
+    if (n < 1 || n > 100) throw new Error("Press 1 to 100 keys at a time.");
+    return Array(n).fill(key);
   });
   if (!keys.length || keys.length > 100) throw new Error("Press 1 to 100 keys at a time.");
   return keys;
 }
 async function pressKey(tabId, key, sessionId) {
-  const parts = String(key).split("+"),
-    raw = parts.pop();
+  const rawKey = String(key);
+  const parts = rawKey === "+" ? ["+"] : rawKey.endsWith("++") ? [...rawKey.slice(0, -2).split("+"), "+"] : rawKey.split("+");
+  const raw = parts.pop();
   let modifiers = 0;
   for (const part of parts) {
     const bit = { Alt: 1, Control: 2, Ctrl: 2, Meta: 4, Command: 4, Shift: 8 }[
@@ -1443,24 +1467,29 @@ async function pressKey(tabId, key, sessionId) {
     if (!bit) throw new Error(`Unknown key modifier: ${part}`);
     modifiers |= bit;
   }
+  const letter = raw.length === 1 && /[a-z]/i.test(raw);
+  const punct = raw.length === 1 ? PUNCT[raw] : undefined;
+  const shiftedLetter = letter && (modifiers & 8);
   const definition =
     keyDefinitions[raw] ||
     (raw.length === 1
       ? [
-          raw,
-          /[a-z]/i.test(raw)
+          shiftedLetter ? raw.toUpperCase() : raw,
+          letter
             ? `Key${raw.toUpperCase()}`
             : /\d/.test(raw)
               ? `Digit${raw}`
-              : raw,
-          raw.toUpperCase().charCodeAt(0),
-          raw,
+              : punct ? punct[0] : raw,
+          punct ? punct[1] : raw.toUpperCase().charCodeAt(0),
+          shiftedLetter ? raw.toUpperCase() : raw,
         ]
       : undefined);
   if (!definition) throw new Error(`Unsupported key: ${raw}`);
   const [value, code, keyCode, text] = definition;
+  const macSelectAll = (modifiers & 4) && !(modifiers & 11) && value.toLowerCase() === "a";
+  const unmodifiedText = shiftedLetter ? raw.toLowerCase() : text;
   const params = {
-    key: value,
+    key: macSelectAll ? "a" : value,
     code,
     windowsVirtualKeyCode: keyCode,
     nativeVirtualKeyCode: keyCode,
@@ -1472,7 +1501,11 @@ async function pressKey(tabId, key, sessionId) {
     {
       type: "keyDown",
       ...params,
-      ...(text && !(modifiers & 7) ? { text, unmodifiedText: text } : {}),
+      ...(macSelectAll
+        ? { commands: ["selectAll"] }
+        : text && !(modifiers & 7)
+          ? { text, unmodifiedText }
+          : {}),
     },
     sessionId,
   );
@@ -1486,7 +1519,7 @@ async function pressKey(tabId, key, sessionId) {
 // Run page script and Run browser command take code or raw commands written by the model. The Chrome Web
 // Store build leaves them out (npm run package:store defines globalThis.__ROVE_STORE__, and the bundler drops
 // this function); the GitHub build has them, off until the user turns them on.
-const advancedTool = globalThis.__ROVE_STORE__ ? null : async function (action, tabId, args) {
+const advancedTool = globalThis.__ROVE_STORE__ ? null : async function (action, tabId, args, guard) {
   if (action === "browser_evaluate") {
     if (typeof args.code !== "string")
       throw new Error("code must be a JavaScript function body.");
@@ -1508,8 +1541,12 @@ const advancedTool = globalThis.__ROVE_STORE__ ? null : async function (action, 
     throw new Error(
       "Raw Target and Browser methods are unavailable. Use tab tools.",
     );
-  if (args.method === "Page.navigate" && !canControl(args.params?.url))
-    throw new Error("Navigation target is restricted.");
+  if (args.method === "Page.navigate") {
+    const refusal = typeof args.params?.url === "string" ? guard?.refusal?.(args.params.url) : undefined;
+    if (refusal) throw refusal;
+    if (!canControl(args.params?.url))
+      throw new Error("Navigation target is restricted.");
+  }
   if (args.method === "Page.navigateToHistoryEntry")
     throw new Error(
       "Use browser_navigate with direction so the destination can be checked.",
@@ -1526,7 +1563,9 @@ const LOOKS_ONLY = new Set(["browser_logs", "browser_snapshot", "browser_screens
 /** The page in the tab, and the frame an action names with every frame around it. */
 async function documentsOf(tabId, args = {}) {
   const frames = await framesFor(tabId), found = new Set();
-  for (const id of [frames.find((frame) => !frame.parentId)?.id, args.frameId, args.toFrameId])
+  const sessionFrame = args.sessionId ? attached.get(tabId)?.sessions.get(args.sessionId)?.frameId : undefined;
+  const sessionFrames = args.sessionId ? frames.filter((frame) => frame.sessionId === args.sessionId).map((frame) => frame.id) : [];
+  for (const id of [frames.find((frame) => !frame.parentId)?.id, args.frameId, args.toFrameId, sessionFrame, ...sessionFrames])
     for (let frame = frames.find((item) => item.id === id); frame && !found.has(frame); frame = frames.find((item) => item.id === frame.parentId)) found.add(frame);
   return { frames, urls: [...found].map((frame) => frame.url) };
 }
@@ -1587,18 +1626,25 @@ async function performNow(action, args, claimTab, requireTab, guard) {
     }
     if (args.action !== "list")
       throw new Error("Download action must be list or cancel.");
-    return (
-      await chrome.downloads.search({ limit: 20, orderBy: ["-startTime"] })
-    ).map(({ id, url, filename, state, bytesReceived, totalBytes, error }) => ({
-      id,
-      // A data: URL is the whole file; its type is enough here.
-      url: url.startsWith("data:") ? `${url.slice(0, 80).split(/[;,]/)[0]},…` : url,
-      filename,
-      state,
-      bytesReceived,
-      totalBytes,
-      ...(error ? { error } : {}),
-    }));
+    return (await chrome.downloads.search({ limit: 20, orderBy: ["-startTime"] }))
+      .flatMap(({ id, url, filename, state, bytesReceived, totalBytes, error }) => {
+        const refused = guard.refusal?.(url);
+        if (refused && /\bblock\b/.test(refused.message)) return [];
+        const host = hostOf(url);
+        // A data: URL is the whole file; its type is enough here.
+        const shownUrl = refused
+          ? (host ? `https://${host}/` : "[withheld]")
+          : url.startsWith("data:") ? `${url.slice(0, 80).split(/[;,]/)[0]},…` : url;
+        return [{
+          id,
+          url: shownUrl,
+          filename: refused ? "[withheld]" : filename,
+          state,
+          bytesReceived,
+          totalBytes,
+          ...(error ? { error } : {}),
+        }];
+      });
   }
   if (action === "browser_save_file") {
     const name = String(args.filename ?? "").trim();
@@ -1812,7 +1858,7 @@ async function performNow(action, args, claimTab, requireTab, guard) {
           tabId,
           args.frameId,
           args.ref,
-          "el.focus();return true;",
+          `el.focus();${FOCUS_CHECK}return true;`,
         );
         sessionId = result.frame.sessionId;
       }
@@ -1886,7 +1932,7 @@ async function performNow(action, args, claimTab, requireTab, guard) {
         tabId,
         args.frameId,
         args.ref,
-        "if(el.tagName!=='SELECT')throw new Error('Element is not a select');const missing=args.values.filter(v=>![...el.options].some(o=>o.value===v));if(missing.length)throw new Error('Unknown option values: '+missing.join(', '));for(const option of el.options)option.selected=args.values.includes(option.value);el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));return [...el.selectedOptions].map(o=>o.value);",
+        `${IS_DISABLED}if(el.tagName!=='SELECT')throw new Error('Element is not a select');if(isOff(el))throw new Error('Select is disabled.');if(!el.multiple&&args.values.length>1)throw new Error('Single-select accepts only one value.');const missing=args.values.filter(v=>![...el.options].some(o=>o.value===v));if(missing.length)throw new Error('Unknown option values: '+missing.join(', '));if(args.values.some(v=>{const o=[...el.options].find(opt=>opt.value===v);return o&&(o.disabled||o.matches?.(':disabled'));}))throw new Error('Selected option is disabled.');for(const option of el.options)option.selected=args.values.includes(option.value);el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));return [...el.selectedOptions].map(o=>o.value);`,
         { values: args.values },
       );
       return { selected: result, tabId };
@@ -1961,11 +2007,11 @@ async function performNow(action, args, claimTab, requireTab, guard) {
       return snapshot(tabId);
     }
     case "browser_logs":
-      return logs.read(tabId, tab.url, args);
+      return logs.read(tabId, tab.url, args, guard.refusal);
     case "browser_evaluate":
     case "browser_cdp": {
       if (!advancedTool) throw new Error(`${action} is not part of this build of Rove.`);
-      return advancedTool(action, tabId, args);
+      return advancedTool(action, tabId, args, guard);
     }
     case "browser_dialog": {
       const current = attached.get(tabId);
@@ -2024,7 +2070,7 @@ async function performNow(action, args, claimTab, requireTab, guard) {
       const object = await evaluate(
         tabId,
         frame,
-        `(()=>{const el=globalThis.__roveRefs?.get(${JSON.stringify(args.ref)});if(!el||!el.isConnected)throw new Error('Stale reference');${RECYCLED}if(el.tagName!=='INPUT'||el.type!=='file')throw new Error('Element is not a file input');return el})()`,
+        `(()=>{${IS_DISABLED}const el=globalThis.__roveRefs?.get(${JSON.stringify(args.ref)});if(!el||!el.isConnected)throw new Error('Stale reference');${RECYCLED}if(el.tagName!=='INPUT'||el.type!=='file')throw new Error('Element is not a file input');if(isOff(el))throw new Error('File input is disabled.');return el})()`,
         false,
       );
       try {
@@ -2233,7 +2279,7 @@ class NotSent extends Error {}
 // selects match an option's value or its visible label; checkboxes, radios and switches are clicked
 // natively only when their state differs. Each field reports its own outcome; one failure does not
 // stop the rest.
-const FIELD_INFO = "const role=el.getAttribute('role')||'';const tag=el.tagName.toLowerCase();const type=(el.type||'').toLowerCase();const toggle=type==='checkbox'||type==='radio'||['checkbox','radio','switch','menuitemcheckbox'].includes(role);return {tag,type,role,toggle,checked:toggle?(type==='checkbox'||type==='radio'?el.checked:el.getAttribute('aria-checked')==='true'):undefined,editable:el.isContentEditable,disabled:!!el.disabled||el.getAttribute('aria-disabled')==='true',readOnly:!!el.readOnly};";
+const FIELD_INFO = `${IS_DISABLED}const role=el.getAttribute('role')||'';const tag=el.tagName.toLowerCase();const type=(el.type||'').toLowerCase();const toggle=type==='checkbox'||type==='radio'||['checkbox','radio','switch','menuitemcheckbox'].includes(role);return {tag,type,role,toggle,checked:toggle?(type==='checkbox'||type==='radio'?el.checked:el.getAttribute('aria-checked')==='true'):undefined,editable:el.isContentEditable,disabled:isOff(el),readOnly:!!el.readOnly};`;
 const NATIVE_VALUE_TYPES = new Set(["date", "time", "datetime-local", "month", "week", "color", "range"]);
 async function fillForm(tabId, args) {
   if (!Array.isArray(args.fields) || !args.fields.length || args.fields.length > 40)
@@ -2273,7 +2319,7 @@ async function fillForm(tabId, args) {
       }
       if (info.tag === "select") {
         const { result } = await elementOperation(tabId, args.frameId, ref,
-          "const want=String(args.value).trim().toLowerCase();const option=[...el.options].find(o=>o.value===args.value)||[...el.options].find(o=>o.label.trim().toLowerCase()===want||o.text.trim().toLowerCase()===want);if(!option)throw new Error('No option matches '+JSON.stringify(args.value)+'. Options: '+[...el.options].slice(0,30).map(o=>o.label||o.value).join(', '));el.focus();el.value=option.value;el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));return option.label||option.value;",
+          "const want=String(args.value).trim().toLowerCase();const option=[...el.options].find(o=>o.value===args.value)||[...el.options].find(o=>o.label.trim().toLowerCase()===want||o.text.trim().toLowerCase()===want);if(!option)throw new Error('No option matches '+JSON.stringify(args.value)+'. Options: '+[...el.options].slice(0,30).map(o=>o.label||o.value).join(', '));if(option.disabled||option.matches?.(':disabled'))throw new Error('Option is disabled.');el.focus();el.value=option.value;el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));return option.label||option.value;",
           { value: String(value) });
         results.push({ ref, ok: true, selected: result });
         continue;
@@ -2281,14 +2327,14 @@ async function fillForm(tabId, args) {
       const text = date?.text ?? String(value);
       if (info.tag === "input" && NATIVE_VALUE_TYPES.has(info.type)) {
         const { result } = await elementOperation(tabId, args.frameId, ref,
-          "el.focus();const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;setter.call(el,args.value);el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));if(el.value!==args.value)throw new Error('The field did not accept '+JSON.stringify(args.value)+' (it reads '+JSON.stringify(el.value)+'). Use its expected format.');return el.value;",
+          "el.focus();const prev=el.value,setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;setter.call(el,args.value);const ok=el.value===args.value||(el.type==='color'&&el.value===args.value.toLowerCase())||((el.type==='range'||el.type==='number')&&el.value!==''&&Number(el.value)===Number(args.value))||(el.type==='time'&&el.value!==''&&args.value.startsWith(el.value)&&/^:00(\\.0+)?$/.test(args.value.slice(el.value.length)));if(!ok){setter.call(el,prev);throw new Error('The field did not accept '+JSON.stringify(args.value)+' (it reads '+JSON.stringify(prev)+'). Use its expected format.');}el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));return el.value;",
           { value: text });
         results.push({ ref, ok: true, value: result });
         continue;
       }
       if (!["input", "textarea"].includes(info.tag) && !info.editable && !["textbox", "searchbox", "combobox"].includes(info.role))
         throw new Error(`A ${info.role || info.tag} is not a text field. Use browser_click for it.`);
-      await elementOperation(tabId, args.frameId, ref, "el.scrollIntoView({block:'center'});el.focus();if(typeof el.select==='function')el.select();else{const r=document.createRange();r.selectNodeContents(el);const s=getSelection();s.removeAllRanges();s.addRange(r);}return true;");
+      await elementOperation(tabId, args.frameId, ref, `el.scrollIntoView({block:'center'});el.focus();${FOCUS_CHECK}if(typeof el.select==='function')el.select();else{const r=document.createRange();r.selectNodeContents(el);const s=getSelection();s.removeAllRanges();s.addRange(r);}return true;`);
       const sessionId = frame.sessionId;
       // Select-all again with the keyboard: some editors ignore the programmatic selection.
       const platform = await chrome.runtime.getPlatformInfo();
@@ -2297,7 +2343,7 @@ async function fillForm(tabId, args) {
       if (text) await cdp(tabId, "Input.insertText", { text }, sessionId);
       // A field may format what it is given (1000 as 1,000, a phone number with spaces), but one that kept
       // only part of it, or something else, is not filled: a form must not be sent with it.
-      const { result } = await elementOperation(tabId, args.frameId, ref, "const now=String('value' in el&&el.tagName!=='DIV'?el.value:el.innerText);const bare=s=>s.normalize('NFKC').toLowerCase().replace(/[^\\p{L}\\p{N}]+/gu,'');const same=bare(now)===bare(args.text)&&(bare(now)!==''||now.replace(/\\s+/g,'')===args.text.replace(/\\s+/g,''));return {same,value:el.type==='password'?null:now.slice(0,300)};", { text, again: true });
+      const { result } = await elementOperation(tabId, args.frameId, ref, "const now=String('value' in el&&!el.isContentEditable?el.value:el.innerText);const bare=s=>s.normalize('NFKC').toLowerCase().replace(/[^\\p{L}\\p{N}]+/gu,'');const numeric=s=>/^[$€£¥]?\\s*-?[\\d,]+(?:\\.\\d+)?\\s*$/.test(s.trim());const num=s=>Number(s.replace(/[$€£¥,\\s]/g,''));const same=(bare(now)===bare(args.text)&&(bare(now)!==''||now.replace(/\\s+/g,'')===args.text.replace(/\\s+/g,'')))||((el.type==='number'||numeric(now))&&numeric(args.text)&&now.trim()!==''&&args.text.trim()!==''&&Number.isFinite(num(now))&&num(now)===num(args.text));return {same,value:el.type==='password'?null:now.slice(0,300)};", { text, again: true });
       if (!result.same) throw new Error(result.value === null ? "The field did not keep what was typed." : `The field shows ${JSON.stringify(result.value.slice(0, 100))}, which is not what was typed. It may limit or change what it takes.`);
       results.push({ ref, ok: true, ...(result.value === null ? { characters: text.length } : { value: result.value }) });
     } catch (error) {

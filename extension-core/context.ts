@@ -133,20 +133,25 @@ export function compactContext(
   const lastAssistant = messages.findLastIndex(
     (message) => message.role === "assistant",
   );
+  // Size essential from the larger of current and expanded snapshots so neither
+  // snapshot-header stripping nor later eviction under-reserves input room.
+  const keepCount = messages[2]?.content?.startsWith?.("[Rove context checkpoint]")
+    ? 3
+    : 2;
   const essential =
     lastAssistant >= 2
-      ? [
-          ...messages.slice(
-            0,
-            messages[2]?.content?.startsWith?.("[Rove context checkpoint]")
-              ? 3
-              : 2,
-          ),
-          ...messages.slice(lastAssistant),
-        ]
+      ? [...messages.slice(0, keepCount), ...messages.slice(lastAssistant)]
+      : messages;
+  const expanded = lastAssistant >= 2 ? wholeSnapshots(messages) : messages;
+  const expandedEssential =
+    lastAssistant >= 2
+      ? [...expanded.slice(0, keepCount), ...expanded.slice(lastAssistant)]
       : messages;
   const minimumInput = Math.ceil(
-    estimateConversation(essential, tools) * ratioOf(policy),
+    Math.max(
+      estimateConversation(essential, tools),
+      estimateConversation(expandedEssential, tools),
+    ) * ratioOf(policy),
   );
   const reservedOutputTokens = Math.min(
     settings.maxOutputTokens,

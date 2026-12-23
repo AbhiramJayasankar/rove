@@ -2,6 +2,16 @@
 
 Rove follows [semantic versioning](https://semver.org). The version lives in `package.json`; the build copies it into the extension manifest and the app.
 
+## 2.19.3 - 2026-12-23
+
+### Fixed
+- **Site rules cover lists too.** Tabs and downloads of a blocked site no longer appear when the model lists them, and those of a site set to Ask show only the site until you allow it. The optional browser commands and console log follow the rules in every frame.
+- **Typing goes only where it was meant to.** If a page moves the focus elsewhere, nothing is typed and the model is told.
+- **Naming a control picks the right one:** "Save" no longer means a longer name that starts with it.
+- Forms: a value that a date, time, color or range field refuses leaves the old one in place, amounts that a field formats count as filled, and controls that are disabled through what is around them are noticed.
+- Keys: punctuation, `+` and Shift with letters arrive as from a keyboard, and Select all works on a Mac.
+- Long tasks: a context limit named by the provider no longer costs the task its pictures, the plan stays in the request it belongs to, and cached and reasoning tokens of Vertex AI are counted.
+
 ## 2.19.2 - 2026-12-23
 
 ### Fixed

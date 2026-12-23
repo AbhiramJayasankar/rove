@@ -81,11 +81,17 @@ describe("Gemini request format for Vertex AI", () => {
     const answer = new GeminiAnswer();
     const deltas: unknown[] = [];
     answer.add({ responseId: "r1", candidates: [{ content: { parts: [{ text: "Hm", thought: true }, { text: "Hel" }] } }] }, (d) => deltas.push(d));
-    answer.add({ candidates: [{ content: { parts: [{ text: "lo" }, { functionCall: { name: "browser_click", args: { ref: "e2" } }, thoughtSignature: "sig-2" }] }, finishReason: "STOP" }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 4, thoughtsTokenCount: 3, totalTokenCount: 17 } }, (d) => deltas.push(d));
+    answer.add({ candidates: [{ content: { parts: [{ text: "lo" }, { functionCall: { name: "browser_click", args: { ref: "e2" } }, thoughtSignature: "sig-2" }] }, finishReason: "STOP" }], usageMetadata: { promptTokenCount: 10, cachedContentTokenCount: 4, candidatesTokenCount: 4, thoughtsTokenCount: 3, totalTokenCount: 17 } }, (d) => deltas.push(d));
     const message = answer.message();
     expect(message).toMatchObject({ role: "assistant", content: "Hello", reasoning_content: "Hm" });
     expect(message.tool_calls).toEqual([{ id: expect.stringMatching(/^call_/), type: "function", function: { name: "browser_click", arguments: '{"ref":"e2"}' }, extra_content: { google: { thought_signature: "sig-2" } } }]);
-    expect(answer.usage).toEqual({ prompt_tokens: 10, completion_tokens: 7, total_tokens: 17 });
+    expect(answer.usage).toEqual({
+      prompt_tokens: 10,
+      completion_tokens: 7,
+      total_tokens: 17,
+      prompt_tokens_details: { cached_tokens: 4 },
+      completion_tokens_details: { reasoning_tokens: 3 },
+    });
     expect(deltas).toEqual([{ reasoning: "Hm" }, { content: "Hel" }, { content: "lo" }]);
   });
   it("says why Gemini gave no answer", () => {
@@ -116,6 +122,14 @@ describe("Vertex AI requests through complete()", () => {
   });
   it("reports Google's wrapped error, recognizes a context overflow, and hides the key", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify([{ error: { code: 400, status: "INVALID_ARGUMENT", message: "The input token count (2000000) exceeds the maximum number of tokens allowed (1048576). key=vertex-key" } }]), { status: 400 })));
+    const error = await complete(settings(VERTEX_EXPRESS_BASE_URL, "gemini-2.5-pro"), "vertex-key", [{ role: "user", content: "x" }], [], new AbortController().signal).catch((e) => e);
+    expect(error).toBeInstanceOf(ModelEndpointError);
+    expect(error.contextExceeded).toBe(true);
+    expect(error.contextLimit).toBe(1048576);
+    expect(error.message).not.toContain("vertex-key");
+  });
+  it("preserves ModelEndpointError and contextExceeded for in-stream Vertex AI errors", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => sse({ error: { code: 400, status: "INVALID_ARGUMENT", message: "The input token count (2000000) exceeds the maximum number of tokens allowed (1048576). key=vertex-key" } })));
     const error = await complete(settings(VERTEX_EXPRESS_BASE_URL, "gemini-2.5-pro"), "vertex-key", [{ role: "user", content: "x" }], [], new AbortController().signal).catch((e) => e);
     expect(error).toBeInstanceOf(ModelEndpointError);
     expect(error.contextExceeded).toBe(true);

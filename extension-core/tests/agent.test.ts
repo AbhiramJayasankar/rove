@@ -1124,3 +1124,133 @@ describe("step limit and web search", () => {
     expect(ctx.execute.mock.calls.map(([name, args]) => [name, args])).toEqual([["web_search", { query: "rove" }]]);
   });
 });
+
+describe("review fix regressions", () => {
+  it("r06-4: does not emit model_delta after stop()", async () => {
+    const encoder = new TextEncoder();
+    const ctx = setup();
+    let emitChunk!: () => void;
+    let chunkReady!: () => void;
+    const ready = new Promise<void>((r) => (chunkReady = r));
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
+      const stream = new ReadableStream({
+        start(controller) {
+          emitChunk = () => controller.enqueue(encoder.encode('data: {"choices":[{"index":0,"delta":{"content":"late"}}]}\n\n'));
+          init.signal!.addEventListener("abort", () => {
+            try { controller.error(init.signal!.reason); } catch {}
+          });
+          chunkReady();
+        },
+      });
+      return new Response(stream, { headers: { "content-type": "text/event-stream" } });
+    }));
+    const run = ctx.engine.start("Stream.");
+    await ready;
+    emitChunk();
+    await new Promise((r) => setTimeout(r, 10));
+    ctx.engine.stop(run.id);
+    await until(() => !ctx.engine.activeRunId);
+    const events = eventsOf(run);
+    const statusIdx = events.findLastIndex((e) => e.type === "status" && e.data.status === "stopped");
+    expect(events.slice(statusIdx + 1).some((e) => e.type === "model_delta")).toBe(false);
+  });
+
+  it("r09-5: applies a reported context limit before reducing maxImages to 1", async () => {
+    let calls = 0;
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      calls++;
+      if (calls === 1) {
+        return new Response(JSON.stringify({
+          error: { message: "This model's maximum context length is 16384 tokens. However, you requested 20000 tokens.", code: "context_length_exceeded" },
+        }), { status: 400 });
+      }
+      return response("Recovered.");
+    }));
+    const ctx = setup({ maxImages: 4, contextWindow: 65536 });
+    const run: RunRecord = {
+      id: "img-limit",
+      prompt: "Look.",
+      status: "completed",
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      events: [
+        { id: 1, time: new Date().toISOString(), type: "model_request", data: { step: 1, messages: [
+          { role: "system", content: "Sys" },
+          { role: "user", content: [
+            { type: "text", text: "One" },
+            { type: "image_url", image_url: { url: "data:image/jpeg;base64,AAAA" } },
+            { type: "image_url", image_url: { url: "data:image/jpeg;base64,BBBB" } },
+          ] },
+        ] } },
+        { id: 2, time: new Date().toISOString(), type: "model_response", data: { step: 1, message: { role: "assistant", content: "Earlier." } } },
+      ],
+    };
+    const next = ctx.engine.continue(run, "Again?");
+    await until(() => !ctx.engine.activeRunId);
+    const recovery = eventsOf(next).find((e) => e.type === "context_recovery");
+    expect(recovery?.data.strategy).toBe("apply_reported_context_limit");
+    expect(recovery?.data.maxImages).toBe(4);
+  });
+
+  it("r09-4: stops when checkpoint fails before checkAnswer", async () => {
+    let checkpointCalls = 0;
+    let answered = false;
+    const ctx = setup({ checkAnswers: true }, "", {
+      checkpoint: async () => {
+        checkpointCalls++;
+        if (answered) throw new Error("Checkpoint failed before checkAnswer");
+      },
+    });
+    let step = 0;
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      step++;
+      if (step === 1) return response(null, [call("a", "browser_click", { x: 1, y: 1 })]);
+      answered = true;
+      return response("Done.");
+    }));
+    const run = ctx.engine.start("Click and report.", 7);
+    await until(() => !ctx.engine.activeRunId);
+    expect(checkpointCalls).toBeGreaterThanOrEqual(2);
+    expect(run.status).toBe("failed");
+    expect(eventsOf(run).find((e) => e.type === "error")?.data.message).toContain("Checkpoint failed before checkAnswer");
+  });
+
+  it("r09-3/r06-8: logs the injected plan in model_request before sending once planMessage is compacted", async () => {
+    const bodies: any[] = [];
+    let release!: () => void;
+    let reached!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const atStep2 = new Promise<void>((r) => (reached = r));
+    let step = 0;
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init: any) => {
+      const body = await bodyJson(init.body);
+      bodies.push(body);
+      if (String(body.messages[0].content).startsWith("You compact the history"))
+        return response("Summary of earlier steps.");
+      step++;
+      if (step === 1) return response(null, [call("p1", "update_plan", { steps: [{ step: "Read page", status: "in_progress" }] })]);
+      if (step === 2) {
+        reached();
+        await gate;
+        return response(null, [call("s2", "browser_snapshot", { tabId: 7 })]);
+      }
+      return response("All done.");
+    }));
+    const ctx = setup({ maxOutputTokens: 2000 }, "", {
+      transport: {
+        execute: vi.fn().mockResolvedValue({ ok: true, tabId: 7, url: "https://example.test", text: "Page", elements: [] }),
+        status: () => ({ connected: true, tabs: [{ id: 7, url: "https://example.test", title: "Example" }] }),
+      },
+    });
+    const run = ctx.engine.start("Track plan.", 7);
+    await atStep2;
+    ctx.engine.requestCompaction(run.id);
+    release();
+    await until(() => !ctx.engine.activeRunId);
+    const { requestMessages } = await import("../conversation");
+    const recorded = requestMessages(eventsOf(run))!;
+    const lastBody = bodies.findLast((b) => !String(b.messages[0].content).startsWith("You compact the history"));
+    expect(lastBody.messages[0].content).toContain("Read page");
+    expect(recorded[0].content).toContain("Read page");
+  });
+});
