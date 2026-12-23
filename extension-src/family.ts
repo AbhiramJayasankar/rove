@@ -84,6 +84,11 @@ export class Family {
   private waking = new Set<string>();
   /** Sessions whose non-capacity wake failure already stopped auto-retry until new mail/user action. */
   private wakeFailed = new Set<string>();
+  /** Messages not delivered yet. This is the one copy that is read and changed; the store and the records follow
+   *  it, as saving takes a moment in which more can come in. */
+  private post = new Map<string, PeerMessage[]>();
+  /** Stopped while they were being started or woken. */
+  private cancelled = new Map<string, string>();
   /** Single serialized scheduler chain so two kicks never overlap. */
   private kicking = false;
   private kickAgain = false;
@@ -158,14 +163,43 @@ export class Family {
   }
 
   private async set(id: string, change: Partial<RunRecord>, broadcast = true) {
-    const run = this.deps.record(id);
-    if (run) {
-      Object.assign(run, change);
-      await this.deps.patch(id, change);
-    } else {
-      await this.deps.patch(id, change);
-    }
+    // At once in memory: whoever looks before it is saved has to see it.
+    const run = this.deps.record(id) ?? this.deps.meta(id);
+    if (run) Object.assign(run, change);
+    await this.deps.patch(id, change);
     if (broadcast) this.deps.broadcastFields?.(id, change);
+  }
+
+  private mailOf(id: string): PeerMessage[] {
+    return this.post.get(id) ?? this.deps.meta(id)?.mail ?? [];
+  }
+  private async setMail(id: string, mail: PeerMessage[]) {
+    this.post.set(id, mail);
+    await this.set(id, { mail: mail.length ? mail : undefined }, false);
+  }
+  /** Messages for a session that the user has just written in: they go with what the user wrote. */
+  takeMail(id: string): PeerMessage[] {
+    const mail = this.mailOf(id);
+    if (mail.length) void this.setMail(id, []);
+    return mail;
+  }
+  /** Messages a session had not seen when it ended. */
+  async keep(id: string, messages: PeerMessage[]): Promise<void> {
+    await this.setMail(id, [...this.mailOf(id), ...messages]);
+    await this.kick();
+  }
+  /** A session has been started or woken with these messages. What came in, or happened to it, meanwhile. */
+  private async landed(id: string, delivered: PeerMessage[]) {
+    this.waking.delete(id);
+    const rest = this.mailOf(id).filter((message) => !delivered.includes(message));
+    const running = !!this.deps.record(id);
+    if (running) for (const message of rest) this.deps.receive(id, message);
+    else if (rest.length) this.kickAgain = true;
+    await this.setMail(id, running ? [] : rest);
+    const reason = this.cancelled.get(id);
+    this.cancelled.delete(id);
+    if (reason !== undefined && this.deps.record(id)) await this.stopOneSilent(id, reason);
+    await this.deliverEndedReports(id); // It may have ended before its start was through.
   }
 
   private requireOrch() {
@@ -381,6 +415,7 @@ export class Family {
     this.requireOrch();
     const sender = this.self(senderId);
     const target = this.resolve(senderId, args.session);
+    if (target.id === senderId) throw new Error("That is this session itself.");
     const mainToSub = target.startedBy === senderId && isSub(target);
     const subToMain = sender.startedBy === target.id;
     const wantReply = mainToSub || !!args.reply;
@@ -410,8 +445,7 @@ export class Family {
 
     // Never drop: persist into target.mail before deciding whether to wake.
     this.wakeFailed.delete(target.id);
-    const nextMail = [...(this.deps.meta(target.id)?.mail ?? []), msg];
-    await this.set(target.id, { mail: nextMail }, false);
+    await this.setMail(target.id, [...this.mailOf(target.id), msg]);
 
     if (this.deps.meta(target.id)?.endedBy === "user") {
       return { sent: true, message: "The user stopped it. The message is kept and it reads this when they go on with it." };
@@ -478,6 +512,10 @@ export class Family {
   private async stopOneSilent(id: string, reason: string): Promise<boolean> {
     const run = this.deps.record(id) ?? this.deps.meta(id);
     if (!run) return false;
+    if (this.waking.has(id) && !this.deps.record(id)) {
+      this.cancelled.set(id, reason);
+      return true;
+    }
     if (run.status === "queued") {
       await this.set(id, { status: "stopped", reportTo: [], after: undefined });
       return true;
@@ -531,8 +569,7 @@ export class Family {
       return;
     }
     this.wakeFailed.delete(recipientId);
-    const nextMail = [...(recipient.mail ?? []), msg];
-    await this.set(recipientId, { mail: nextMail }, false);
+    await this.setMail(recipientId, [...this.mailOf(recipientId), msg]);
   }
 
   /** Waits until the sub-sessions have ended, the time is up, or news arrived. */
@@ -735,19 +772,14 @@ export class Family {
         }
         if (parts.length) prompt = `${parts.join("\n\n")}\n\n${prompt}`;
       }
-      const mailBatch = [...(run.mail ?? [])];
+      const mailBatch = [...this.mailOf(run.id)];
       if (mailBatch.length) {
         prompt = `${prompt}\n\n${mailBatch.map(peerText).join("\n\n")}`;
       }
       this.waking.add(run.id);
       try {
         await this.deps.startQueued(run, prompt, mailBatch);
-        // Remove only the mail delivered in this start (keep anything newly arrived).
-        if (mailBatch.length) {
-          const latest = this.deps.record(run.id) ?? this.deps.meta(run.id);
-          const remaining = (latest?.mail ?? []).slice(mailBatch.length);
-          await this.set(run.id, { mail: remaining.length ? remaining : undefined }, false);
-        }
+        await this.landed(run.id, mailBatch);
       } catch (error) {
         if (atCapacity(error)) break;
         const msg = error instanceof Error ? error.message : String(error);
@@ -774,9 +806,9 @@ export class Family {
         if (this.deps.record(run.id) || this.waking.has(run.id)) return false;
         if (run.endedBy === "user") return false;
         if (this.wakeFailed.has(run.id)) return false;
-        if (this.deps.isInterrupted?.(run.id) && this.hasChildren(run.id)) return false;
-        const mail = run.mail;
-        if (!mail?.length) return false;
+        if ((run.endedBy === "restart" || this.deps.isInterrupted?.(run.id)) && this.hasChildren(run.id)) return false;
+        const mail = this.mailOf(run.id);
+        if (!mail.length) return false;
         const hasResult = mail.some((m) => m.kind === "result");
         return hasResult || restartLimit === 0 || (run.auto?.woken ?? 0) < restartLimit;
       })
@@ -784,7 +816,7 @@ export class Family {
 
     for (const run of wakeable) {
       if (this.freeSlots() <= 0) break;
-      const mailBatch = [...(this.deps.meta(run.id)?.mail ?? [])];
+      const mailBatch = [...this.mailOf(run.id)];
       if (!mailBatch.length) continue;
       // Re-check user stop right before waking.
       const latest = this.deps.meta(run.id);
@@ -793,16 +825,10 @@ export class Family {
       this.waking.add(run.id);
       try {
         await this.deps.wake(run.id, mailBatch);
-        // Remove only the delivered batch; preserve any mail that arrived during await.
-        const nowRun = this.deps.record(run.id) ?? this.deps.meta(run.id);
-        const remaining = (nowRun?.mail ?? []).slice(mailBatch.length);
-        await this.set(run.id, { mail: remaining.length ? remaining : undefined }, false);
+        await this.landed(run.id, mailBatch);
       } catch (error) {
         if (this.deps.record(run.id)) {
-          for (const m of mailBatch) this.deps.receive(run.id, m);
-          const nowRun = this.deps.record(run.id)!;
-          const remaining = (nowRun.mail ?? []).slice(mailBatch.length);
-          await this.set(run.id, { mail: remaining.length ? remaining : undefined }, false);
+          await this.landed(run.id, []); // Something else set it going meanwhile.
           continue;
         }
         if (atCapacity(error)) break;

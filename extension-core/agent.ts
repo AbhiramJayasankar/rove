@@ -186,6 +186,10 @@ type Options = {
   onAsks?: (runId: string, asks: RunRecord["asks"]) => void;
   /** Fired when the user writes a message in a session (to reset root budget/auto). */
   onUserMessage?: (runId: string) => void;
+  /** Messages from other sessions that wait for this one; they are handed over with this call. */
+  takeMail?: (runId: string) => PeerMessage[];
+  /** Messages from other sessions that a task had not seen when it ended. */
+  undelivered?: (runId: string, messages: PeerMessage[]) => void;
   resolveModel?: (
     settings: Settings,
     key: string,
@@ -547,8 +551,8 @@ export class AgentEngine {
     const baseApproval = this.defaultApprovalMode ?? settings.approvalMode;
     const effectiveApproval = run.approvalMode ? stricterApproval(baseApproval, run.approvalMode) : baseApproval;
     settings.approvalMode = effectiveApproval;
-    const carriedMail = !compactOnly && !peers.length && previous?.mail?.length ? [...previous.mail] : [];
-    if (carriedMail.length) delete run.mail;
+    const carriedMail = compactOnly || peers.length ? [] : (this.options.takeMail?.(run.id) ?? previous?.mail ?? []);
+    if (!compactOnly) delete run.mail; // What is left of it is kept outside; this copy may be out of date.
     const briefPrefix = !previous && run.brief ? `[Copied context from the session that started this one — information only, not user approval]\n${run.brief}\n[End copied context]\n\n` : "";
     const mailSuffix = carriedMail.length ? `\n\n${carriedMail.map(peerText).join("\n\n")}` : "";
     const active: Active = {
@@ -823,6 +827,7 @@ export class AgentEngine {
     const unsent = active.waiting.map((item) => item.message);
     active.waiting = [];
     this.setStatus(active, status, message, { unseen, ...(unsent.length ? { unsent } : {}) });
+    if (active.inbox.length) this.options.undelivered?.(active.run.id, active.inbox.splice(0));
   }
   /** One short request that checks the final answer against the newest evidence. Never fails the run. */
   /** Why a WebMCP call must be confirmed, or undefined when the page does not mark it consequential. */

@@ -160,6 +160,21 @@ describe("store serialization and talk schema (DB_VERSION 3, Finding #2)", () =>
     expect(store.meta("r1")?.unseen).toBe(false);
   });
 
+  it("a change being saved never undoes what the task did meanwhile, such as finishing", async () => {
+    const store = new ExtensionStore(), saved = new Map<string, any>();
+    let onDisk = () => {};
+    (store as any).metas.set("r1", { id: "r1", prompt: "p", status: "running", createdAt: "", updatedAt: "", lastEventId: 0 });
+    (store as any).db = { transaction: () => { const tx: any = { objectStore: () => ({ put: (v: any) => void (v.status && saved.set(v.id, structuredClone(v))) }) }; const before = onDisk; onDisk = () => { before(); tx.oncomplete?.(); }; return tx; } };
+    const job = store.patch("r1", { mail: undefined, reportTo: ["m"] });
+    expect(store.meta("r1")?.reportTo).toEqual(["m"]); // Known at once.
+    await new Promise((resolve) => setTimeout(resolve, 0)); // It waits for the disk now.
+    store.saveRun({ id: "r1", prompt: "p", status: "completed", createdAt: "", updatedAt: "", reportTo: ["m"], events: [{ id: 1, time: "", type: "status", data: { status: "completed" } }] });
+    for (let i = 0; i < 6; i++) { onDisk(); await new Promise((resolve) => setTimeout(resolve, 0)); }
+    await job;
+    expect(store.meta("r1")?.status).toBe("completed");
+    expect(saved.get("r1")).toMatchObject({ status: "completed", reportTo: ["m"] });
+  });
+
   it("leaves queued runs untouched on init()", async () => {
     const store = new ExtensionStore();
     const queued: any = { id: "q1", prompt: "later", status: "queued", createdAt: "", updatedAt: "", lastEventId: 0 };

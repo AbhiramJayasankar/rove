@@ -180,7 +180,7 @@ export interface RunRecord {
   /** Set while the session waits for the user to approve an action or answer a question. */
   asks?: { id: string; kind: "approval" | "question"; text: string };
   /** Set when the user stopped it by hand: other sessions leave it alone then. */
-  endedBy?: "user";
+  endedBy?: "user" | "restart";
   /** What it did among sessions since the user last wrote in it. */
   auto?: { started: number; woken: number };
   /** The task that started this one, when the user asked it to. */

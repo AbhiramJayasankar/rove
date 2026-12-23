@@ -2,6 +2,14 @@ const e=`# Changelog
 
 Rove follows [semantic versioning](https://semver.org). The version lives in \`package.json\`; the build copies it into the extension manifest and the app.
 
+## 2.19.2 - 2026-12-23
+
+### Fixed
+- **Results and messages between sessions could get lost** when two arrived at almost the same moment, or when a very short session ended before its start was through. A main session then waited for a result that never came. Each one now arrives, and only once.
+- A finished session could go on being shown as working, and was then never set going again by a result.
+- A session that Chrome interrupted stays in the list until you have seen it.
+- A sub-session stopped at the very moment it starts really stops.
+
 ## 2.19.1 - 2026-12-23
 
 ### Fixed

@@ -570,6 +570,8 @@ const engine: AgentEngine = new AgentEngine({
     broadcast("run_asks", { id: runId, asks });
     broadcast("run_fields", { id: runId, asks });
   },
+  takeMail: (runId) => family.takeMail(runId),
+  undelivered: (runId, messages) => void family.keep(runId, messages).catch(() => {}),
   onUserMessage: (runId) => {
     family.clearWakeFailure(runId);
     const idx = store.interruptedIds.indexOf(runId);

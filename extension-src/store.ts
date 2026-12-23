@@ -93,6 +93,9 @@ export class ExtensionStore {
         ...meta,
         status: "failed",
         updatedAt,
+        endedBy: "restart",
+        // The user has to hear of it, as of any other end.
+        ...(meta.quiet ? {} : { unseen: true, listed: true }),
         events: [{
           id: meta.lastEventId + 1,
           time: updatedAt,
@@ -324,35 +327,32 @@ export class ExtensionStore {
   }
   /** Changes fields of a session, serialized onto `this.pending` so concurrent updates never clobber each other. */
   async patch(id: string, change: Partial<RunMeta>) {
+    const meta = this.metas.get(id);
+    if (!meta) return;
+    // Known at once, saved in turn. Never the other way round: the task goes on while this waits for the disk,
+    // and putting back what was read before would undo what it did meanwhile, such as finishing.
+    this.setMeta({ ...meta, ...change });
+    await this.saveMeta(id);
+  }
+  /** Writes what is known of a chat by the time its turn comes. */
+  private async saveMeta(id: string) {
     const job = this.pending.then(async () => {
       const meta = this.metas.get(id);
       if (!meta) return;
-      const next = { ...meta, ...change };
       const tx = this.db.transaction("runs", "readwrite", { durability: "strict" });
       const done = committed(tx);
-      tx.objectStore("runs").put(next);
+      tx.objectStore("runs").put(meta);
       await done;
-      this.committedMetas.set(id, next);
-      this.setMeta(next);
+      this.committedMetas.set(id, meta);
     });
     this.pending = job.then(() => {}, () => {});
     await job;
   }
   /** The user has looked at a finished task, or put it away. */
   async markSeen(id: string, dismissed = false) {
-    const job = this.pending.then(async () => {
-      const meta = this.metas.get(id);
-      if (!meta || !(meta.unseen || (dismissed && meta.listed))) return;
-      const next = { ...meta, unseen: false, ...(dismissed ? { listed: false } : {}) };
-      const tx = this.db.transaction("runs", "readwrite", { durability: "strict" });
-      const done = committed(tx);
-      tx.objectStore("runs").put(next);
-      await done;
-      this.committedMetas.set(id, next);
-      this.setMeta(next);
-    });
-    this.pending = job.then(() => {}, () => {});
-    await job;
+    const meta = this.metas.get(id);
+    if (!meta || !(meta.unseen || (dismissed && meta.listed))) return;
+    await this.patch(id, { unseen: false, ...(dismissed ? { listed: false } : {}) });
   }
   private setMeta(meta: RunMeta) {
     this.metas.set(meta.id, meta);
