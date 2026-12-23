@@ -340,6 +340,10 @@ export class AgentEngine {
   get activeRunIds(): string[] {
     return [...this.runs.keys()];
   }
+  /** The record of a running task. What is changed in it is saved with its next event. */
+  record(id: string): RunRecord | undefined {
+    return this.runs.get(id)?.run;
+  }
   isActive(id: string): boolean {
     return this.runs.has(id);
   }
@@ -485,7 +489,8 @@ export class AgentEngine {
       interrupted: previous?.status === "stopped" && !replaceFirst,
     };
     if (run.startedBy) settings.disabledTools = [...settings.disabledTools, "start_task"]; // One level is enough.
-    if (previous) run.unseen = false;
+    if (previous) run.unseen = run.listed = false;
+    if (!compactOnly) run.turnAt = now;
     this.runs.set(run.id, active);
     if (previous && !replaceFirst && !compactOnly)
       this.event(active, "user_message", { message: prompt.trim() });
@@ -692,7 +697,7 @@ export class AgentEngine {
     this.runs.delete(active.run.id);
     // Stopped by hand, the user knows. Everything else stays in sight until they have looked.
     const unseen = !active.run.quiet && !active.compactOnly && !(status === "stopped" && message === STOPPED_BY_USER);
-    active.run.unseen = unseen;
+    active.run.unseen = active.run.listed = unseen;
     // Messages it never got to are given back, to be sent or dropped.
     const unsent = active.waiting.map((item) => item.message);
     active.waiting = [];

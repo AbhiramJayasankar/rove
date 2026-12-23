@@ -318,7 +318,7 @@ test("every screen", async () => {
     await ui.setViewportSize(look.size);
     await ui.evaluate((mode) => localStorage.setItem("relay.theme", mode), look.mode);
     await open(writing);
-    await expect(ui.locator(".active-task")).toHaveCount(3);
+    await expect(ui.locator(".session")).toHaveCount(3);
     await shot("task-writing");
     await ui.locator(".execution-summary").click();
     await expect(ui.locator(".execution-step .markdown table")).toBeVisible();

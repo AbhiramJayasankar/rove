@@ -67,7 +67,7 @@ Up to five tasks run at once, each leasing its own tabs. Stop (or Escape) preven
 - Messages Rove has not got to yet stand above the message box. The arrow sends one now, the cross takes it back.
 - After **Stop**, your next message goes on with the task that was stopped, unless it asks for something else.
 - Ask a task to **start a separate task** and it runs in a chat and a tab of its own. At most five run at the same time.
-- The row at the top shows the tasks that run and those that have finished since you last looked. Open one, or dismiss it with the cross; it stays in the history either way.
+- The **sessions panel** at the top lists what runs and what has finished, each with the tabs it works in. Press a session to open it, a tab to go there, the square to stop one, the cross to dismiss a finished one; it stays in the history either way. Press the line at the top to fold the panel.
 
 ### Which chat the side panel shows
 

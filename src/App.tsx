@@ -26,7 +26,7 @@ import { awaitState, startState } from "./start";
 import { joinEnd, shareTools, mergeEvents, mergeRunRecord, evictRunEvents, overlayTabChats } from "./events";
 import { useAppearance } from "./theme";
 import { readVisibleModels } from "./modelVisibility";
-import ActiveTasks from "./ActiveTasks";
+import Sessions from "./Sessions";
 import { useHomeTab } from "./homeTab";
 import { useT } from "./i18n";
 
@@ -109,15 +109,19 @@ export default function App() {
   const [newChatVersion, setNewChatVersion] = useState(0);
   const [error, setError] = useState("");
   const [newVersion, setNewVersion] = useState<string | null>(null);
-  // Newer files in Rove's folder: looked for when a page opens and when it comes back into view.
+  // Newer files in Rove's folder: looked for when a page opens, when it comes back into view and every minute.
   useEffect(() => {
     const look = () => {
       if (document.visibilityState === "visible")
         void api<{ version: string | null }>("/api/update").then(({ version }) => setNewVersion(version)).catch(() => {});
     };
     look();
+    const timer = setInterval(look, 60_000);
     document.addEventListener("visibilitychange", look);
-    return () => document.removeEventListener("visibilitychange", look);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", look);
+    };
   }, []);
   const [notice, setNotice] = useState("");
   const [pending, setPending] = useState("");
@@ -327,8 +331,12 @@ export default function App() {
           ),
         );
         source.addEventListener("seen", (event) => {
-          const { id } = (event as MessageEvent).data;
-          setState((old) => (old ? { ...old, runs: old.runs.map((r) => (r.id === id ? { ...r, unseen: false } : r)) } : old));
+          const { id, dismissed } = (event as MessageEvent).data;
+          setState((old) => (old ? { ...old, runs: old.runs.map((r) => (r.id === id ? { ...r, unseen: false, listed: dismissed ? false : r.listed } : r)) } : old));
+        });
+        source.addEventListener("run_tabs", (event) => {
+          const { id, tabs, currentTab } = (event as MessageEvent).data;
+          setState((old) => (old ? { ...old, runs: old.runs.map((r) => (r.id === id ? { ...r, tabs, currentTab } : r)) } : old));
         });
         source.addEventListener("run_status", (event) => {
           const update = (event as MessageEvent).data;
@@ -340,7 +348,9 @@ export default function App() {
                     ? { activeRunIds: update.activeRunIds, activeRunId: update.activeRunIds.at(-1) ?? null }
                     : withActive(old, update.id, ["running", "awaiting_approval"].includes(update.status))),
                   runs: old.runs.map((r) =>
-                    r.id === update.id ? { ...r, status: update.status, updatedAt: update.updatedAt, unseen: update.unseen ?? (["running", "awaiting_approval"].includes(update.status) ? false : r.unseen) } : r,
+                    r.id === update.id ? ["running", "awaiting_approval"].includes(update.status)
+                      ? { ...r, status: update.status, updatedAt: update.updatedAt, turnAt: update.turnAt ?? r.turnAt, unseen: false, listed: false }
+                      : { ...r, status: update.status, updatedAt: update.updatedAt, unseen: update.unseen ?? r.unseen, listed: update.unseen ?? r.listed } : r,
                   ),
                 }
               : old,
@@ -492,9 +502,10 @@ export default function App() {
   useEffect(() => {
     if (activeIds.length < MAX_TASKS) setError((old) => (/tasks can run at once/.test(old) ? "" : old));
   }, [activeIds.length]);
-  function markSeen(ids: string[]) {
-    setState((old) => (old ? { ...old, runs: old.runs.map((r) => (ids.includes(r.id) ? { ...r, unseen: false } : r)) } : old));
-    for (const id of ids) void api(`/api/runs/${id}/seen`, { method: "POST" }).catch(() => {});
+  /** Looked at, or put away for good: then it leaves the list of sessions and is only in the history. */
+  function markSeen(ids: string[], dismiss = false) {
+    setState((old) => (old ? { ...old, runs: old.runs.map((r) => (ids.includes(r.id) ? { ...r, unseen: false, listed: dismiss ? false : r.listed } : r)) } : old));
+    for (const id of ids) void api(`/api/runs/${id}/seen`, { method: "POST", body: JSON.stringify({ dismiss }) }).catch(() => {});
   }
   // A finished task counts as looked at once its chat is on a page the user can see.
   const [onScreen, setOnScreen] = useState(() => document.visibilityState === "visible");
@@ -755,11 +766,15 @@ export default function App() {
         </div>
       </header>
       {state && (
-        <ActiveTasks
+        <Sessions
+          tabs={state.bridge.tabs}
+          inPanel={home.panel}
           runs={state.runs}
           activeIds={activeIds}
           selectedId={selectedId}
-          onSeen={markSeen}
+          onDismiss={(ids) => markSeen(ids, true)}
+          onStop={(id) => void api(`/api/runs/${id}/stop`, { method: "POST" }).catch((e) => setError(e.message))}
+          onError={setError}
           onOpen={(id) =>
             leaveSettings(() => {
               chooseChat(id);

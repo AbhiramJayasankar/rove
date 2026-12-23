@@ -15,7 +15,7 @@ const rpc = async (route: string, method = "GET", body?: unknown): Promise<any> 
 };
 const box = () => ui.getByRole("textbox", { name: "Task prompt" });
 const button = (name: string) => ui.getByRole("button", { name, exact: true });
-const row = () => ui.getByRole("navigation", { name: "Tasks" });
+const row = () => ui.getByRole("navigation", { name: "Sessions" });
 const shot = async (name: string) => { if (process.env.SHOTS) await ui.screenshot({ path: `${process.env.SHOTS}/${name}.png` }); };
 
 test.beforeAll(async () => {
@@ -73,7 +73,7 @@ test("Enter sends to the task that runs, Alt+Enter leaves a message for when it 
   await expect(button("Stop generation")).toHaveCount(0);
   await expect(ui.locator(".conversation-turn")).toHaveCount(3);
   expect(JSON.stringify(asked.at(-1))).not.toContain("Then a lamp");
-  await expect(row()).toHaveCount(0); // Seen as it ended.
+  await expect(row()).toHaveCount(0); // The only session is the one on screen.
   await shot("during-done");
 });
 test("stopping gives waiting messages back to the box, and sending goes on with the task", async () => {
@@ -95,24 +95,29 @@ test("a task starts another; both can be opened, and finished ones stay until lo
   await box().press("Enter");
   const child = () => rpc("/api/state").then((state) => state.runs.find((run: any) => run.startedBy));
   await expect.poll(async () => (await child())?.status).toBe("running");
-  await expect(row().getByRole("button", { name: /Compare standing desks/ })).toBeVisible();
+  await expect(row().getByRole("button", { name: /^Compare standing desks/ })).toBeVisible();
   await expect(ui.getByText(/^Answer to: Say hello/)).toBeVisible();
   await expect.poll(() => release.has("child")).toBe(true);
   // Two more that end while nobody looks at them.
   for (const prompt of ["Check the weather in Kochi", "Find the cheapest oat milk"]) await rpc("/api/runs", "POST", { prompt, tabId: null });
   release.get("child")!();
-  const finished = row().locator(".finished");
-  await expect(finished).toHaveCount(3);
+  const finished = row().locator(".session.finished");
+  await expect(finished.filter({ hasText: "oat milk" })).toHaveClass(/fresh/);
+  const count = await finished.count();
   await shot("tasks-finished");
   if (process.env.SHOTS) { await button("Use dark mode").click(); await shot("tasks-finished-dark"); await ui.setViewportSize({ width: 1100, height: 700 }); await shot("tasks-finished-wide"); await ui.setViewportSize({ width: 420, height: 820 }); await button("Use light mode").click(); }
   await ui.reload(); // They are remembered.
-  await expect(finished).toHaveCount(3);
+  await expect(finished).toHaveCount(count);
   await finished.filter({ hasText: "oat milk" }).getByRole("button", { name: /^Dismiss/ }).click();
-  await expect(finished).toHaveCount(2);
+  await expect(finished).toHaveCount(count - 1);
   await finished.filter({ hasText: "standing desks" }).getByRole("button", { name: /^Compare/ }).click();
   await expect(ui.getByText(/^Answer to: Compare standing desks/)).toBeVisible();
-  await expect(finished).toHaveCount(1);
-  await finished.getByRole("button", { name: /^Dismiss/ }).click();
+  // Looked at, it stays until it is dismissed.
+  await expect(finished.filter({ hasText: "standing desks" })).not.toHaveClass(/fresh/);
+  await expect(finished).toHaveCount(count - 1);
+  await ui.getByRole("button", { name: "Dismiss finished" }).click();
   await expect(row()).toHaveCount(0);
-  expect((await rpc("/api/state")).runs.some((run: any) => run.unseen)).toBe(false);
+  const { runs } = await rpc("/api/state");
+  expect(runs.some((run: any) => run.listed || run.unseen)).toBe(false);
+  expect(runs.length).toBeGreaterThanOrEqual(count); // All still in the history.
 });

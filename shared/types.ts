@@ -133,7 +133,16 @@ export interface RunEvent {
 }
 /** A message sent while a task runs: for before its next step, or for when it is done. */
 export type WaitingMessage = { id: string; message: string; when: "now" | "next" };
+/** A tab a task has worked in, with what it showed last. */
+export type RunTab = { tabId: number; title: string; url: string };
 export interface RunRecord {
+  /** The tabs it has worked in, in the order it came to them, and the one it used last. */
+  tabs?: RunTab[];
+  currentTab?: number;
+  /** When the message it works on, or worked on last, was sent. */
+  turnAt?: string;
+  /** It ended and stays in the panel's list of sessions until the user dismisses it. */
+  listed?: boolean;
   /** The task that started this one, when the user asked it to. */
   startedBy?: string;
   /** It ended and nobody has looked at it yet. */

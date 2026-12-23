@@ -286,8 +286,10 @@ test("stop aborts streaming and prevents future tools", async () => {
   await expect
     .poll(async () => JSON.stringify((await api("/api/runs/" + run.id)).events))
     .toContain("Inspecting th");
-  // Started from elsewhere: it is in the row of tasks, and never takes the place of the chat on screen.
-  await ui.getByRole("navigation", { name: "Tasks" }).getByRole("button", { name: /Stop stream/ }).click();
+  // Started from elsewhere, it never takes the place of a chat on screen: then it is in the list of sessions.
+  const listed = ui.getByRole("navigation", { name: "Sessions" }).getByRole("button", { name: /^Stop stream/ });
+  await expect(listed.or(ui.getByRole("button", { name: "Stop generation", exact: true })).first()).toBeVisible();
+  if (await listed.count()) await listed.click();
   await ui.getByRole("button", { name: "Settings", exact: true }).click();
   await ui.getByRole("button", { name: "Back to chat", exact: true }).click();
   await ui.getByRole("button", { name: "Stop generation", exact: true }).click();
@@ -324,7 +326,7 @@ test("approvals and questions work inside the extension", async () => {
   const inlineQuestion = ui
     .locator(".execution-step")
     .getByRole("region", { name: "Reply required" });
-  await ui.getByRole("navigation", { name: "Tasks" }).getByRole("button", { name: /Ask fixture/ }).click();
+  await ui.getByRole("navigation", { name: "Sessions" }).getByRole("button", { name: /^Ask fixture/ }).click();
   await expect(inlineQuestion).toBeVisible();
   await expect(inlineQuestion).toContainText("Which value?");
   await ui.setViewportSize({ width: 400, height: 850 });

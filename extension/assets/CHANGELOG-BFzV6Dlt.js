@@ -2,6 +2,20 @@ const e=`# Changelog
 
 Rove follows [semantic versioning](https://semver.org). The version lives in \`package.json\`; the build copies it into the extension manifest and the app.
 
+## 2.18.0 - 2026-12-23
+
+### Added
+- **Sessions at a glance.** A panel at the top lists every session that works or has finished, with its state, how long it has been at it, and the tabs it works in; the tab in use is marked. Press a tab to bring it up, or to open it again after it was closed. A session that another one started stands under it. The panel folds into one line.
+- With a single session on screen, its tabs stand above the chat while it works.
+
+### Changed
+- A panel that stays open notices a new version of Rove within a minute, and offers to restart.
+- Finished sessions stay in the list after you have opened them, until you dismiss them. The five newest you have looked at are shown; the history keeps all.
+
+### Fixed
+- **Gemini tasks failing with "HTTP 400: Request contains an invalid argument".** When Gemini made two calls in one reply, Rove joined them into one that made no sense, and Gemini refused the rest of the task. They are kept apart now, and chats that already hold such a call can go on.
+- **The same answer twice.** Rove's check of a long answer saw only its first 4,000 characters, called it cut off and asked for it again. It sees the whole answer now. When a check does lead to a new answer, the first one is folded away under it.
+
 ## 2.17.0 - 2026-12-23
 
 Talk to Rove while it works, let one task start another, and see at a glance what has finished. Underneath, tasks take fewer steps: on our 45 benchmark tasks 16% fewer model requests and 28% fewer input tokens than 2.16, and clicks are checked much more strictly.

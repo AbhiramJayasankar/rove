@@ -739,99 +739,257 @@
   color: var(--accent);
 }
 
-/* Running tasks strip */
-.app-shell .active-tasks {
-  display: flex;
+/* Sessions: one quiet panel, a line for each session and under it the tabs it works in. */
+.app-shell .sessions {
   flex-shrink: 0;
-  gap: 6px;
-  padding: 0 16px 8px;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-.app-shell .active-task {
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 8px;
-  max-width: 220px;
-  padding: 6px 12px;
-  border-radius: 999px;
+  margin: 0 16px 10px;
+  padding: 4px;
+  border-radius: 18px;
   background: var(--panel);
+  font-size: 12.5px;
+}
+.app-shell .sessions-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 28px;
+}
+.app-shell .sessions-toggle,
+.app-shell .sessions-clear {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  color: var(--muted);
   font-size: 12px;
-  font-weight: 500;
+}
+.app-shell .sessions-toggle:hover,
+.app-shell .sessions-clear:hover {
+  color: var(--ink);
+}
+.app-shell .sessions-toggle > svg {
+  transition: transform 160ms;
+}
+.app-shell .sessions-toggle[aria-expanded="false"] > svg {
+  transform: rotate(-90deg);
+}
+.app-shell .fresh-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.app-shell .session-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  max-height: min(38vh, 300px);
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+  scrollbar-width: thin;
+}
+.app-shell .session {
+  padding: 2px 4px 2px 8px;
+  border-radius: 14px;
   transition: background 140ms;
 }
-.app-shell .active-task:hover,
-.app-shell .active-task.selected {
+.app-shell .session.selected {
   background: var(--accent-soft);
 }
-.app-shell .active-task-name {
+.app-shell .session.child {
+  margin-left: 14px;
+}
+.app-shell .session-line {
+  display: flex;
+  align-items: center;
+}
+.app-shell .session-open {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 30px;
+  text-align: left;
+}
+.app-shell .child-mark {
+  flex: none;
+  margin-right: -3px;
+  color: var(--muted);
+}
+.app-shell .session-state {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+}
+.app-shell .session.fresh .session-state {
+  color: var(--accent);
+}
+.app-shell .session.failed .session-state {
+  color: var(--danger);
+}
+/* At work: a ring that turns, as on the "Working" line of a chat. */
+.app-shell .session.running .session-state {
+  border: 2px solid var(--line);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: session-turn 0.9s linear infinite;
+}
+.app-shell .session.waiting .session-state {
+  width: 8px;
+  height: 8px;
+  margin: 3px;
+  border-radius: 50%;
+  background: var(--dot-wait);
+}
+@keyframes session-turn {
+  to { transform: rotate(1turn); }
+}
+.app-shell .session-name {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.app-shell .active-task em {
+.app-shell .session.running .session-name,
+.app-shell .session.waiting .session-name,
+.app-shell .session.fresh .session-name {
+  font-weight: 600;
+}
+.app-shell .session:not(.running, .waiting, .fresh, .selected) .session-name {
+  color: var(--muted);
+}
+.app-shell .session-open:hover .session-name {
+  color: var(--ink);
+  text-decoration: underline;
+  text-decoration-color: var(--line);
+  text-underline-offset: 3px;
+}
+.app-shell .session-open time {
+  flex: none;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+.app-shell .session-open em {
+  flex: none;
   padding: 1px 8px;
   border-radius: 999px;
   background: var(--warning);
   color: var(--canvas);
-  font-size: 10.5px;
+  font-size: 11px;
   font-style: normal;
 }
-.app-shell .active-task .status-dot.running {
-  animation: voice-pulse 1.4s ease-in-out infinite;
-}
-/* A finished task waits here, quieter than one that runs, until it is opened or put away. */
-.app-shell .active-task.finished {
-  gap: 0;
-  padding: 0;
-  background: transparent;
-  box-shadow: inset 0 0 0 1px var(--panel);
-}
-.app-shell .active-task.finished:hover {
-  background: var(--panel);
-}
-.app-shell .finished-open {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-  padding: 6px 4px 6px 11px;
-  border-radius: 999px 0 0 999px;
-  font: inherit;
-}
-.app-shell .finished-open > svg {
-  flex: none;
-  color: var(--accent);
-}
-.app-shell .active-task.failed .finished-open > svg {
-  color: var(--danger);
-}
-.app-shell .finished-dismiss {
+.app-shell .session-act {
   display: grid;
   flex: none;
   place-items: center;
-  width: 24px;
-  height: 24px;
-  margin-right: 3px;
+  width: 26px;
+  height: 26px;
+  margin-left: 4px;
   border-radius: 50%;
   color: var(--muted);
 }
-.app-shell .finished-dismiss:hover {
-  background: var(--accent-soft);
+.app-shell .session-act:hover {
+  background: var(--field);
   color: var(--ink);
 }
-.app-shell .active-tasks-more,
-.app-shell .active-tasks-clear {
+.app-shell .session-tabs {
+  display: flex;
+  gap: 4px;
+  margin: 0 0 4px;
+  padding: 0 0 0 22px;
+  overflow-x: auto;
+  list-style: none;
+  scrollbar-width: none;
+  /* A long line of tabs runs out softly on both sides; unscrolled, the left side is empty anyway. */
+  mask-image: linear-gradient(90deg, transparent, #000 14px, #000 calc(100% - 14px), transparent);
+}
+.app-shell .session.child .session-tabs {
+  padding-left: 40px;
+}
+.app-shell .sessions.only-tabs {
+  padding: 0;
+  background: none;
+}
+.app-shell .sessions.only-tabs .session-tabs {
+  margin: 0;
+  padding: 0;
+  mask-image: linear-gradient(90deg, #000 calc(100% - 14px), transparent);
+}
+.app-shell .session-tabs > li {
   flex: none;
-  align-self: center;
-  padding: 6px 8px;
+}
+.app-shell .session-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 168px;
+  height: 24px;
+  padding: 0 9px 0 4px;
+  border-radius: 8px;
+  background: var(--field);
   color: var(--muted);
-  font-size: 12px;
+  font-size: 11.5px;
+}
+.app-shell .session-tab:hover {
+  color: var(--ink);
+}
+.app-shell .site-letter {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 5px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+.app-shell .session-tab.in-use {
+  color: var(--ink);
+}
+.app-shell .session-tab.in-use .site-letter {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.app-shell .session-tab.gone {
+  opacity: 0.6;
+}
+.app-shell .session-tab-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
-.app-shell .active-tasks-clear:hover {
+@media (prefers-reduced-motion: reduce) {
+  .app-shell .session.running .session-state {
+    animation: none;
+  }
+}
+/* An answer that Rove revised by itself: kept, out of the way of the one that counts. */
+.app-shell .replaced-answer {
+  margin: 0 0 14px;
+}
+.app-shell .replaced-answer > summary {
+  width: fit-content;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+.app-shell .replaced-answer > summary:hover {
   color: var(--ink);
+}
+.app-shell .replaced-answer[open] > :not(summary) {
+  margin-top: 10px;
+  opacity: 0.7;
 }
 /* Messages sent during a task, in the box they were written in, until Rove gets to them. */
 .app-shell .waiting-messages {

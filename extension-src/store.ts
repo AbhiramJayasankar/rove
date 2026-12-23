@@ -181,11 +181,11 @@ export class ExtensionStore {
     this.setMeta(meta);
   }
   /** The user has looked at a finished task, or put it away. */
-  async markSeen(id: string) {
+  async markSeen(id: string, dismissed = false) {
     await this.pending;
     const meta = this.metas.get(id);
-    if (!meta?.unseen) return;
-    const next = { ...meta, unseen: false };
+    if (!meta || !(meta.unseen || (dismissed && meta.listed))) return;
+    const next = { ...meta, unseen: false, ...(dismissed ? { listed: false } : {}) };
     const tx = this.db.transaction("runs", "readwrite");
     const done = committed(tx);
     tx.objectStore("runs").put(next);

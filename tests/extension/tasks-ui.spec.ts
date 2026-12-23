@@ -51,15 +51,15 @@ test("a second task can start while the first runs, and each finishes on its own
   await ui.getByRole("button", { name: "New task", exact: true }).click();
   await prompt.fill("beta task");
   await ui.getByRole("button", { name: "Run task", exact: true }).click();
-  const strip = ui.getByRole("navigation", { name: "Tasks" });
-  await expect(strip.getByRole("button")).toHaveCount(2);
+  const strip = ui.getByRole("navigation", { name: "Sessions" });
+  await expect(strip.locator(".session.running")).toHaveCount(2);
   expect((await rpc("/api/state")).activeRunIds).toHaveLength(2);
   await ui.screenshot({ path: "test-results/tasks-strip.png" });
 
   await expect(ui.getByText("Answer beta.")).toBeVisible({ timeout: 15000 });
   // beta is done; alpha is still running and still listed.
   expect((await rpc("/api/state")).activeRunIds).toHaveLength(1);
-  await strip.getByRole("button", { name: /alpha task/ }).click();
+  await strip.getByRole("button", { name: /^alpha task/ }).click();
   await expect(ui.getByText("Answer alpha.")).toBeVisible({ timeout: 15000 });
   await expect.poll(async () => (await rpc("/api/state")).activeRunIds).toEqual([]);
 });

@@ -167,6 +167,15 @@ const TurnView = memo(function TurnView({
   const status: RunRecord["status"] =
     runStatus ?? endedAs(events.findLast((event) => event.type === "status")?.data.status);
   const attachments = events.filter((event) => event.type === "attachment");
+  // An answer that Rove's own check sent back, once a new one stands in its place: the user asked once.
+  const replaced = useMemo(() => {
+    const answers = events.filter((event) => event.type === "model_response" && !event.data.message?.tool_calls?.length && event.data.message?.content);
+    return new Set(events.flatMap((event) => {
+      if (event.type !== "answer_check" || event.data.verdict !== "fail") return [];
+      const before = answers.findLast((answer) => answer.id < event.id);
+      return before && answers.some((answer) => answer.id > event.id) ? [before.id] : [];
+    }));
+  }, [events]);
   return (
     <section className="conversation-turn">
       {editing ? (
@@ -217,7 +226,12 @@ const TurnView = memo(function TurnView({
       {events.map((event) =>
         event.type === "model_response" &&
         !event.data.message?.tool_calls?.length &&
-        event.data.message?.content ? (
+        event.data.message?.content ? replaced.has(event.id) ? (
+          <details key={event.id} className="replaced-answer">
+            <summary>{t("First answer, revised after a check")}</summary>
+            <AssistantMessage content={String(event.data.message.content)} time={event.time} speed={tokensPerSecond(event)} />
+          </details>
+        ) : (
           <AssistantMessage
             key={event.id}
             content={String(event.data.message.content)}

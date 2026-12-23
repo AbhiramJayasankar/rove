@@ -167,6 +167,39 @@ export function generationOptions(
 
 export type ModelDelta = { content?: string; reasoning?: string };
 
+const isObject = (json: string) => {
+  try {
+    const value = JSON.parse(json);
+    return !!value && typeof value === "object" && !Array.isArray(value);
+  } catch {
+    return false;
+  }
+};
+/** Gemini streams every call of a reply under the same index, each whole and with its own id. Taken together they
+ *  read as one call with a name like "browser_typebrowser_click", which it refuses to see again (HTTP 400).
+ *  A piece with a name begins another call once the open one has its arguments and this one is not a repeat. */
+function startsAnother(open: any, piece: any): boolean {
+  const name = piece.function?.name;
+  if (!name || !open.function.name || !isObject(open.function.arguments || "{}")) return false;
+  if (piece.id && open.id) return piece.id !== open.id && (!!open.function.arguments || name !== open.function.name);
+  return !!open.function.arguments && !!piece.function.arguments;
+}
+const repaired = new WeakMap<object, any>();
+/** The conversation as an endpoint takes it: arguments that are not a JSON object, which some refuse outright and
+ *  which would then fail every later request of the chat, go out empty. Rove's reply to that call says what was wrong. */
+export const sendable = (messages: any[]): any[] =>
+  messages.map((message) => {
+    if (!message?.tool_calls?.length) return message;
+    let known = repaired.get(message);
+    if (!known) {
+      known = message.tool_calls.every((call: any) => isObject(call.function?.arguments))
+        ? message
+        : { ...message, tool_calls: message.tool_calls.map((call: any) => (isObject(call.function?.arguments) ? call : { ...call, function: { ...call.function, arguments: "{}" } })) };
+      repaired.set(message, known);
+    }
+    return known;
+  });
+
 async function streamedCompletion(
   response: Response,
   onDelta?: (delta: ModelDelta) => void,
@@ -179,7 +212,9 @@ async function streamedCompletion(
     bytes = 0,
     finished = false;
   const message: any = { role: "assistant", content: "" };
-  const calls = new Map<number, any>();
+  /** Each call with the index the endpoint gave it, in the order they came, and the open one of each index. */
+  const calls: { index: number; call: any }[] = [];
+  const open = new Map<number, any>();
   let usage: any, id: string | undefined;
   const consume = (block: string) => {
     const payload = block
@@ -232,11 +267,14 @@ async function streamedCompletion(
       ];
     for (const call of delta.tool_calls || []) {
       const index = call.index ?? 0;
-      const current = calls.get(index) || {
-        id: "",
-        type: "function",
-        function: { name: "", arguments: "" },
-      };
+      let current = open.get(index);
+      if (!current || startsAnother(current, call)) {
+        current = { id: "", type: "function", function: { name: "", arguments: "" } };
+        // Every call needs an id of its own for its result to go with.
+        if (open.has(index) && !call.id) current.id = `call_${crypto.randomUUID()}`;
+        open.set(index, current);
+        calls.push({ index, call: current });
+      }
       // Some gateways repeat the id and full name on every chunk instead of sending them once.
       if (call.id && !current.id) current.id = call.id;
       if (
@@ -249,7 +287,6 @@ async function streamedCompletion(
       // Gemini sends a thought signature here, and needs it back with the call on the next request.
       if (call.extra_content && typeof call.extra_content === "object")
         current.extra_content = { ...current.extra_content, ...call.extra_content };
-      calls.set(index, current);
     }
     onDelta?.({
       content: delta.content,
@@ -289,10 +326,7 @@ async function streamedCompletion(
     await reader.cancel().catch(() => {});
     reader.releaseLock();
   }
-  if (calls.size)
-    message.tool_calls = [...calls.entries()]
-      .sort((a, b) => a[0] - b[0])
-      .map(([, call]) => call);
+  if (calls.length) message.tool_calls = calls.sort((a, b) => a.index - b.index).map(({ call }) => call);
   return { id, choices: [{ message }], usage };
 }
 
@@ -386,9 +420,9 @@ export async function complete(
         ...sessionHeaders(endpoint, session),
       },
       body: vertex ? JSON.stringify({
-        ...toGeminiRequest(messages, tools),
+        ...toGeminiRequest(sendable(messages), tools),
         generationConfig: geminiGenerationConfig(settings.model, generationOptions(settings, model)),
-      }) : requestBody(settings.model, messages, {
+      }) : requestBody(settings.model, sendable(messages), {
         stream: settings.stream,
         ...generationOptions(settings, model),
         ...(settings.stream &&

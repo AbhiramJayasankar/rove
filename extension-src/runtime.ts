@@ -165,6 +165,33 @@ function leaseFor(runId?: string, signal?: AbortSignal) {
     if (info?.created) void groupTab(runId ?? "manual", tabId);
   };
 }
+const MAX_RUN_TABS = 40;
+/** Keeps what the panel shows of a running task's tabs: which ones, what they show, and the one in use. */
+function noteTab(runId: string, tabId: number, inUse: boolean) {
+  const run = engine.record(runId), tab = tabs.find((item) => item.id === tabId);
+  if (!run || !tab || isBlankPage(tab.url)) return;
+  const known = run.tabs?.find((item) => item.tabId === tabId);
+  const next = { tabId, title: tab.title, url: tab.url };
+  const current = inUse || !known ? tabId : run.currentTab;
+  if (known && known.title === next.title && known.url === next.url && run.currentTab === current) return;
+  run.tabs = known ? run.tabs!.map((item) => (item === known ? next : item)) : [...(run.tabs ?? []), next].slice(-MAX_RUN_TABS);
+  run.currentTab = current;
+  broadcast("run_tabs", { id: runId, tabs: run.tabs, currentTab: run.currentTab });
+}
+/** Brings a tab of a task to the front, or opens its page again when the tab is gone. */
+async function showRunTab(run: Pick<RunRecord, "tabs">, tabId: number) {
+  const known = run.tabs?.find((item) => item.tabId === tabId);
+  if (!known) throw new Error("That tab is not one of this task's tabs.");
+  const tab = await chrome.tabs.get(tabId).catch(() => undefined);
+  // Chrome gives the numbers of closed tabs out again after a restart.
+  if (tab && (tabLeases.has(tabId) || hostOf(tab.url ?? "") === hostOf(known.url))) {
+    await chrome.tabs.update(tabId, { active: true });
+    await chrome.windows.update(tab.windowId, { focused: true });
+    return { tabId };
+  }
+  if (!/^https?:/.test(known.url)) throw new Error("That tab is closed.");
+  return { tabId: (await chrome.tabs.create({ url: known.url })).id };
+}
 function claimTab(tabId: number, runId?: string) {
   if (mcpBatchTabs.has(tabId)) throw new Error("A connected app has a batch running in this tab.");
   const owner = tabLeases.get(tabId);
@@ -175,6 +202,7 @@ function claimTab(tabId: number, runId?: string) {
   if (runId) {
     tabLeases.set(tabId, runId);
     bindTabChat(tabId, runId);
+    noteTab(runId, tabId, true);
   }
 }
 // Which chat the side panel shows on each tab. A task binds every tab it works in; the panel binds
@@ -379,6 +407,7 @@ function transportForRun(runId?: string): BrowserTransport {
           : tabs.find((tab) => tab.id === target)?.windowId ?? (await chrome.tabs.get(target!).catch(() => undefined))?.windowId;
         const tracked = tracks ? { runId: runId!, windowId, started: Date.now(), until: Infinity } : undefined;
         if (tracked) recentActions.set(target!, tracked);
+        if (runId && target !== undefined) noteTab(runId, target, true);
         let result: any;
         try {
           // A run's site rules are held to here as well, where the action meets the page.
@@ -460,6 +489,7 @@ const engine = new AgentEngine({
         status: event.data.status,
         updatedAt: event.time,
         ...(event.data.unseen === undefined ? {} : { unseen: event.data.unseen }),
+        ...(engine.isActive(runId) ? { turnAt: engine.record(runId)!.turnAt } : {}),
         activeRunIds: engine.activeRunIds,
         activeRunId: engine.activeRunId,
       });
@@ -878,6 +908,8 @@ setNotifier((type: string, data: any) => {
   if (type === "tabs") {
     tabs = data;
     broadcast("bridge", transport.status());
+    // Titles and addresses change as pages load, and a new tab is listed once it has a page.
+    for (const [tabId, owner] of tabLeases) noteTab(owner, tabId, false);
   } else {
     broadcast(type, data);
     if (type === "browser_notice" && data.event === "detached") {
@@ -1351,7 +1383,7 @@ async function route(path: string, method: string, body: any, settingsLocked = f
     return { dataUrl };
   }
   const match = path.match(
-    /^\/api\/runs\/([^/]+)(?:\/(export|stop|approval|reply|messages|compact|send|waiting|seen))?$/,
+    /^\/api\/runs\/([^/]+)(?:\/(export|stop|approval|reply|messages|compact|send|waiting|seen|tab))?$/,
   );
   if (match) {
     const [, id, action] = match;
@@ -1453,9 +1485,15 @@ async function route(path: string, method: string, body: any, settingsLocked = f
       await store.flush(id);
       return item;
     }
+    if (method === "POST" && action === "tab") {
+      const run = engine.record(id) ?? store.meta(id);
+      if (!run) throw new Error("Chat not found.");
+      return showRunTab(run, Number(body?.tabId));
+    }
     if (method === "POST" && action === "seen") {
-      await store.markSeen(id);
-      broadcast("seen", { id });
+      const dismissed = body?.dismiss === true;
+      await store.markSeen(id, dismissed);
+      broadcast("seen", { id, dismissed });
       return { ok: true };
     }
     if (method === "POST" && action === "waiting") {

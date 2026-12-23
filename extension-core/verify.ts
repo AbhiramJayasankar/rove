@@ -7,6 +7,10 @@
 
 const EVIDENCE_CHARS = 9000;
 const PER_RESULT = 1800;
+/** Answers are sent whole: a checker that sees half of one says that it is cut off, and the user gets it twice. */
+const ANSWER_CHARS = 40_000;
+const whole = (text: string, limit: number) =>
+  text.length <= limit ? text : `${text.slice(0, limit / 2)}\n[Rove left out ${text.length - limit} characters here to save space. The text itself is complete.]\n${text.slice(-limit / 2)}`;
 
 export type Verdict = { verdict: "pass" | "fail" | "unclear"; reason: string };
 
@@ -45,11 +49,11 @@ const CHECK_SYSTEM = `You check the work of a browser agent before it reports ba
 
 Reply with one line of JSON and nothing else: {"verdict":"pass"|"fail","reason":"..."}.
 - "fail" only when the evidence shows the task is not done but the answer says or implies it is, the answer contradicts the evidence, or a clear part of the task was skipped without saying so. Give the reason in one sentence the agent can act on.
-- "pass" when the answer fits the evidence, when the answer honestly says what could not be done, or when you cannot tell. Do not fail an answer only for style or length.`;
+- "pass" when the answer fits the evidence, when the answer honestly says what could not be done, or when you cannot tell. Do not fail an answer only for style or length, nor because Rove shortened something in this message ("…" or a note in brackets).`;
 
 /** The messages for the check request. */
 export function checkRequest(task: string, answer: string, evidence: string, image?: string): any[] {
-  const text = `User's task:\n${task.slice(0, 4000)}\n\nAgent's final answer:\n${answer.slice(0, 4000)}\n\nNewest browser results (oldest first):\n${evidence || "(none)"}`;
+  const text = `User's task:\n${whole(task, 12_000)}\n\nAgent's final answer:\n${whole(answer, ANSWER_CHARS)}\n\nNewest browser results (oldest first):\n${evidence || "(none)"}`;
   return [
     { role: "system", content: CHECK_SYSTEM },
     {
@@ -79,4 +83,4 @@ export function parseVerdict(content: unknown): Verdict {
 
 /** The message that sends a failed check back to the agent. */
 export const checkFeedback = (reason: string) =>
-  `[Rove check] A check of your answer against the page results found a problem: ${reason} Look at the page again and fix it if you can. Then give your final answer, saying plainly what is done and what is not.`;
+  `[Rove check] A check of your answer against the page results found a problem: ${reason} Look at the page again and fix it if you can. Then give your final answer in full, as it takes the place of the one before, saying plainly what is done and what is not.`;
