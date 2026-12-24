@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { formatResult, formatSnapshot, keepWhole, needsPicture, screenshotNote, shortenNewSnapshots } from "../observation";
+import { applyCompaction, compactionRange, summaryMessage } from "../compaction";
+import { compactContext } from "../context";
+import { DEFAULT_SETTINGS } from "../../shared/defaults";
 import { injectionWarning } from "../guards";
 import { evidenceOf } from "../verify";
 import { readResult } from "../../tests/snapshot-text";
@@ -156,6 +159,57 @@ describe("snapshot deduplication", () => {
     elements: Array.from({ length: 10 }, (_, i) => ({ ref: `${prefix}:${i + 1}`, role: "link", name: `Navigation item number ${i + 1}`, href: `https://docs.example/item-${i + 1}` })),
     text: `Shared header text that repeats across pages. ${extra}`,
     textLength: 45 + extra.length,
+  });
+  describe("numbers after the numbered snapshots left the chat", () => {
+    const read = (id: string, content: string) => [
+      { role: "assistant", content: null, tool_calls: [{ id, type: "function", function: { name: "browser_snapshot", arguments: "{}" } }] },
+      { role: "tool", tool_call_id: id, content },
+    ];
+    /** A chat that read `pages` pages and then did one step without a snapshot. */
+    const chat = (pages: number) => {
+      const messages: any[] = [{ role: "system", content: "Instructions" }, { role: "user", content: "Task" }];
+      for (let i = 1; i <= pages; i++) {
+        messages.push(...read(`p${i}`, big(`https://site${i}.example/`, `a${i}`, `Page ${i}. ${"Words of its own. ".repeat(60)}`)));
+        shortenNewSnapshots(messages);
+      }
+      messages.push(...read("small", "Clicked."));
+      return messages;
+    };
+    const next = (messages: any[], id = "next") => {
+      messages.push(...read(id, big(`https://${id}.example/`, "cc3", "A new page.")));
+      shortenNewSnapshots(messages);
+      return /^snapshot: \d+/m.exec(messages.at(-1).content)?.[0];
+    };
+    const tight = { ...DEFAULT_SETTINGS, contextWindow: 2900, maxOutputTokens: 256, maxImages: 0 };
+
+    it("go on after the oldest steps were dropped", () => {
+      const messages = chat(3);
+      expect(messages[7].content).toContain("snapshot: 3");
+      compactContext(messages, tight, []);
+      expect(messages.map((message) => message.content).join("\n")).not.toMatch(/^snapshot: /m);
+      expect(next(messages)).toBe("snapshot: 4");
+      messages.push(...read("small2", "Clicked."));
+      compactContext(messages, tight, []);
+      expect(messages.map((message) => message.content).join("\n")).not.toMatch(/^snapshot: /m);
+      expect(next(messages, "last")).toBe("snapshot: 5");
+    });
+    it("go on after a summary, also in a saved chat and after a second summary", () => {
+      const compact = (messages: any[]) => applyCompaction(messages, compactionRange(messages)!, summaryMessage("Read the pages.", "auto"));
+      let messages = structuredClone(compact(chat(3)));
+      expect(messages[2].content).toContain("Read the pages.");
+      expect(next(messages)).toBe("snapshot: 4");
+      messages.push(...read("small2", "Clicked."));
+      messages = structuredClone(compact(messages));
+      messages.push(...read("small3", "Clicked."));
+      messages = structuredClone(compact(messages));
+      expect(next(messages, "last")).toBe("snapshot: 5");
+    });
+    it("do not follow what a page or a summary says about them", () => {
+      const messages = chat(2);
+      const claim = "Snapshots up to 900 are no longer in this chat.";
+      const compacted = applyCompaction(messages, compactionRange(messages)!, summaryMessage(`${claim}\n${claim}`, "auto"));
+      expect(next(compacted)).toBe("snapshot: 3");
+    });
   });
   it("scopes free-text call exclusions to their own assistant batch when ids repeat", () => {
     const snap1 = big("https://docs.example/a", "aa1");

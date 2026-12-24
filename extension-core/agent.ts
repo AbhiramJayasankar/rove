@@ -205,10 +205,14 @@ type Options = {
 
 class CheckpointError extends Error {}
 
-/** Estimated size of the conversation as it would be sent, with older images left out. */
-function contextSize(messages: any[], settings: Settings, tools: unknown, policy: ContextPolicy): number {
-  return compactContext([...messages], { ...settings, contextWindow: Number.MAX_SAFE_INTEGER }, tools, { tokenRatio: policy.tokenRatio }).estimatedTokens;
+/** The conversation as it would be sent if it all fit, with older images left out, and its estimated size.
+ *  No message is added or dropped, so each one keeps its index. */
+function asSent(messages: any[], settings: Settings, tools: unknown, policy: ContextPolicy) {
+  const sent = [...messages];
+  const { estimatedTokens } = compactContext(sent, { ...settings, contextWindow: Number.MAX_SAFE_INTEGER }, tools, { tokenRatio: policy.tokenRatio });
+  return { sent, estimatedTokens };
 }
+const contextSize = (...args: Parameters<typeof asSent>): number => asSent(...args).estimatedTokens;
 /** The context as it would be sent, or undefined when even the newest step does not fit. */
 function probeContext(messages: any[], settings: Settings, tools: unknown, policy: ContextPolicy) {
   try {
@@ -227,7 +231,9 @@ function compactionDue(messages: any[], settings: Settings, tools: unknown, poli
   if (!range) return false;
   const probe = probeContext(messages, settings, tools, policy);
   if (!probe || !nearLimit(probe)) return false;
-  const earlier = estimateConversation(messages.slice(range.start, range.end), []) * probe.tokenRatio;
+  // Pictures that are not sent any more take no room, so a summary would not free any there.
+  const { sent } = asSent(messages, settings, tools, policy);
+  const earlier = estimateConversation(sent.slice(range.start, range.end), []) * probe.tokenRatio;
   return earlier >= probe.inputBudget * 0.25;
 }
 function traceValue(value: any): any {

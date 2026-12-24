@@ -436,15 +436,29 @@ function snapshotsIn(messages: readonly any[]): { index: number; snapshot: Snaps
   return found;
 }
 
+/** A checkpoint (see context.ts and compaction.ts) starts with the number the snapshots it stands for
+ *  went up to. Only its own second line counts: what follows can quote a page. */
+const GONE = /^(\[Rove context checkpoint\]\n)Snapshots up to (\d{1,9}) are no longer in this chat\.\n/;
+/** The highest number a snapshot had in these messages, or in what a checkpoint among them stands for. */
+export function lastNumber(messages: readonly any[]): number {
+  const gone = messages.map((message) => (message?.role === "user" && typeof message.content === "string" ? Number(GONE.exec(message.content)?.[2] ?? 0) : 0));
+  return Math.max(0, ...gone, ...snapshotsIn(messages).map(({ snapshot }) => snapshot.number ?? 0));
+}
+/** The checkpoint saying that snapshots up to `last` are gone, so that later ones do not reuse their numbers. */
+export function withLastNumber(checkpoint: string, last: number): string {
+  const plain = checkpoint.replace(GONE, "$1");
+  return last ? plain.replace("\n", `\nSnapshots up to ${last} are no longer in this chat.\n`) : plain;
+}
+
 /** Number the snapshots that were not sent yet, and let them name what earlier ones already show. */
 export function shortenNewSnapshots(messages: any[]): void {
   const newest = messages.findLastIndex((message) => message?.role === "assistant");
   if (newest < 0) return;
   const earlier: Earlier[] = [];
-  let last = 0;
+  // A number is never used again, also when its snapshot has left the chat: the model's own words may still name it.
+  let last = lastNumber(messages);
   for (const { index, snapshot, whole } of snapshotsIn(messages)) {
     if (snapshot.number !== undefined) {
-      last = Math.max(last, snapshot.number);
       if (whole) earlier.push({ whole, sent: snapshot });
       continue;
     }

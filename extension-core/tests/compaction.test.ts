@@ -243,6 +243,29 @@ describe("compaction in the agent", () => {
       }
     }
   });
+  it("does not count pictures that are left out anyway as room a summary would free", async () => {
+    for (const maxImages of [1, 2]) {
+      let step = 0;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (_url: string, init: any) => {
+          const body = await bodyJson(init.body);
+          if (isSummaryRequest(body)) return reply({ content: "Looked at two pages." });
+          step++;
+          return reply(step <= 2 ? { content: null, tool_calls: act(`p${step}`, "browser_screenshot").tool_calls } : { content: "All done." });
+        }),
+      );
+      // Room for about 8,500 tokens of input: the start and one picture are near that, and one picture is more than a quarter of it.
+      const ctx = engineWith({ maxImages }, 26900);
+      let shot = 0;
+      ctx.execute.mockImplementation(async () => ({ dataUrl: `data:image/png;base64,${"A".repeat(400 + ++shot)}`, url: "https://example.test/", title: "Example" }));
+      const run = ctx.engine.start("Look at both pictures.", 7);
+      await until(() => !ctx.engine.activeRunId);
+      expect(run.status).toBe("completed");
+      // With one picture allowed, the first is not sent any more: summarizing its step would free next to nothing.
+      expect(ctx.journal.filter((item) => item.type === "context_compacted")).toHaveLength(maxImages === 1 ? 0 : 1);
+    }
+  });
   it("does not summarize every few steps when the provider's counts stay high", async () => {
     let step = 0;
     vi.stubGlobal(
