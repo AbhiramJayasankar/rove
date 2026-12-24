@@ -31,7 +31,7 @@ export async function startSite(tasks: BenchTask[]) {
     if (!recorded.has(id)) recorded.set(id, { hits: [], posts: [], state: {} });
     return recorded.get(id)!;
   };
-  const oracle = new Oracle(tasks, () => origin), usage = new UsageEstimate();
+  const oracle = new Oracle(tasks, () => origin, () => cross), usage = new UsageEstimate();
   // Characters the requests to the oracle held, per task: the same steps, so builds compare exactly.
   const sentChars = new Map<string, number>();
 
