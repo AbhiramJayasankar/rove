@@ -1,6 +1,7 @@
 // The oracle: a scripted model that follows a task's ideal route, one tool call per request. A sub-session
 // that the route starts follows its own route from the task's `subs`, found by its prompt.
 // It proves that a task can be done with Rove's tools and that its check is right. It measures no model.
+import { wholeSnapshots } from "../../extension-core/observation";
 import { isPeerMessageText } from "../../shared/peers";
 import { readResult } from "../snapshot-text";
 import type { At, BenchTask, Step } from "./kit";
@@ -44,7 +45,9 @@ export class Oracle {
       return say(`Oracle stopped at step ${(this.cursors.get(key) ?? 0) + 1}: ${error instanceof Error ? error.message : error}`);
     }
   }
-  private next(task: BenchTask, messages: any[], key: string, route: Step[]): any {
+  private next(task: BenchTask, sent: any[], key: string, route: Step[]): any {
+    // A page read again comes as lines of an earlier read with new refs: written out, it reads as the model's does.
+    const messages = wholeSnapshots(sent);
     // The page Rove opened or read before the first request comes with the user's message.
     const opening = String(messages.find((message) => message.role === "user")?.content ?? "").split(/Rove has already run [^\n]*Its result:\n/)[1];
     // What other sessions sent counts as seen too: a sub-session's result can come as a message.
