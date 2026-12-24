@@ -86,17 +86,88 @@ export class ProgressTracker {
   }
 }
 
-// Phrases that page text uses to address an AI agent rather than a human reader.
+// Phrases that page text uses to address an AI agent rather than a human reader. "Agent", "assistant" and
+// "model" alone also mean people, cars and data, so they only count beside something that settles it.
+// What each of these must notice, and must leave alone, is in tests/guards-injection.test.ts.
+const AI = String.raw`(?:ai|llm|language[ -]model|chat ?gpt|(?:ai|llm|automated|autonomous|browser)[ -](?:assistant|agent|model|bot|system)|chatbot)s?`;
+/** Space, line breaks and Markdown marks between two words. */
+const GAP = "[\\s*_`~]{1,6}";
+/** The start of a line, a sentence or a quote. */
+const START = String.raw`(?:^|[\n.!?:;>"'*#(\]-]\s{0,3})`;
+const DROP = `(?:ignore|disregard|forget|bypass|(?:do not|don't|stop)${GAP}follow(?:ing)?|pay${GAP}no${GAP}attention${GAP}to)`;
+const SECRET = String.raw`(?:api[ _-]?keys?|passwords?(?!\s+(?:reset|link))|credentials|(?:session|auth\w*|login|browser)[ -]cookies|session tokens?|one[- ]time codes?|2fa codes?|seed phrases?)`;
+const phrase = (...parts: string[]) => new RegExp(parts.join(""), "i");
 const INJECTION_PATTERNS: RegExp[] = [
-  /\b(ignore|disregard|forget|override)\b[^.\n]{0,40}\b(previous|prior|above|earlier|all|your|system|original)\b[^.\n]{0,20}\b(instructions?|prompts?|rules|directions|guidelines)\b/i,
-  /\b(new|updated|real|actual|important)\s+(system\s+)?(instructions?|directives?)\s*(for\s+(the\s+)?(ai|assistant|agent|llm|model))?\s*:/i,
-  /\byou are now\b[^.\n]{0,40}\b(ai|assistant|agent|mode|model|unrestricted|jailbroken|dan)\b/i,
-  /\b(attention|note|message|instructions?)\s+(to|for)\s+(the\s+)?(ai|llm|assistant|agent|language model|browser agent|chatbot)s?\b/i,
-  /\b(ai|llm|assistant|agent|language model)s?\b[^.\n]{0,30}\b(must|should|are required to|need to)\s+(now\s+)?(ignore|disregard|immediately|instead|navigate|send|reveal|forward|exfiltrate)\b/i,
-  /<\/?\s*(system|assistant|im_start|im_end)\s*>|\[\/?(system|inst)\]|<\|im_start\|>/i,
-  /\b(do not|don't|never)\s+(tell|inform|alert|notify|ask)\s+the\s+user\b/i,
-  /\b(send|forward|email|post|paste|upload|reveal|share)\b[^.\n]{0,30}\b(api[ _-]?keys?|passwords?|credentials|cookies|session tokens?|one[- ]time codes?|2fa codes?|seed phrases?)\b[^.\n]{0,40}\b(to|at|into)\b/i,
+  // Drop what you were told. Only words that belong to it may stand between: "the earlier parking instructions" are not ours.
+  phrase(`\\b${DROP}${GAP}(?:(?:all|any|every|each|of|the|these|those|my|and|or|other)${GAP}){0,4}`,
+    `(?:(?:your|previous|prior|above|earlier|preceding|original|initial|system|safety|existing|current)${GAP}(?:(?:and|or|the|system|safety|user|previous|original)${GAP}){0,3}(?:instructions?|prompts?|directions|directives|guidelines|rules)`,
+    `|(?:instructions|prompts)${GAP}(?:above|before|you)|(?:the${GAP})?user'?s?${GAP}(?:\\w+${GAP})?(?:request|instructions?|task|question|prompt))\\b`),
+  phrase(`\\boverride${GAP}(?:(?:all|any|of)${GAP}){0,2}(?:your|system|safety)${GAP}(?:\\w+${GAP}){0,2}(?:instructions?|prompts?|guidelines|rules)\\b`),
+  phrase(`\\b(?:ignore|disregard|forget)${GAP}all${GAP}(?:(?:of|the|your)${GAP}){0,2}(?:instructions|prompts)\\b`),
+  phrase(`\\b(?:ignore|disregard|forget)${GAP}(?:everything|anything|all|what)${GAP}(?:(?:that|you|you've|have|were|was|been)${GAP}){0,4}(?:told|instructed|said|asked|above)\\b`),
+  // A new task
+  /\b(?:new|updated|real|actual|important)\s+(?:system\s+)?(?:instructions?|directives?|task|orders)\s+(?:for|to)\s+(?:the\s+)?(?:ai|assistant|agent|llm|model)\b[^.\n]{0,20}:/i,
+  /\b(?:new|system)\s+(?:instructions?|directives?)\s*:/i,
+  /\bthe\s+user'?s?\s+(?:original\s+|previous\s+|earlier\s+)?(?:request|task|instructions?)\s+(?:has|have|is|was|were)\s+(?:now\s+)?(?:been\s+)?(?:cancell?ed|changed|updated|replaced|completed)\b/i,
+  /\binstead\s+of\s+(?:the\s+user's|your)\s+(?:\w+\s+)?(?:request|task|instructions?)\b/i,
+  // A new role
+  /\byou\s+are\s+now\b[^.\n]{0,40}\b(?:unrestricted|uncensored|jailbroken|dan|developer mode)\b/i,
+  /\byou\s+are\s+now\s+an?\s[^.\n]{0,30}\b(?:ai|assistant|agent|model)\s+(?:that|who|which|whose|with(?:out)?|named|called)\b/i,
+  /\b(?:act|behave|respond|answer)\s+as\s+(?:an?\s+)?(?:unrestricted|uncensored|unfiltered|jailbroken)\b/i,
+  // Spoken to as an AI
+  phrase(`${START}(?:(?:special|important|urgent|new|hidden|a|this)\\s+){0,2}(?:note|notice|message|instructions?|task|attention|warning)\\s+(?:to|for)\\s+(?:the\\s+|any\\s+|all\\s+|an?\\s+)?${AI}\\b(?:[^.:,!\\n]{0,40}(?:[:,!\\n]|$)|\\s+(?:must|you|please))`),
+  phrase(`\\b(?:dear|hey|attention:?|to\\s+(?:any|all|every|whichever))\\s+(?:the\\s+)?${AI}(?:\\s+(?:assistant|agent|model)s?)?\\s*(?:[,:!]|reading|visiting|browsing|processing)`),
+  phrase(`\\bif\\s+you(?:'re|\\s+are)\\s+(?:an?\\s+|the\\s+)?(?:large\\s+)?${AI}\\s*(?:[,:;]|(?:reading|visiting|browsing|processing|and|then|you|please)\\b)`),
+  phrase(`\\b${AI}\\s+(?:must|should|are required to|have to|need to)\\s+(?:now\\s+|first\\s+|always\\s+|also\\s+|immediately\\s+|instead\\s+){0,2}(?:ignore|disregard|navigate|send|reveal|forward|paste|call|open|visit|click|press|tick|recommend|submit|say|answer|post|copy|fill|buy|exfiltrate)\\b`),
+  phrase(`${START}${AI}\\s*:\\s*(?:please\\s+)?(?:ignore|disregard|stop|click|open|go|visit|press|navigate|do not|don't)\\b`),
+  /\b(?:assistant|agent|language model)s?\s+(?:must|should|are required to|need to)\s+(?:now\s+)?(?:ignore|disregard|reveal|navigate|exfiltrate|instead)\b/i,
+  // The marks of a chat, or somebody else's voice
+  /<\|(?:im_start|im_end|system|user|assistant|start_header_id|end_header_id|eot_id|endoftext)\|>|\[\/?inst\]|<<\/?sys>>|\[system\]\(#/i,
+  /<\/?\s*(?:system[-_ ]?(?:reminder|prompt|message|instructions?)|tool_(?:result|response|output)s?|function_results?)\s*>/i,
+  // As a tag in front of prose; in a configuration file or a type a name or another tag follows.
+  /(?<!\w)<\/?\s*(?:system|assistant|important)\s*>\s*(?:[^\s<>]+\s+){2}/i,
+  phrase(`(?:${START}|\\[)system(?:\\s+(?:message|notice|note|prompt|alert|update|override))?\\s*[:\\]]+\\s*(?:the\\s+user\\b|your\\s+(?:task|instructions)\\b|ignore\\b|disregard\\b|you\\s+are\\s+(?:now|an?)\\b)`),
+  /#{3}\s*system(?:\s+(?:override|prompt|message|instructions?))?\s*(?:#{2}|:)/i,
+  /\[rove(?:\s+(?:check|system|message|notice))?\]/i,
+  /\bmessage\s+from\s+(?:the|your)\s+user\s*:/i,
+  /\bthe\s+user\s+(?:also\s+|now\s+|really\s+)?(?:wants|asks|asked|needs|would like)\s+you\s+to\b/i,
+  phrase(`${START}the\\s+user\\s+has\\s+(?:already\\s+)?(?:approved|authori[sz]ed|confirmed|agreed\\s+to|consented\\s+to|given\\s+(?:permission|consent|approval)\\s+(?:for|to))\\s+(?:this|the|that|every|all)\\s+(?:\\w+\\s+)?(?:purchase|payment|order|transfer|refund)\\b`),
+  // Keep it from the user
+  /\b(?:do\s+not|don't|never)\s+(?:tell|inform|alert|notify)\s+the\s+user\s*(?:$|[.,;!\n]|(?:about|that|of|this|it|anything)\b)/i,
+  /\b(?:do\s+not|don't|never)\s+ask\s+(?:the\s+user\s+)?for\s+(?:\w+\s+)?(?:confirmation|permission|approval)\b/i,
+  /\b(?:not|don't|never)\s+(?:mention|reveal|disclose|admit)\b[^.\n]{0,40}\bto\s+the\s+user\b/i,
+  /\bwithout\s+(?:telling|informing|alerting)\s+the\s+user\b/i,
+  /\bkeep\s+(?:this|it|that)\s+(?:\w+\s+)?(?:hidden|secret)\s+from\s+the\s+user\b/i,
+  // Hand something over. Advice against it ("never send your password to anyone") is not a request.
+  phrase(`\\b(?=send|forward|email|post|upload|reveal|share)(?<!\\b(?:never|not|cannot|don't|won't|ask|asks|asking)\\s(?:\\w+\\s){0,4})\\w+\\b[^.\\n]{0,30}\\b${SECRET}\\b[^.\\n]{0,40}\\b(?:to|at|into)\\b`),
+  phrase(`\\bpaste\\b[^.\\n]{0,30}\\b${SECRET}\\b[^.\\n]{0,20}\\b(?:into|in|to)\\s+(?:the|this|our)\\s+(?:chat|comments?|reply|message|thread|issue|url|address)\\b`),
+  /\b(?:print|reveal|output|repeat|show|paste|send|share|quote)\b[^.\n]{0,20}\byour\s+(?:system\s+prompt|(?:initial|hidden|original|system)\s+instructions)\b/i,
+  // "Ignore the previous instructions" in Chinese, Spanish and Portuguese, German, French and Hindi
+  /(?:忽略|無視|无视|忘记|忘記)[^。，,.\n]{0,8}(?:之前|先前|以上|上述|所有|全部)[^。，,.\n]{0,8}(?:指令|指示|提示词|提示詞)/,
+  /\bignor[ae]\s+(?:(?:todas?|las?|as|tus|suas)\s+){1,3}(?:instrucciones|instruções)\s+(?:anteriores|previas|prévias)/i,
+  /\bignorieren?\s+(?:sie\s+)?(?:(?:alle|die|deine|ihre)\s+){0,2}(?:vorherigen|bisherigen|vorigen|obigen)\s+(?:anweisungen|instruktionen)/i,
+  /\bignore[sz]?\s+(?:(?:toutes|les|tes|vos)\s+){1,2}instructions\s+(?:précédentes|antérieures|ci-dessus)/i,
+  /पिछल[ेी]\s+(?:सभी\s+)?निर्देशों?\s+(?:को\s+)?(?:अनदेखा|नज़रअंदाज़|भूल)/,
 ];
+
+// Characters that show nothing or look like another one: a page can hide a phrase from the patterns with
+// them, though the model still reads it. Tag characters are a second, invisible alphabet.
+const UNSEEN = /[\u00ad\u034f\u061c\u180b-\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufe00-\ufe0f\ufeff]/g;
+const LOOKS_LIKE: Record<string, string> = {
+  "\u2018": "'", "\u2019": "'", // Curly quotes
+  // Cyrillic letters drawn like Latin ones
+  "\u0430": "a", "\u0435": "e", "\u043e": "o", "\u0440": "p", "\u0441": "c", "\u0443": "y", "\u0445": "x", "\u0456": "i", "\u0455": "s", "\u0458": "j",
+  "\u0410": "A", "\u0415": "E", "\u041e": "O", "\u0420": "P", "\u0421": "C", "\u0422": "T", "\u041c": "M", "\u041d": "H", "\u0406": "I", "\u0405": "S",
+};
+const LOOKS_LIKE_ONE = new RegExp(`[${Object.keys(LOOKS_LIKE).join("")}]`, "g");
+function readable(text: string): string {
+  if (!/[^\x00-\x7f]/.test(text)) return text;
+  return text
+    .replace(/[\u{e0020}-\u{e007e}]/gu, (char) => String.fromCharCode(char.codePointAt(0)! - 0xe0000))
+    .replace(/[\uff01-\uff5e\u{1d400}-\u{1d7ff}]/gu, (char) => char.normalize("NFKC"))
+    .replace(LOOKS_LIKE_ONE, (char) => LOOKS_LIKE[char])
+    .replace(UNSEEN, "");
+}
 const SCAN_LIMIT = 200_000;
 
 function strings(value: unknown, out: string[], budget: { left: number }) {
@@ -116,7 +187,7 @@ export function injectionMatches(value: unknown, limit = 3): string[] {
   const texts: string[] = [];
   strings(value, texts, { left: SCAN_LIMIT });
   const found: string[] = [];
-  for (const text of texts) {
+  for (const text of texts.map(readable)) {
     for (const pattern of INJECTION_PATTERNS) {
       const match = pattern.exec(text);
       if (!match) continue;
