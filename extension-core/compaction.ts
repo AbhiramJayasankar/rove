@@ -9,7 +9,7 @@
  *   tool calls, their results and screenshots) and anything after it.
  */
 
-import { keepWhole, wholeSnapshots } from "./observation";
+import { keepWhole, lastNumber, wholeSnapshots, withLastNumber } from "./observation";
 import { isPeerMessageText } from "../shared/peers";
 
 /** Messages that start with this are Rove's notes on earlier history (see context.ts). */
@@ -129,7 +129,9 @@ export function summaryMessage(summary: string, trigger: CompactionTrigger, late
 /** The chat with the summary in place of the range. Messages are reused, never edited; one that names
  *  lines of a snapshot in the range is replaced by a copy with those lines written out. */
 export function applyCompaction(messages: readonly any[], range: { start: number; end: number }, summary: any): any[] {
-  return [...messages.slice(0, range.start), summary, ...keepWhole(messages.slice(range.start, range.end), messages.slice(range.end))];
+  const replaced = messages.slice(range.start, range.end), last = lastNumber(replaced);
+  const checkpoint = last ? { ...summary, content: withLastNumber(summary.content, last) } : summary;
+  return [...messages.slice(0, range.start), checkpoint, ...keepWhole(replaced, messages.slice(range.end))];
 }
 
 /** What the user wrote in a message, without pictures. */
