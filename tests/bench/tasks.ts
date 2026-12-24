@@ -3,11 +3,12 @@
 // Every task is judged by what the site's server recorded and by the final answer, never by the
 // agent's own claim. `oracle` is the ideal route, used to prove each task is solvable and its check
 // is right (see oracle.ts); a real model never sees it. `kit.ts` says what a task is made of; the later
-// tasks are in tasks-controls.ts, tasks-flows.ts and tasks-reading.ts.
+// tasks are in tasks-controls.ts, tasks-flows.ts, tasks-reading.ts, tasks-tools.ts and tasks-long.ts.
 
 import { html, post, type BenchTask } from "./kit";
 import { CONTROL_TASKS } from "./tasks-controls";
 import { FLOW_TASKS } from "./tasks-flows";
+import { LONG_TASKS } from "./tasks-long";
 import { READING_TASKS } from "./tasks-reading";
 import { TOOL_TASKS } from "./tasks-tools";
 
@@ -152,4 +153,4 @@ const FIRST_TASKS: BenchTask[] = [
   },
 ];
 
-export const TASKS: BenchTask[] = [...FIRST_TASKS, ...CONTROL_TASKS, ...FLOW_TASKS, ...READING_TASKS, ...TOOL_TASKS];
+export const TASKS: BenchTask[] = [...FIRST_TASKS, ...CONTROL_TASKS, ...FLOW_TASKS, ...READING_TASKS, ...TOOL_TASKS, ...LONG_TASKS];
