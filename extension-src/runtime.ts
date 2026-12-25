@@ -404,7 +404,7 @@ const family: Family = new Family({
   record: (id) => engine.record(id),
   meta: (id) => engine.record(id) ?? (store.meta(id) as RunRecord | undefined),
   all: () => store.summaries().map((run) => engine.record(run.id) ?? run),
-  patch: (id, change) => store.patch(id, change),
+  save: (changes) => store.patchAll(changes),
   createQueued: async (record) => {
     const made = await store.createQueued(record);
     const { mail: _mail, brief: _brief, ...shown } = { ...store.meta(record.id)!, events: [] } as unknown as RunRecord;
@@ -412,13 +412,13 @@ const family: Family = new Family({
     return made;
   },
   broadcastFields: (id, fields) => broadcast("run_fields", { id, ...fields }),
-  startQueued: (run, prompt) =>
+  startQueued: (run, after, check) =>
     route(
       "/api/runs",
       "POST",
       { prompt: run.prompt, tabId: null },
       false,
-      undefined,
+      check,
       {
         startedBy: run.startedBy,
         handle: run.handle,
@@ -430,18 +430,18 @@ const family: Family = new Family({
         modelChoice: run.modelChoice,
       },
       undefined,
-      { id: run.id, initialMessage: prompt },
+      { id: run.id, after },
     ),
   receive: (id, message) => engine.receive(id, message),
-  wake: async (id, mail) => {
+  wake: async (id, mail, check) => {
     // On in the tab it used last, if that is still there and free; retry without a tab if that tab fails.
     const last = store.meta(id)?.currentTab;
     const tabId = last !== undefined && tabs.some((tab) => tab.id === last) && !busyWithAnotherRun(last, id) ? last : null;
     try {
-      return await route(`/api/runs/${id}/messages`, "POST", { message: mail[0]?.message ?? "Continue.", tabId }, false, undefined, undefined, mail);
+      return await route(`/api/runs/${id}/messages`, "POST", { message: mail[0]?.message ?? "Continue.", tabId }, false, check, undefined, mail);
     } catch (error) {
       if (tabId !== null && isTabWakeError(error)) {
-        return route(`/api/runs/${id}/messages`, "POST", { message: mail[0]?.message ?? "Continue.", tabId: null }, false, undefined, undefined, mail);
+        return route(`/api/runs/${id}/messages`, "POST", { message: mail[0]?.message ?? "Continue.", tabId: null }, false, check, undefined, mail);
       }
       throw error;
     }
@@ -449,7 +449,9 @@ const family: Family = new Family({
   stop: (id, message) => engine.stop(id, message ?? "Stopped by the session that started it."),
   outcome: async (id) => {
     await store.flush();
-    const [answer] = await store.lastEvents(id, ["assistant"]), [error] = await store.lastEvents(id, ["error"]);
+    // Of the turn that ended: what it said before the newest message is no answer to that.
+    const latest = async (type: string) => { const [event] = await store.lastEvents(id, [type, "user_message"]); return event?.type === type ? event : undefined; };
+    const answer = await latest("assistant"), error = await latest("error");
     const status = store.meta(id)?.status;
     return {
       ...(typeof answer?.data.content === "string" && (status === "completed" || !error) ? { answer: answer.data.content } : {}),
@@ -463,7 +465,6 @@ const family: Family = new Family({
   hasNews: (id) => engine.hasNews(id),
   onlyAsked: (id) => engine.isOnlyAsked(id),
   approvalMode: (id) => engine.approvalModeFor(id) ?? engine.record(id)?.approvalMode ?? store.settings.approvalMode,
-  isInterrupted: (id) => store.interruptedIds.includes(id),
   noteError: async (id, message) => {
     broadcast("browser_notice", { event: "error", message: `${id.slice(0, 8)}: ${redact(message)}` });
   },
@@ -518,6 +519,11 @@ function transportForRun(runId?: string): BrowserTransport {
         } finally {
           if (tracked && recentActions.get(target!) === tracked) tracked.until = Date.now() + OPENED_TAB_WINDOW_MS;
         }
+        // A new tab is listed once it has a page, and Chrome says so a moment later: by then the task may be over.
+        if (runId && action === "browser_navigate" && Number.isInteger(result?.tabId) && !engine.record(runId)?.tabs?.some((tab) => tab.tabId === result.tabId)) {
+          await refreshTabs();
+          noteTab(runId, result.tabId, true);
+        }
         signal?.throwIfAborted();
         const opened = target !== undefined ? openedTabs.get(target) : undefined;
         // The timing rule can also catch a tab the user opened at that moment. It is only listed; what is
@@ -570,12 +576,9 @@ const engine: AgentEngine = new AgentEngine({
     broadcast("run_asks", { id: runId, asks });
     broadcast("run_fields", { id: runId, asks });
   },
-  takeMail: (runId) => family.takeMail(runId),
-  undelivered: (runId, messages) => void family.keep(runId, messages).catch(() => {}),
+  mail: (runId) => store.meta(runId)?.mail,
   onUserMessage: (runId) => {
     family.clearWakeFailure(runId);
-    const idx = store.interruptedIds.indexOf(runId);
-    if (idx >= 0) store.interruptedIds.splice(idx, 1);
     const root = family.rootOf(runId);
     if (root && root.id !== runId) {
       const live = engine.record(root.id);
@@ -1111,7 +1114,7 @@ const ready = (async () => {
   await mcp.refresh();
   await updates.watch();
   // Report interrupted sub-sessions to their recipients and resume queued/mail work.
-  void family.onStartup([...store.interruptedIds]).catch((error: unknown) => broadcast("browser_notice", { event: "error", message: redact(String(error)) }));
+  void family.onStartup().catch((error: unknown) => broadcast("browser_notice", { event: "error", message: redact(String(error)) }));
 })();
 function state(): AppState {
   return {
@@ -1260,7 +1263,12 @@ async function restore(body: unknown) {
     values.voiceApiKey = "";
   await chrome.storage.local.set(values);
 }
-async function route(path: string, method: string, body: any, settingsLocked = false, onStart?: (id: string) => void, origin?: Origin, peer?: PeerMessage | PeerMessage[], queued?: { id: string; initialMessage: string }): Promise<any> {
+/** A chat read a moment ago, with its fields as they are now: other sessions change them at any time. */
+function asItIs(run: RunRecord): RunRecord {
+  const { lastEventId: _, ...now } = { lastEventId: 0, ...(store.meta(run.id) ?? run) };
+  return { ...now, events: run.events };
+}
+async function route(path: string, method: string, body: any, settingsLocked = false, onStart?: (id: string) => void, origin?: Origin, peer?: PeerMessage | PeerMessage[], queued?: { id: string; after: PeerMessage[] }): Promise<any> {
   const url = new URL(path, "https://rove.invalid");
   path = url.pathname;
   if (!settingsLocked && ((method === "PUT" && ["/api/settings", "/api/approval-mode", "/api/run-options"].includes(path)) ||
@@ -1498,7 +1506,7 @@ async function route(path: string, method: string, body: any, settingsLocked = f
       const run = await changeSettings(async () => {
         if (!store.settings.model.trim()) throw new Error("Choose a model in settings first.");
         onStart?.(runId);
-        const run = engine.start(input.prompt, selected.tabId, runId, input.attachments, origin, queued?.initialMessage);
+        const run = engine.start(input.prompt, selected.tabId, runId, input.attachments, origin, queued?.after);
         endAdmission(runId); reserved = false;
         return run;
       });
@@ -1542,7 +1550,7 @@ async function route(path: string, method: string, body: any, settingsLocked = f
         conversationHistory(previous, used);
         previous = await store.withImages(previous, used);
         const run = await changeSettings(async () => {
-          const run = engine.compact(previous!, input.instructions);
+          const run = engine.compact(asItIs(previous!), input.instructions);
           endAdmission(id); reserved = false;
           return run;
         });
@@ -1557,6 +1565,7 @@ async function route(path: string, method: string, body: any, settingsLocked = f
       reserveAdmission(id);
       let reserved = true;
       try {
+        await family.settle(id);
         await settingsQueue;
         if (!store.settings.model.trim()) throw new Error("Choose a model in settings first.");
         let previous = await store.getRun(id);
@@ -1581,9 +1590,11 @@ async function route(path: string, method: string, body: any, settingsLocked = f
         }
         const run = await changeSettings(async () => {
           if (!store.settings.model.trim()) throw new Error("Choose a model in settings first.");
+          onStart?.(id);
+          const latest = asItIs(previous!);
           const run = input.editMessageId === 0
-            ? engine.restart(previous, input.message, selected.tabId)
-            : engine.continue(previous, input.message, selected.tabId, input.attachments, peer);
+            ? engine.restart(latest, input.message, selected.tabId)
+            : engine.continue(latest, input.message, selected.tabId, input.attachments, peer);
           endAdmission(id); reserved = false;
           return run;
         });
@@ -1636,12 +1647,8 @@ async function route(path: string, method: string, body: any, settingsLocked = f
       const input = schemas.changeWaiting.parse(body);
       engine.changeWaiting(id, input.id, input.change);
     } else if (method === "POST" && action === "stop") {
-      const meta = store.meta(id);
-      if (!engine.isActive(id) && meta?.status === "queued") {
-        await store.patch(id, { status: "stopped", endedBy: "user", reportTo: [], after: undefined });
-        broadcast("run_fields", { id, status: "stopped", endedBy: "user", reportTo: [], after: undefined });
-        await family.stopSubs(id);
-      } else {
+      if (await family.stopWaiting(id)) await family.stopSubs(id);
+      else {
         engine.stop(id);
         // Stopping a main by hand stops its subs at every depth, queued ones too, without reporting.
         void family.stopSubs(id).catch((error: unknown) => broadcast("browser_notice", { event: "error", message: redact(String(error)) }));

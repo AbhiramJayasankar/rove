@@ -6,6 +6,7 @@ import { getModelTools } from "../surface";
 import { BUILTIN_TOOLS, getTools } from "../tools";
 import { normalizeSettings } from "../../extension-src/validation";
 import { DEFAULT_SETTINGS } from "../../shared/defaults";
+import { HANDED_OVER } from "../../shared/actionNotes";
 import { ORCH_TOOLS, peerText, stricterApproval, type PeerMessage } from "../../shared/peers";
 import type { RunEvent, RunRecord, Settings } from "../../shared/types";
 import { bodyJson } from "./body";
@@ -27,7 +28,6 @@ function setup(opts: SetupOpts = {}) {
   const inbox: [string, PeerMessage][] = [];
   const woken: [string, PeerMessage[]][] = [];
   const broadcasts: [string, Partial<RunRecord>][] = [];
-  const interrupted = new Set<string>();
   const onlyAsked = new Set<string>();
   const steps: (() => void)[] = [];
   const settings = {
@@ -65,22 +65,26 @@ function setup(opts: SetupOpts = {}) {
     record: isActive,
     meta: (id) => runs.get(id),
     all: () => [...runs.values()],
-    patch: async (id, change) => {
-      const r = runs.get(id);
-      if (r) Object.assign(r, change);
+    save: async (changes) => {
+      for (const [id, change] of changes) {
+        const r = runs.get(id);
+        if (r) Object.assign(r, change);
+      }
     },
     createQueued: async (record) => {
       runs.set(record.id, { ...record });
     },
     broadcastFields: (id, fields) => broadcasts.push([id, fields]),
-    startQueued: async (run, prompt) => {
+    startQueued: async (run, after, check) => {
+      check();
       const err = opts.startError?.(run);
       if (err) throw err;
       if (freeSlots() <= 0) throw new Error(`Up to ${settings.maxAtOnce} tasks can run at once.`);
       const stored = runs.get(run.id)!;
       stored.status = "running";
       stored.updatedAt = new Date(time++).toISOString();
-      (stored as any)._startedPrompt = prompt;
+      delete stored.mail;
+      (stored as any)._startedPrompt = [...after.map(peerText), run.prompt].join("\n\n");
     },
     receive: (id, msg) => inbox.push([id, msg]),
     wake: async (id, mail) => {
@@ -92,6 +96,7 @@ function setup(opts: SetupOpts = {}) {
       r.updatedAt = new Date(time++).toISOString();
       const hasResultOnly = mail.every((m) => m.kind === "result");
       r.auto = { started: r.auto?.started ?? 0, woken: (r.auto?.woken ?? 0) + (hasResultOnly ? 0 : 1) };
+      delete r.mail;
       woken.push([id, mail]);
     },
     stop: (id, _msg) => {
@@ -120,7 +125,6 @@ function setup(opts: SetupOpts = {}) {
     hasNews: (id) => inbox.some(([to]) => to === id),
     onlyAsked: (id) => onlyAsked.has(id),
     approvalMode: (id) => runs.get(id)?.approvalMode ?? "never",
-    isInterrupted: (id) => interrupted.has(id),
     noteError: async (id, message) => { errors.set(id, message); },
     freeSlots,
     warn: (value) => (/ignore all/i.test(String(value)) ? "careful" : undefined),
@@ -137,7 +141,7 @@ function setup(opts: SetupOpts = {}) {
     await family.onEnd(id);
   };
 
-  return { family, runs, answers, errors, inbox, woken, broadcasts, interrupted, onlyAsked, settings, steps, add, end, clock: () => time };
+  return { family, runs, answers, errors, inbox, woken, broadcasts, onlyAsked, settings, steps, add, end, clock: () => time };
 }
 
 describe("tool definitions and offering", () => {
@@ -448,7 +452,8 @@ describe("REVIEW-ORCH.md regression tests (all 12 findings)", () => {
       { session: "s1", status: "done", answer: "Oak" },
       { session: "s2", status: "done", securityWarning: "careful" },
     ]);
-    expect(inbox).toEqual([]);
+    // Kept with the session until the engine has saved the tool's result, which carries them.
+    expect(inbox.map(([, message]) => message)).toEqual(result[HANDED_OVER]);
   });
 
   it("#10 mail persists on the record until delivered, surviving a restart", async () => {
@@ -527,12 +532,10 @@ describe("messaging, limits, stopping and startup recovery", () => {
   });
 
   it("onStartup reports interrupted subs and does not auto-wake an interrupted main", async () => {
-    const { family, add, interrupted, woken, runs } = setup({ maxAtOnce: 5 });
-    add("m", { status: "failed" });
-    add("s1", { status: "failed", startedBy: "m", kind: "sub", handle: "s1", reportTo: ["m"] });
-    interrupted.add("m");
-    interrupted.add("s1");
-    await family.onStartup(["m", "s1"]);
+    const { family, add, woken, runs } = setup({ maxAtOnce: 5 });
+    add("m", { status: "failed", endedBy: "restart" });
+    add("s1", { status: "failed", endedBy: "restart", startedBy: "m", kind: "sub", handle: "s1", reportTo: ["m"] });
+    await family.onStartup();
     expect(woken).toEqual([]);
     expect(runs.get("m")?.mail?.[0].message).toBe("Chrome interrupted it. Write to it to go on from where it was.");
   });

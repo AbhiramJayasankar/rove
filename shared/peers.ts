@@ -3,6 +3,10 @@ export type PeerMessage = {
   from: { id: string; role: "main" | "sub" | "separate" | "session"; /** What its main session calls it. */ handle?: string; name: string };
   kind: "message" | "result";
   message: string;
+  /** The sender wants the result of the turn that reads this. */
+  reply?: boolean;
+  /** Left unread when the session was stopped: it is read when the session next works, but does not set it going. */
+  held?: boolean;
 };
 export const ALWAYS_ORCH_TOOLS = ["start_session", "find_sessions"] as const;
 export const ORCH_TOOLS = ["start_session", "find_sessions", "read_session", "message_session", "wait_for_sessions", "stop_session"] as const;
