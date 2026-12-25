@@ -241,31 +241,46 @@ export class ExtensionStore {
     this.sorted ??= [...this.metas.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     return this.sorted.map((meta) => ({ ...meta, events: [] }));
   }
+  /** Puts a chat in place of what was saved of it, such as after an edit that cuts its end. */
   async replaceRun(run: RunRecord) {
-    await this.pending;
+    const { events, ...record } = run;
+    const { mail, reportTo } = this.metas.get(run.id) ?? {}; // It was read a moment ago; other sessions write on.
+    const meta = { ...record, mail, reportTo, lastEventId: events.at(-1)?.id || 0 };
+    // Known at once, saved in turn, as in `patchAll`.
+    this.counts.set(run.id, meta.lastEventId);
+    this.setMeta(meta);
+    const job = this.pending.then(() => this.writeRun(run.id, meta, events));
+    this.pending = job.then(() => {}, () => {});
+    try {
+      await job;
+    } catch (error) {
+      const saved = this.committedMetas.get(run.id);
+      if (saved) { this.counts.set(run.id, saved.lastEventId); this.setMeta(saved); }
+      throw error;
+    }
+  }
+  private async writeRun(id: string, meta: RunMeta, events: RunEvent[]) {
     const hasTalk = this.db.objectStoreNames.contains("talk");
     const tx = this.db.transaction(hasTalk ? ["runs", "events", "images", "talk"] : ["runs", "events", "images"], "readwrite", { durability: "strict" });
     const done = committed(tx);
-    const { events, ...record } = run;
-    const meta = { ...record, lastEventId: events.at(-1)?.id || 0 };
     const keep = meta.lastEventId;
     // Pictures an older version kept inside the kept events move out before those events are
     // rewritten without them.
-    const old = await request<any[]>(tx.objectStore("events").getAll(eventRange(run.id)));
+    const old = await request<any[]>(tx.objectStore("events").getAll(eventRange(id)));
     for (const value of old) {
       if (value.id > keep || !isImageDataUrl(value.data?.dataUrl)) continue;
-      putImage(tx, imageRows(run.id, value.id, value.data.dataUrl));
+      putImage(tx, imageRows(id, value.id, value.data.dataUrl));
     }
-    tx.objectStore("events").delete(eventRange(run.id));
+    tx.objectStore("events").delete(eventRange(id));
     // Pictures of the events that were cut go with them; the rest stay where they are.
-    tx.objectStore("images").delete(eventRange(run.id, keep));
+    tx.objectStore("images").delete(eventRange(id, keep));
     const talkRows: TalkRow[] = [];
-    if (hasTalk) tx.objectStore("talk").delete(talkRange(run.id));
+    if (hasTalk) tx.objectStore("talk").delete(talkRange(id));
     for (const item of events) {
       const { event, picture } = withoutPicture(item);
-      if (picture) putImage(tx, imageRows(run.id, item.id, picture));
-      for (const row of eventRows(run.id, event)) tx.objectStore("events").put(row);
-      const talk = talkRowFor(run.id, event);
+      if (picture) putImage(tx, imageRows(id, item.id, picture));
+      for (const row of eventRows(id, event)) tx.objectStore("events").put(row);
+      const talk = talkRowFor(id, event);
       if (talk) {
         if (hasTalk) tx.objectStore("talk").put(talk);
         talkRows.push(talk);
@@ -273,13 +288,11 @@ export class ExtensionStore {
     }
     tx.objectStore("runs").put(meta);
     await done;
-    this.counts.set(run.id, meta.lastEventId);
-    this.committedMetas.set(run.id, meta);
-    this.failedRuns.delete(run.id);
-    this.setMeta(meta);
+    this.committedMetas.set(id, meta);
+    this.failedRuns.delete(id);
     if (this.talkCache) {
-      if (talkRows.length) this.talkCache.set(run.id, talkRows);
-      else this.talkCache.delete(run.id);
+      if (talkRows.length) this.talkCache.set(id, talkRows);
+      else this.talkCache.delete(id);
     }
   }
   async deleteRun(id: string) {
@@ -326,24 +339,29 @@ export class ExtensionStore {
     }
   }
   /** Changes fields of a session, serialized onto `this.pending` so concurrent updates never clobber each other. */
-  async patch(id: string, change: Partial<RunMeta>) {
-    const meta = this.metas.get(id);
-    if (!meta) return;
-    // Known at once, saved in turn. Never the other way round: the task goes on while this waits for the disk,
-    // and putting back what was read before would undo what it did meanwhile, such as finishing.
-    this.setMeta({ ...meta, ...change });
-    await this.saveMeta(id);
+  patch(id: string, change: Partial<RunMeta>) {
+    return this.patchAll([[id, change]]);
   }
-  /** Writes what is known of a chat by the time its turn comes. */
-  private async saveMeta(id: string) {
-    const job = this.pending.then(async () => {
+  /** Changes several sessions in one write: all of it is saved, or none. */
+  async patchAll(changes: [id: string, change: Partial<RunMeta>][]) {
+    const metas = changes.flatMap(([id, change]) => {
       const meta = this.metas.get(id);
-      if (!meta) return;
+      return meta ? [{ ...meta, ...change }] : [];
+    });
+    if (!metas.length) return;
+    // Known at once, saved in turn: every write holds what was known when it was asked for, so none puts back
+    // something older, and none is ahead of the events that belong to it.
+    for (const meta of metas) this.setMeta(meta);
+    const job = this.pending.then(async () => {
+      const kept = metas.flatMap((meta) => {
+        const now = this.metas.get(meta.id); // Gone when it was deleted meanwhile, put back when its events failed to save.
+        return now ? [this.failedRuns.has(meta.id) ? now : meta] : [];
+      });
       const tx = this.db.transaction("runs", "readwrite", { durability: "strict" });
       const done = committed(tx);
-      tx.objectStore("runs").put(meta);
+      for (const meta of kept) tx.objectStore("runs").put(meta);
       await done;
-      this.committedMetas.set(id, meta);
+      for (const meta of kept) this.committedMetas.set(meta.id, meta);
     });
     this.pending = job.then(() => {}, () => {});
     await job;

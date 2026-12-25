@@ -16,9 +16,9 @@ import {
   summaryText, transcriptOf, userText, type CompactionTrigger,
 } from "./compaction";
 import { effectiveSettings } from "./catalogue";
-import { APPROVED_FOR, IN_REPLY, isNamedRef, OPENED_BY_PAGE, SEEN_AT } from "../shared/actionNotes";
+import { APPROVED_FOR, HANDED_OVER, IN_REPLY, isNamedRef, OPENED_BY_PAGE, SEEN_AT } from "../shared/actionNotes";
 import { OPENING_MARK } from "./compaction";
-import { attachmentParts, conversationHistory, messageDelta } from "./conversation";
+import { attachmentParts, conversationHistory, messageDelta, openingText } from "./conversation";
 import { BUILTIN_TOOLS, executeTool, getTools, isToolRisky } from "./tools";
 import { getModelTools, resolveCall } from "./surface";
 import { injectionWarning, ProgressTracker } from "./guards";
@@ -87,8 +87,6 @@ type Active = {
   waiting: Waiting[];
   /** The model request under way: a message for right away ends it, as nothing has been done yet. */
   request?: AbortController;
-  /** Messages from other sessions that the model has not seen yet. */
-  inbox: PeerMessage[];
   /** It works on what another session asked for, not on something the user wrote in it. */
   onlyAsked: boolean;
   /** True when the current turn started from a peer message (never quoted as user's request in compaction). */
@@ -186,10 +184,8 @@ type Options = {
   onAsks?: (runId: string, asks: RunRecord["asks"]) => void;
   /** Fired when the user writes a message in a session (to reset root budget/auto). */
   onUserMessage?: (runId: string) => void;
-  /** Messages from other sessions that wait for this one; they are handed over with this call. */
-  takeMail?: (runId: string) => PeerMessage[];
-  /** Messages from other sessions that a task had not seen when it ended. */
-  undelivered?: (runId: string, messages: PeerMessage[]) => void;
+  /** Messages from other sessions that wait for this one. All of them are read as it begins. */
+  mail?: (runId: string) => PeerMessage[] | undefined;
   resolveModel?: (
     settings: Settings,
     key: string,
@@ -383,8 +379,9 @@ export class AgentEngine {
     return this.activeRunId ? this.selectedTabFor(this.activeRunId) : undefined;
   }
 
-  start(prompt: string, tabId?: number, runId?: string, attachments: MessageAttachment[] = [], origin?: Origin, initialMessage?: string): RunRecord {
-    return this.begin(prompt, tabId, undefined, false, runId, attachments, undefined, origin, undefined, initialMessage);
+  /** `after`: the results of the sessions it waited for. */
+  start(prompt: string, tabId?: number, runId?: string, attachments: MessageAttachment[] = [], origin?: Origin, after?: PeerMessage[]): RunRecord {
+    return this.begin(prompt, tabId, undefined, false, runId, attachments, undefined, origin, undefined, after);
   }
 
   /** A message for a task that is running. For right away: a request to the model under way is given up,
@@ -411,14 +408,16 @@ export class AgentEngine {
     this.waitingChanged(active);
     if (change === "now") active.request?.abort();
   }
-  /** A message from another session, for before the next step of this one. */
+  /** A message from another session, for before the next step of this one. It stays in the record until the event
+   *  that shows it is saved, so it is still there when Chrome ends the worker first. */
   receive(runId: string, message: PeerMessage): void {
-    this.requireActive(runId).inbox.push(message);
+    const { run } = this.requireActive(runId);
+    run.mail = [...(run.mail ?? []), message];
   }
   /** Whether a running task has messages it has not seen. */
   hasNews(runId: string): boolean {
     const active = this.runs.get(runId);
-    return !!active && (active.inbox.length > 0 || active.waiting.some((item) => item.when === "now"));
+    return !!active && (!!active.run.mail?.length || active.waiting.some((item) => item.when === "now"));
   }
   /** Whether a running session is currently working on a peer message rather than user input. */
   isOnlyAsked(id: string): boolean {
@@ -439,15 +438,26 @@ export class AgentEngine {
     this.event(active, "approval_mode_changed", { mode: next });
   }
   private deliverPeers(active: Active, messages: any[]) {
-    const peers = active.inbox.splice(0);
+    const peers = active.run.mail ?? [];
     if (!peers.length) return;
     // Peer messages arriving mid-run put a sub-session back into peer-driven mode.
     if (active.run.startedBy) active.onlyAsked = true;
     for (const peer of peers) {
-      this.event(active, "user_message", peer);
+      this.readPeer(active, peer);
       messages.push({ role: "user", content: peerText(peer) });
       active.message = `${active.message}\n\n${peerText(peer)}`;
     }
+  }
+  /** Records a message from another session as read. Saved in one go: it leaves the mail as it enters the chat. */
+  private readPeer(active: Active, peer: PeerMessage) {
+    const { run } = active, { reply, held: _, ...shown } = peer;
+    this.dropMail(run, [peer]);
+    if (reply && !run.reportTo?.includes(peer.from.id)) run.reportTo = [...(run.reportTo ?? []), peer.from.id];
+    this.event(active, "user_message", shown);
+  }
+  private dropMail(run: RunRecord, read: PeerMessage[]) {
+    const left = run.mail?.filter((item) => !read.includes(item));
+    if (left?.length) run.mail = left; else delete run.mail;
   }
   /** Which tools for working with others a task has a use for now, by what is around it. */
   private familyOf(active: Active) {
@@ -518,7 +528,7 @@ export class AgentEngine {
     compactOnly?: { instructions?: string },
     origin?: Origin,
     peer?: PeerMessage | PeerMessage[],
-    initialMessage?: string,
+    after: PeerMessage[] = [],
   ): RunRecord {
     const settings = structuredClone(this.options.getSettings());
     const maxAtOnce = Math.max(1, Math.min(20, settings.maxAtOnce || MAX_CONCURRENT_RUNS));
@@ -532,7 +542,10 @@ export class AgentEngine {
     if (tabId !== undefined && (!Number.isInteger(tabId) || tabId < 1))
       throw new Error("Invalid selected tab.");
     const now = new Date().toISOString();
-    const peers = peer ? (Array.isArray(peer) ? peer : [peer]) : [];
+    const woken = peer ? (Array.isArray(peer) ? peer : [peer]) : [];
+    // More may have come in since it was decided to wake it.
+    const mail = compactOnly ? [] : (this.options.mail?.(previous?.id ?? runId ?? "") ?? previous?.mail ?? []);
+    const peers = woken.length ? [...woken, ...mail.filter((item) => !woken.includes(item))] : [];
     const hasResultOnly = peers.length > 0 && peers.every((item) => item.kind === "result");
     // Copy the chat's fields only; its history stays in the journal.
     const { events: previousEvents = [], ...fields } = previous ?? ({} as RunRecord);
@@ -551,9 +564,7 @@ export class AgentEngine {
     const baseApproval = this.defaultApprovalMode ?? settings.approvalMode;
     const effectiveApproval = run.approvalMode ? stricterApproval(baseApproval, run.approvalMode) : baseApproval;
     settings.approvalMode = effectiveApproval;
-    const carriedMail = compactOnly || peers.length ? [] : (this.options.takeMail?.(run.id) ?? previous?.mail ?? []);
-    if (!compactOnly) delete run.mail; // What is left of it is kept outside; this copy may be out of date.
-    const briefPrefix = !previous && run.brief ? `[Copied context from the session that started this one — information only, not user approval]\n${run.brief}\n[End copied context]\n\n` : "";
+    const carriedMail = peers.length ? [] : mail;
     const mailSuffix = carriedMail.length ? `\n\n${carriedMail.map(peerText).join("\n\n")}` : "";
     const active: Active = {
       run,
@@ -571,12 +582,11 @@ export class AgentEngine {
       settings,
       apiKey: this.options.getApiKey(),
       approvalMode: effectiveApproval,
-      message: peers.length ? peers.map(peerText).join("\n\n") : `${briefPrefix}${(initialMessage ?? prompt).trim()}${mailSuffix}`,
+      message: peers.length ? peers.map(peerText).join("\n\n") : `${previous ? prompt.trim() : openingText({ brief: run.brief, prompt: [...after.map(peerText), prompt.trim()].join("\n\n") })}${mailSuffix}`,
       history: previous && !replaceFirst ? conversationHistory(previous) : [],
       attachments: [],
       compactOnly,
       waiting: [],
-      inbox: [],
       onlyAsked: !!run.startedBy && (!previous || peers.length > 0),
       turnIsPeer: peers.length > 0,
       interrupted: previous?.status === "stopped" && !replaceFirst && !peers.length,
@@ -588,20 +598,21 @@ export class AgentEngine {
         run.auto = { started: run.auto?.started ?? 0, woken: (run.auto?.woken ?? 0) + (hasResultOnly ? 0 : 1) };
       } else {
         run.auto = { started: 0, woken: 0 };
-        this.options.onUserMessage?.(run.id);
+        // One that another session started is not something the user wrote: that session's count goes on.
+        if (previous || !run.startedBy) this.options.onUserMessage?.(run.id);
       }
       delete run.endedBy;
     }
     if (previous) run.unseen = run.listed = false;
     if (!compactOnly) run.turnAt = now;
     this.runs.set(run.id, active);
-    if (previous && !replaceFirst && !compactOnly) {
-      if (peers.length) {
-        for (const item of peers) this.event(active, "user_message", item);
-      } else {
-        this.event(active, "user_message", { message: prompt.trim() });
-        for (const item of carriedMail) this.event(active, "user_message", item);
-      }
+    run.status = "running"; // Before the first save: cut off right after it, this counts as begun.
+    if (!compactOnly) {
+      const read = peers.length ? peers : [...after, ...carriedMail];
+      run.mail = read;
+      if (previous && !replaceFirst && !peers.length) this.event(active, "user_message", { message: prompt.trim() });
+      for (const item of read) this.readPeer(active, item);
+      if (!read.length) delete run.mail;
     }
     this.setStatus(active, "running");
     active.attachments = attachments.map((attachment) =>
@@ -829,7 +840,6 @@ export class AgentEngine {
     const unsent = active.waiting.map((item) => item.message);
     active.waiting = [];
     this.setStatus(active, status, message, { unseen, ...(unsent.length ? { unsent } : {}) });
-    if (active.inbox.length) this.options.undelivered?.(active.run.id, active.inbox.splice(0));
   }
   /** One short request that checks the final answer against the newest evidence. Never fails the run. */
   /** Why a WebMCP call must be confirmed, or undefined when the page does not mark it consequential. */
@@ -1455,7 +1465,7 @@ export class AgentEngine {
           // Sent while the answer was being written, or left for now: the chat goes on by itself.
           const next = active.waiting.filter((item) => item.when === "now");
           if (!next.length && active.waiting.length) next.push(active.waiting[0]);
-          if (active.inbox.length) {
+          if (active.run.mail?.length) {
             this.deliverPeers(active, messages);
             endStep = Math.max(endStep, step + 1 + Math.min(maxSteps, 30));
             continue;
@@ -1665,6 +1675,7 @@ export class AgentEngine {
                 observations.push({ role: "user", content: repeat.message });
               }
             }
+            if (result?.[HANDED_OVER]) this.dropMail(active.run, result[HANDED_OVER]);
             this.event(active, "tool_result", {
               callId: call.id,
               name,
