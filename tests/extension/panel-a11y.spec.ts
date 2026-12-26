@@ -59,7 +59,9 @@ test.beforeAll(async () => {
   await ui.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);
   await ui.getByRole("button", { name: "Agree and continue" }).click();
   await expect(ui.getByRole("button", { name: "Settings", exact: true })).toBeVisible();
-  await rpc("/api/settings", "PUT", { ...DEFAULT_SETTINGS, baseUrl: origin + "/v1", model: "a11y-fixture", apiKey: "k" });
+  // A key that appears in no other text: Rove blanks the key out of everything it records, so a one-letter key
+  // turned "ask_user" into "as[REDACTED]_user" and the reply box never showed.
+  await rpc("/api/settings", "PUT", { ...DEFAULT_SETTINGS, baseUrl: origin + "/v1", model: "a11y-fixture", apiKey: "a11y-fixture-key-7351" });
   await ui.reload();
   await expect(ui.getByRole("textbox", { name: "Task prompt" })).toBeVisible();
 });
