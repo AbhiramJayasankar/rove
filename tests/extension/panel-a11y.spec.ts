@@ -27,13 +27,15 @@ test.beforeAll(async () => {
       let raw = "";
       for await (const chunk of request) raw += chunk;
       const messages = JSON.parse(raw).messages;
-      const text = JSON.stringify(messages);
+      // Only this chat's own first message: the rest can name other sessions, and with them their prompts.
+      const first = messages.find((message: any) => message.role === "user")?.content;
+      const text = typeof first === "string" ? first : Array.isArray(first) ? first.map((part: any) => part?.text ?? "").join("") : "";
       const observed = messages.some((message: any) => message.role === "tool");
       // A short pause, so the panel sees the task running before it ends.
       await new Promise((resolve) => setTimeout(resolve, 700));
-      const message = text.includes("approval fixture")
-        ? observed ? { role: "assistant", content: "Approval fixture done." } : call("a1", "browser_navigate", { url: `${origin}/page` })
-        : text.includes("question fixture")
+      const message = text.trimStart().startsWith("approval fixture")
+        ? observed ? { role: "assistant", content: "Approval fixture done." } : call("a1", "browser_navigate", { url: `${origin}/page`, newTab: true })
+        : text.trimStart().startsWith("question fixture")
           ? observed ? { role: "assistant", content: "Question fixture done." } : call("q1", "ask_user", { question: "Which colour?" })
           : { role: "assistant", content: "Plain fixture done." };
       response.setHeader("content-type", "application/json");
@@ -80,10 +82,8 @@ async function unnamedControls(page: Page): Promise<string[]> {
 const prompt = () => ui.getByRole("textbox", { name: "Task prompt" });
 const announcer = () => ui.locator("[data-announcer]");
 async function newTask(text: string) {
+  // A new chat in a full Rove tab starts on "New Tab". Choosing a tab would open that tab's own chat instead.
   await ui.getByRole("button", { name: "New task", exact: true }).click();
-  // A new chat in a full Rove tab starts on "New Tab"; this one works on the fixture page.
-  await ui.getByRole("combobox", { name: "Chrome tab", exact: true }).click();
-  await ui.getByRole("listbox", { name: "Chrome tab", exact: true }).getByRole("option").filter({ hasText: "A11y fixture page" }).click();
   await prompt().fill(text);
   await ui.getByRole("button", { name: "Run task", exact: true }).click();
 }
@@ -113,42 +113,6 @@ test("every control on the chat and settings pages has a name", async () => {
   expect(await unnamedControls(ui), "Scheduled tasks").toEqual([]);
   await ui.getByRole("button", { name: "Scheduled tasks", exact: true }).click();
   await expect(prompt()).toBeVisible();
-});
-
-test("the attach menu works from the keyboard and gives focus back when it closes", async () => {
-  const attach = ui.getByRole("button", { name: "Attach", exact: true });
-  const menu = ui.getByRole("menu", { name: "Attach" });
-  const upload = menu.getByRole("menuitem", { name: /Upload files/ });
-  const shot = menu.getByRole("menuitem", { name: /Screenshot of this tab/ });
-  await attach.focus();
-  await ui.keyboard.press("Enter");
-  await expect(upload).toBeFocused();
-  await ui.keyboard.press("ArrowDown");
-  await expect(shot).toBeFocused();
-  await ui.keyboard.press("ArrowDown");
-  await expect(upload).toBeFocused();
-  await ui.keyboard.press("End");
-  await expect(shot).toBeFocused();
-  await ui.keyboard.press("Home");
-  await expect(upload).toBeFocused();
-  await ui.keyboard.press("Escape");
-  await expect(menu).toHaveCount(0);
-  await expect(attach).toBeFocused();
-  // A menu is one Tab stop: Tab leaves it and closes it.
-  await ui.keyboard.press("Enter");
-  await expect(upload).toBeFocused();
-  await ui.keyboard.press("Tab");
-  await expect(menu).toHaveCount(0);
-  // Choosing an item gives focus back to the button.
-  await attach.focus();
-  await ui.keyboard.press("Enter");
-  await expect(upload).toBeFocused();
-  const chooser = ui.waitForEvent("filechooser");
-  await ui.keyboard.press("Enter");
-  await (await chooser).setFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("A note.") });
-  await expect(ui.getByRole("group", { name: "Attachments" })).toContainText("notes.txt");
-  await expect(attach).toBeFocused();
-  await ui.getByRole("button", { name: "Remove notes.txt" }).click();
 });
 
 test("the chat usage details are reachable from the keyboard, and leaving them returns to the ring", async () => {
@@ -198,6 +162,45 @@ test("closing the message editor gives focus back to its Edit button", async () 
   await edit.press("Enter");
   await ui.getByRole("button", { name: "Cancel edit" }).click();
   await expect(edit).toBeFocused();
+});
+
+test("the attach menu works from the keyboard and gives focus back when it closes", async () => {
+  // The screenshot item needs a tab. Choosing one may open that tab's chat, so this comes after the tests on the plain chat.
+  await ui.getByRole("combobox", { name: "Chrome tab", exact: true }).click();
+  await ui.getByRole("listbox", { name: "Chrome tab", exact: true }).getByRole("option").filter({ hasText: "A11y fixture page" }).click();
+  const attach = ui.getByRole("button", { name: "Attach", exact: true });
+  const menu = ui.getByRole("menu", { name: "Attach" });
+  const upload = menu.getByRole("menuitem", { name: /Upload files/ });
+  const shot = menu.getByRole("menuitem", { name: /Screenshot of this tab/ });
+  await attach.focus();
+  await ui.keyboard.press("Enter");
+  await expect(upload).toBeFocused();
+  await ui.keyboard.press("ArrowDown");
+  await expect(shot).toBeFocused();
+  await ui.keyboard.press("ArrowDown");
+  await expect(upload).toBeFocused();
+  await ui.keyboard.press("End");
+  await expect(shot).toBeFocused();
+  await ui.keyboard.press("Home");
+  await expect(upload).toBeFocused();
+  await ui.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await expect(attach).toBeFocused();
+  // A menu is one Tab stop: Tab leaves it and closes it.
+  await ui.keyboard.press("Enter");
+  await expect(upload).toBeFocused();
+  await ui.keyboard.press("Tab");
+  await expect(menu).toHaveCount(0);
+  // Choosing an item gives focus back to the button.
+  await attach.focus();
+  await ui.keyboard.press("Enter");
+  await expect(upload).toBeFocused();
+  const chooser = ui.waitForEvent("filechooser");
+  await ui.keyboard.press("Enter");
+  await (await chooser).setFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("A note.") });
+  await expect(ui.getByRole("group", { name: "Attachments" })).toContainText("notes.txt");
+  await expect(attach).toBeFocused();
+  await ui.getByRole("button", { name: "Remove notes.txt" }).click();
 });
 
 test("an approval is announced, and after the decision the keyboard is back in the message box", async () => {
