@@ -6,6 +6,7 @@ import {
   type CSSProperties,
 } from "react";
 
+const TABBABLE = "button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], [tabindex]";
 /** Shared non-modal popup geometry and dismissal for all compact controls. */
 export function usePopover({
   width = 240,
@@ -70,6 +71,16 @@ export function usePopover({
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
+        close(true);
+      } else if (event.key === "Tab" && panel.current?.contains(event.target as Node)) {
+        // The panel sits at the end of the page, so Tab out of it would leave the page. Leaving it goes back
+        // to the button: Shift+Tab stops there, Tab goes on to whatever follows the button.
+        const stops = [...panel.current.querySelectorAll<HTMLElement>(TABBABLE)].filter((element) => element.tabIndex >= 0);
+        const leaving = event.shiftKey
+          ? event.target === panel.current || event.target === stops[0] || !stops.length
+          : event.target === stops.at(-1) || !stops.length;
+        if (!leaving) return;
+        if (event.shiftKey) event.preventDefault();
         close(true);
       }
     };

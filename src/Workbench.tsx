@@ -1,6 +1,7 @@
 import { useFamily } from "./SessionLinks";
 import {
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -53,6 +54,7 @@ import type { AppState, RunRecord, Settings, WaitingMessage } from "../shared/ty
 import WaitingMessages from "./WaitingMessages";
 import { api, json, toolTitle, type Action, type Page, type Shot } from "./ui";
 import { useT } from "./i18n";
+import { announce, runAnnouncement, type RunPhase } from "./a11y";
 import { useStable } from "./fill";
 import { lastTabOf, chatTabChange, type ChatTarget } from "./homeTab";
 import { scanTabShots } from "./events";
@@ -251,6 +253,45 @@ export default function Workbench({
       setActivityView("activity");
     }
   }, [question?.id]);
+  // Short news for screen readers: the chat itself is not a live region, or every streamed word would be read out.
+  const phase = useRef<RunPhase>({});
+  useEffect(() => {
+    const next: RunPhase = {
+      runId: run?.id,
+      status: run?.status,
+      pause: approval ? "approval" : question ? "question" : undefined,
+      pauseId: (approval ?? question)?.id,
+    };
+    const news = runAnnouncement(phase.current, next);
+    phase.current = next;
+    if (news) announce(t(news));
+  }, [run?.id, run?.status, approval?.id, question?.id]);
+  // A control that goes away with focus in it (an approval, a question, a dismissed session) leaves the
+  // keyboard on the page itself; the message box takes it, so a keyboard user can carry on.
+  const lastFocus = useRef<HTMLElement | null>(null);
+  const shown = useRef(visible);
+  shown.current = visible;
+  const rescueFocus = useStable(() => {
+    const lost = lastFocus.current;
+    if (!shown.current || !lost || lost.isConnected) return;
+    if (document.activeElement && document.activeElement !== document.body) return;
+    if (document.querySelector("dialog[open]")) return;
+    lastFocus.current = null;
+    promptRef.current?.focus();
+  });
+  useEffect(() => {
+    const track = (event: FocusEvent) => {
+      if (event.target instanceof HTMLElement) lastFocus.current = event.target;
+    };
+    const check = () => setTimeout(rescueFocus, 0);
+    document.addEventListener("focusin", track);
+    document.addEventListener("focusout", check);
+    return () => {
+      document.removeEventListener("focusin", track);
+      document.removeEventListener("focusout", check);
+    };
+  }, []);
+  useEffect(() => rescueFocus());
   useEffect(() => {
     const input = promptRef.current;
     if (input) fitPrompt(input);
@@ -278,6 +319,7 @@ export default function Workbench({
   const menuItems = commands.length ? [...commands, ...shortcuts] : shortcuts;
   const slashMatches = slash === null ? [] : shortcutMatches(menuItems, slash);
   const slashOpen = slash !== null && !slashDismissed;
+  const slashMenuId = useId();
   useEffect(() => {
     setShortcutIndex(0);
     if (slash === null) setSlashDismissed(false);
@@ -673,7 +715,6 @@ export default function Workbench({
               follows.current =
                 el.scrollHeight - el.scrollTop - el.clientHeight < 60;
           }}
-          aria-live="polite"
         >
           {run ? (
             <>
@@ -789,6 +830,7 @@ export default function Workbench({
           )}
           {slashOpen && (
             <ShortcutMenu
+              id={slashMenuId}
               shortcuts={menuItems}
               query={slash!}
               index={shortcutIndex}
@@ -799,6 +841,9 @@ export default function Workbench({
           <textarea
             ref={promptRef}
             aria-label={t("Task prompt")}
+            aria-autocomplete="list"
+            aria-controls={slashOpen ? slashMenuId : undefined}
+            aria-activedescendant={slashOpen && slashMatches.length ? `${slashMenuId}-${shortcutIndex}` : undefined}
             placeholder={question ? t("Answer Rove’s question…") : busy ? t("Add to this task, or say what comes next…") : run ? t("Reply to Rove…") : t("Ask Rove…")}
             rows={1}
             readOnly={voiceBusy}

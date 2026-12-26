@@ -20,7 +20,9 @@ const dynamicKeys = ["Working", "Waiting for you", "Completed", "Failed", "Stopp
   "The AI provider and model Rove thinks with.", "What Rove is told in every chat, and the prompts you reuse.",
   "How Rove works in your tabs, and how long a task may run.", "Which browser tools Rove may use, and rules for particular sites.",
   "Web search for up-to-date answers, and speech to text for dictating.", "Let Claude Code and other MCP apps use Rove.",
-  "Theme, light or dark, and language.", "Move your setup to another Chrome profile, or keep a copy."];
+  "Theme, light or dark, and language.", "Move your setup to another Chrome profile, or keep a copy.",
+  // What the panel's live region reads out about a task (runAnnouncement in src/a11y.ts).
+  "Rove is working on it.", "Rove finished the task.", "The task did not finish.", "The task stopped.", "Rove is waiting for your approval.", "Rove asked you a question."];
 
 describe("languages", () => {
   it("translates every UI string in both Chinese dictionaries", () => {

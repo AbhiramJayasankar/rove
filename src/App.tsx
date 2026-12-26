@@ -30,6 +30,7 @@ import { readVisibleModels } from "./modelVisibility";
 import Sessions from "./Sessions";
 import { useHomeTab } from "./homeTab";
 import { useT } from "./i18n";
+import { announce, useAnnouncement } from "./a11y";
 
 /** A chat with more events than this first shows its newest ones, while the rest is read. */
 const LONG_CHAT = 400;
@@ -558,6 +559,8 @@ export default function App() {
   }
   useEffect(() => {
     if (!notice) return;
+    // The toast comes and goes; the panel's live region is there from the start, so it is read out.
+    announce(t(notice));
     const timer = setTimeout(() => setNotice(""), 3000);
     return () => clearTimeout(timer);
   }, [notice]);
@@ -823,7 +826,7 @@ export default function App() {
           </div>
         )}
         {notice && (
-          <div className="toast" role="status">
+          <div className="toast">
             <Check size={15} />
             {t(notice)}
           </div>
@@ -913,6 +916,7 @@ export default function App() {
           </button>
         </div>
       </dialog>
+      <Announcer />
       <HistoryPanel
         handle={historyDialog}
         runs={state?.runs || []}
@@ -924,6 +928,15 @@ export default function App() {
           })
         }
       />
+    </div>
+  );
+}
+/** The panel's one polite live region: short news, such as a task finishing, without reading the chat out. */
+function Announcer() {
+  const { text, serial } = useAnnouncement();
+  return (
+    <div className="visually-hidden" role="status" aria-live="polite" aria-atomic="true" data-announcer>
+      <span key={serial}>{text}</span>
     </div>
   );
 }

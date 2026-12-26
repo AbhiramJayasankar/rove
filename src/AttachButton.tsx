@@ -1,9 +1,10 @@
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { Camera, Paperclip, Upload } from "lucide-react";
 import { usePopover } from "./Popover";
 import { api } from "./ui";
 import { useT } from "./i18n";
+import { menuKeyDown } from "./a11y";
 import { ACCEPT, MAX_ATTACHMENTS, readAttachment, screenshotAttachment, type Attachment } from "./attachments";
 
 export default function AttachButton({
@@ -23,6 +24,10 @@ export default function AttachButton({
   const popup = usePopover({ width: 250 });
   const input = useRef<HTMLInputElement>(null);
   const full = count >= MAX_ATTACHMENTS;
+  // A menu takes focus when it opens, so its items can be reached from the keyboard; it sits at the end of the page.
+  useEffect(() => {
+    if (popup.open) popup.panel.current?.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)')?.focus();
+  }, [popup.open]);
   async function pick(files: FileList | null) {
     if (!files?.length) return;
     const room = MAX_ATTACHMENTS - count;
@@ -39,7 +44,7 @@ export default function AttachButton({
     if (input.current) input.current.value = "";
   }
   async function screenshot() {
-    popup.close();
+    popup.close(true);
     try {
       const shot = await api<{ dataUrl?: string; title?: string }>("/api/browser", {
         method: "POST",
@@ -69,12 +74,12 @@ export default function AttachButton({
       </button>
       {popup.open &&
         createPortal(
-          <div ref={popup.panel} role="menu" aria-label={t("Attach")} className="choice-menu anchored-popover" style={popup.style}>
-            <button type="button" role="menuitem" className="choice-option attach-option" onClick={() => { popup.close(); input.current?.click(); }}>
+          <div ref={popup.panel} role="menu" aria-label={t("Attach")} className="choice-menu anchored-popover" style={popup.style} onKeyDown={menuKeyDown}>
+            <button type="button" role="menuitem" tabIndex={-1} className="choice-option attach-option" onClick={() => { popup.close(true); input.current?.click(); }}>
               <Upload size={14} aria-hidden="true" />
               <span><strong>{t("Upload files")}</strong><small>{t("Images or text, up to 5 MB each")}</small></span>
             </button>
-            <button type="button" role="menuitem" className="choice-option attach-option" disabled={!tabId} onClick={() => void screenshot()}>
+            <button type="button" role="menuitem" tabIndex={-1} className="choice-option attach-option" disabled={!tabId} onClick={() => void screenshot()}>
               <Camera size={14} aria-hidden="true" />
               <span><strong>{t("Screenshot of this tab")}</strong><small>{tabId ? t("Adds what the tab shows now") : t("Choose a tab first")}</small></span>
             </button>

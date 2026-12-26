@@ -622,5 +622,12 @@ const zhCN: Record<string, string> = {
   "Read the privacy policy": "阅读隐私政策",
   "Nothing. Rove has no server. Your keys, settings and chats are kept in this Chrome profile.": "什么都不发送。Rove 没有服务器。您的密钥、设置和对话都保存在此 Chrome 个人资料中。",
   "Agree and continue": "同意并继续",
+  // Read out to screen readers about a task, without showing on screen.
+  "Rove is working on it.": "Rove 正在处理。",
+  "Rove finished the task.": "Rove 已完成任务。",
+  "The task did not finish.": "任务未能完成。",
+  "The task stopped.": "任务已停止。",
+  "Rove is waiting for your approval.": "Rove 正在等待您的批准。",
+  "Rove asked you a question.": "Rove 向您提了一个问题。",
 };
 export default zhCN;

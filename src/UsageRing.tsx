@@ -160,7 +160,7 @@ export default memo(function UsageRing({
                   className="text-button"
                   disabled={!onCompact}
                   onClick={() => {
-                    popup.setOpen(false);
+                    popup.close(true);
                     onCompact?.();
                   }}
                 >

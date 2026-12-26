@@ -622,5 +622,12 @@ const zhTW: Record<string, string> = {
   "Read the privacy policy": "閱讀隱私權政策",
   "Nothing. Rove has no server. Your keys, settings and chats are kept in this Chrome profile.": "什麼都不傳送。Rove 沒有伺服器。您的金鑰、設定和對話都保存在此 Chrome 設定檔中。",
   "Agree and continue": "同意並繼續",
+  // Read out to screen readers about a task, without showing on screen.
+  "Rove is working on it.": "Rove 正在處理。",
+  "Rove finished the task.": "Rove 已完成任務。",
+  "The task did not finish.": "任務未能完成。",
+  "The task stopped.": "任務已停止。",
+  "Rove is waiting for your approval.": "Rove 正在等待您的核准。",
+  "Rove asked you a question.": "Rove 向您提了一個問題。",
 };
 export default zhTW;

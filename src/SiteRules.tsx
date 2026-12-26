@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Trash2 } from "lucide-react";
 import { normalizePattern, type SiteAction, type SiteRule } from "../shared/siteRules";
 import { useT } from "./i18n";
+import { radioKeyDown, radioTabIndex } from "./a11y";
 import Tooltip from "./Tooltip";
 
 const ruleHint = (action: SiteAction, t: (text: string) => string) =>
@@ -41,13 +42,14 @@ export default function SiteRules({ rules, onChange }: { rules: SiteRule[]; onCh
         {rules.map((rule) => (
           <div className="rule-row" key={rule.pattern}>
             <strong title={rule.pattern}>{rule.pattern}</strong>
-            <div className="rule-choice" role="radiogroup" aria-label={t("Rule for {site}", { site: rule.pattern })}>
-              {actions.map((choice) => (
+            <div className="rule-choice" role="radiogroup" aria-label={t("Rule for {site}", { site: rule.pattern })} onKeyDown={radioKeyDown}>
+              {actions.map((choice, index) => (
                 <button
                   key={choice.value}
                   type="button"
                   role="radio"
                   aria-checked={rule.action === choice.value}
+                  tabIndex={radioTabIndex(rule.action === choice.value, index, actions.some((one) => one.value === rule.action))}
                   className={`rule-${choice.value}`}
                   title={ruleHint(choice.value, t)}
                   onClick={() => onChange(rules.map((item) => (item.pattern === rule.pattern ? { ...item, action: choice.value } : item)))}
