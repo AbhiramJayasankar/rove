@@ -27,15 +27,17 @@ test.beforeAll(async () => {
       let raw = "";
       for await (const chunk of request) raw += chunk;
       const messages = JSON.parse(raw).messages;
-      // Only this chat's own first message: the rest can name other sessions, and with them their prompts.
-      const first = messages.find((message: any) => message.role === "user")?.content;
-      const text = typeof first === "string" ? first : Array.isArray(first) ? first.map((part: any) => part?.text ?? "").join("") : "";
-      const observed = messages.some((message: any) => message.role === "tool");
+      // The newest of the test's own prompts, and only what came after it: the panel can open a tab's earlier
+      // chat, so a task may be a follow-up whose history holds another fixture's prompt and tool results.
+      const textOf = (content: any) => (typeof content === "string" ? content : Array.isArray(content) ? content.map((part: any) => part?.text ?? "").join("") : "");
+      const at = messages.findLastIndex((message: any) => message.role === "user" && /^(approval|question|plain) fixture/.test(textOf(message.content).trimStart()));
+      const text = at < 0 ? "" : textOf(messages[at].content).trimStart();
+      const observed = messages.slice(at + 1).some((message: any) => message.role === "tool");
       // A short pause, so the panel sees the task running before it ends.
       await new Promise((resolve) => setTimeout(resolve, 700));
-      const message = text.trimStart().startsWith("approval fixture")
+      const message = text.startsWith("approval fixture")
         ? observed ? { role: "assistant", content: "Approval fixture done." } : call("a1", "browser_navigate", { url: `${origin}/page`, newTab: true })
-        : text.trimStart().startsWith("question fixture")
+        : text.startsWith("question fixture")
           ? observed ? { role: "assistant", content: "Question fixture done." } : call("q1", "ask_user", { question: "Which colour?" })
           : { role: "assistant", content: "Plain fixture done." };
       response.setHeader("content-type", "application/json");
@@ -226,7 +228,12 @@ test("an approval is announced, and after the decision the keyboard is back in t
 test("a question is announced, and after the answer the keyboard is back in the message box", async () => {
   await newTask("question fixture: ask me");
   const reply = ui.getByRole("textbox", { name: "Reply to Rove" });
-  await expect(reply).toBeVisible({ timeout: 20000 });
+  await expect(reply).toBeVisible({ timeout: 20000 }).catch(async (error) => {
+    // Say what the chats hold, so a failure here can be told apart from a test set-up problem.
+    const state = await rpc("/api/state");
+    const runs = await Promise.all(state.runs.slice(0, 3).map((run: any) => rpc(`/api/runs/${run.id}`)));
+    throw new Error(`${error.message}\nShown: ${await ui.locator(".activity-scroll").innerText()}\nRuns: ${JSON.stringify(runs.map((run: any) => ({ prompt: run.prompt, status: run.status, events: run.events.map((event: any) => event.type) })))}`);
+  });
   await expect(announcer()).toHaveText("Rove asked you a question.");
   await reply.fill("Blue");
   await reply.press("Enter");
