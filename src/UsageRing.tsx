@@ -28,8 +28,8 @@ export default memo(function UsageRing({
   const t = useT();
   const popup = usePopover({ width: 270 });
   useEffect(() => {
-    if (popup.open) popup.panel.current?.focus();
-  }, [popup.open]);
+    if (popup.shown) popup.panel.current?.focus();
+  }, [popup.shown]);
   const events = run?.events;
   const usage = useMemo(() => chatUsage(events || [], model, baseline), [events, model, baseline]);
   const speed = useMemo(() => {

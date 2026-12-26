@@ -26,8 +26,8 @@ export default function AttachButton({
   const full = count >= MAX_ATTACHMENTS;
   // A menu takes focus when it opens, so its items can be reached from the keyboard; it sits at the end of the page.
   useEffect(() => {
-    if (popup.open) popup.panel.current?.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)')?.focus();
-  }, [popup.open]);
+    if (popup.shown) popup.panel.current?.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)')?.focus();
+  }, [popup.shown]);
   async function pick(files: FileList | null) {
     if (!files?.length) return;
     const room = MAX_ATTACHMENTS - count;

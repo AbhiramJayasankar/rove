@@ -15,6 +15,8 @@ export function usePopover({
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
+  // Placed on screen. Until then the panel is hidden, and focus() on it or in it does nothing.
+  const [placed, setPlaced] = useState(false);
   const [style, setStyle] = useState<CSSProperties>({
     position: "fixed",
     visibility: "hidden",
@@ -24,7 +26,7 @@ export function usePopover({
     if (restoreFocus) trigger.current?.focus();
   }
   useLayoutEffect(() => {
-    if (!open) return;
+    if (!open) return setPlaced(false);
     const place = () => {
       const rect = trigger.current?.getBoundingClientRect();
       if (!rect) return;
@@ -51,6 +53,7 @@ export function usePopover({
       });
     };
     place();
+    setPlaced(true);
     window.addEventListener("resize", place);
     window.addEventListener("scroll", place, true);
     return () => {
@@ -100,5 +103,7 @@ export function usePopover({
       document.removeEventListener("focusin", focus);
     };
   }, [open]);
-  return { trigger, panel, open, setOpen, close, style };
+  /** True once the open panel is on screen: the moment to move focus into it. */
+  const shown = open && placed;
+  return { trigger, panel, open, setOpen, close, style, shown };
 }
