@@ -2,6 +2,11 @@
 
 Rove follows [semantic versioning](https://semver.org). The version lives in `package.json`; the build copies it into the extension manifest and the app.
 
+## 2.21.0 - 2026-12-27
+
+### Added
+- **Cache hits and misses for every step.** Each reply in the list of actions and in the trace shows how much of its input came from the service's cache. When the service read something again that this chat had already sent, that amount stands beside it in color, so you see exactly where a miss happened. New text is not counted as a miss, nor is the rounding of services that keep a chat in blocks; hover to see both numbers.
+
 ## 2.20.0 - 2026-12-27
 
 ### Added

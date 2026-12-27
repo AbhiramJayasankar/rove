@@ -53,8 +53,20 @@
   color: var(--muted);
   margin-bottom: 6px;
 }
+.step-heading > span {
+  flex: none;
+}
+@media (max-width: 440px) {
+  .step-heading .step-speed {
+    display: none;
+  }
+}
 .step-heading strong {
   flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--ink);
   font-size: 12px;
   font-weight: 500;

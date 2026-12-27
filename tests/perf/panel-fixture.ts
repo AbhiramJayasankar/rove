@@ -87,7 +87,7 @@ export function chat(id: string, options: { turns: number; steps: number; shots:
       const call = kinds[step % 4];
       add("model_response", {
         message: { role: "assistant", reasoning_content: `${words(step, 60)}.\n\n${words(step + 9, 40)}.`, content: step % 3 ? null : `${words(step, 16)}, so I will *${words(step, 3)}* next.`, tool_calls: [{ id: callId, type: "function", function: { name: call.name, arguments: JSON.stringify(call.args) } }] },
-        usage: { prompt_tokens: tokens, completion_tokens: 160 + (step % 7) * 12, prompt_tokens_details: { cached_tokens: Math.floor(tokens * 0.96) } }, durationMs: 1500 + (step % 9) * 130, requestId: `req_${step}`, step, attempt: 1,
+        usage: { prompt_tokens: tokens, completion_tokens: 160 + (step % 7) * 12, prompt_tokens_details: { cached_tokens: Math.floor(tokens * (step % 7 === 3 ? 0.4 : 0.96)) } }, durationMs: 1500 + (step % 9) * 130, requestId: `req_${step}`, step, attempt: 1,
       });
       add("tool_call", { callId, name: call.name, args: call.args });
       // Pictures are spread evenly over the steps.

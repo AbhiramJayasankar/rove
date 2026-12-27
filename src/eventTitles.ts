@@ -126,6 +126,25 @@ export function tookText(ms: number): string {
   return `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
 }
 
+/** A share as a percentage, rounded down, so that 100% means all of it. */
+export const percentText = (share: number) => `${(Math.floor(share * 1000 + 1e-9) / 10).toLocaleString(undefined, { minimumFractionDigits: 1 })}%`;
+/** How a request used the service's cache. */
+export type CacheUse = {
+  input: number;
+  cached: number;
+  /** Tokens the service had been sent before in this chat, or written itself, and read again: a miss. The rest of what
+   *  it did not have cached was new. Undefined when there is nothing to compare with, as after compacting. */
+  again?: number;
+};
+/** Tokens read again that the service could have had cached. Services keep a chat in blocks, of 128 or 512 tokens for
+ *  example, and never have the last, unfilled one: a rest smaller than a block is no miss. What a service reports is a
+ *  multiple of its block. */
+export function missed({ cached, again = 0 }: CacheUse): number {
+  let block = 128;
+  while (cached > 0 && block < 2048 && cached % (block * 2) === 0) block *= 2;
+  return again >= block ? again : 0;
+}
+
 /** What the rest of the chat says about one event. */
 export type Facts = Known & {
   /** The tool call it is, or belongs to. */
@@ -133,6 +152,8 @@ export type Facts = Known & {
   failed?: boolean;
   /** How long the call, or the request to the model, took. */
   ms?: number;
+  /** For a request to the model, when the service says what it had cached. */
+  cache?: CacheUse;
 };
 const NOTHING: Facts = {};
 const at = (event: RunEvent) => Date.parse(event.time);
@@ -158,6 +179,8 @@ export class EventFacts {
   private requests = new Map<string, RunEvent>();
   private asked?: RunEvent;
   private waited = 0;
+  /** Tokens the service holds after its last reply: that request and the reply. */
+  private held?: number;
 
   of(event: RunEvent): Facts {
     return this.facts.get(event.id) ?? NOTHING;
@@ -172,10 +195,17 @@ export class EventFacts {
       this.requests = new Map();
       this.asked = undefined;
       this.waited = 0;
+      this.held = undefined;
     }
     for (let i = goesOn ? known : 0; i < events.length; i++) this.add(events[i]);
     this.events = events;
     return this;
+  }
+  private cacheOf(usage: any, compare: boolean): { cache?: CacheUse } {
+    const input = Number(usage?.prompt_tokens ?? usage?.input_tokens);
+    const cached = usage?.prompt_tokens_details?.cached_tokens ?? usage?.input_tokens_details?.cached_tokens;
+    if (!(input > 0) || typeof cached !== "number") return {};
+    return { cache: { input, cached: Math.min(cached, input), ...(compare && this.held ? { again: Math.max(0, Math.min(this.held, input) - cached) } : {}) } };
   }
   private set(event: RunEvent, facts: Facts) {
     this.facts.set(event.id, { ...this.facts.get(event.id), ...facts });
@@ -224,14 +254,22 @@ export class EventFacts {
       case "model_error": {
         const from = this.requests.get(request);
         const ms = data.durationMs ?? (from ? at(event) - at(from) : undefined);
-        this.set(event, { ms, ...(event.type === "model_error" ? { failed: true } : {}) });
+        this.set(event, { ms, ...(event.type === "model_error" ? { failed: true } : this.cacheOf(data.usage, true)) });
+        if (event.type === "model_response" && data.usage) {
+          const { usage } = data;
+          // Hidden reasoning is often not sent back, so it does not count as something the service should still have.
+          this.held = (Number(usage.prompt_tokens ?? usage.input_tokens) || 0) + (Number(usage.completion_tokens ?? usage.output_tokens) || 0)
+            - (Number(usage.completion_tokens_details?.reasoning_tokens ?? usage.output_tokens_details?.reasoning_tokens) || 0);
+        }
         if (from) this.set(from, { ms });
         break;
       }
       case "answer_check":
       case "context_compacted":
       case "summary_unused":
-        this.set(event, { ms: data.durationMs });
+        this.set(event, { ms: data.durationMs, ...this.cacheOf(data.usage, event.type === "answer_check" && !!data.inChat) });
+        // What follows a compacted chat is a new start.
+        if (event.type === "context_compacted") this.held = undefined;
         break;
     }
   }

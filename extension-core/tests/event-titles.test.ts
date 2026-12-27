@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RunEvent } from "../../shared/types";
-import { chosenActions, EventFacts, eventTitle, tookText, toolTitle } from "../../src/eventTitles";
+import { chosenActions, EventFacts, eventTitle, missed, percentText, tookText, toolTitle } from "../../src/eventTitles";
 import { stepsOf } from "../../src/ExecutionLog";
 
 const say = (text: string, vars: Record<string, string | number> = {}) => text.replace(/\{(\w+)\}/g, (_m, key) => String(vars[key]));
@@ -74,6 +74,36 @@ describe("titles of what Rove did", () => {
       expect(eventTitle(event(type, 0, {}), {}, say).length, type).toBeGreaterThanOrEqual(0);
     expect(eventTitle(event("brand_new_event", 0, null), {}, say)).toBe("Brand new event");
     expect(toolTitle("browser_fill_form", { fields: [null] }, say)).toBe("Fill 1 field");
+  });
+  it("show for each reply what came from the cache, and what was read again", () => {
+    const reply = (step: number, prompt_tokens: number, cached_tokens: number | undefined, completion_tokens = 100, reasoning_tokens = 0) =>
+      event("model_response", step * 1000, { step, attempt: 1, usage: { prompt_tokens, completion_tokens, ...(cached_tokens == null ? {} : { prompt_tokens_details: { cached_tokens } }), completion_tokens_details: { reasoning_tokens } } });
+    const list = [
+      reply(1, 3000, 0),
+      reply(2, 5000, 3100), // 1,900 new, nothing read again
+      reply(3, 6000, 1000), // 5,100 were there; 4,100 read again
+      event("answer_check", 3500, { verdict: "pass", inChat: true, usage: { prompt_tokens: 6500, prompt_tokens_details: { cached_tokens: 6100 } } }),
+      event("context_compacted", 4000, { usage: { prompt_tokens: 6400, prompt_tokens_details: { cached_tokens: 6100 } } }),
+      reply(5, 2000, 0), // a new start
+      reply(6, 2500, 2000, 900, 800),
+      reply(7, 3000, 2600), // the 800 of reasoning were not sent back
+      reply(8, 3500, undefined),
+    ];
+    const about = new EventFacts().read(list);
+    expect(list.map((item) => about.of(item).cache?.again)).toEqual([undefined, 0, 4100, 0, undefined, undefined, 100, 0, undefined]);
+    expect(about.of(list[2]).cache).toEqual({ input: 6000, cached: 1000, again: 4100 });
+    expect(about.of(list[8]).cache).toBeUndefined();
+    expect([0.9999, 0.29, 1].map(percentText)).toEqual(["99.9%", "29.0%", "100.0%"]);
+  });
+  it("do not call the last, unfilled block of a service's cache a miss", () => {
+    const miss = (cached: number, again: number) => missed({ input: 60_000, cached, again });
+    expect(miss(9728, 509)).toBe(0); // blocks of 512
+    expect(miss(9728, 700)).toBe(700);
+    expect(miss(1920, 120)).toBe(0); // blocks of 128
+    expect(miss(13_544, 135)).toBe(135); // no blocks: the server counts every token
+    expect(miss(13_544, 40)).toBe(0);
+    expect(miss(0, 5000)).toBe(5000);
+    expect(missed({ input: 100, cached: 0 })).toBe(0);
   });
   it("write durations people can read", () => {
     expect([0, 40, 1300, 21_000, 125_000].map(tookText)).toEqual(["0 ms", "40 ms", "1.3 s", "21.0 s", "2 min 5 s"]);

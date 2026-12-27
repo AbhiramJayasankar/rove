@@ -704,5 +704,10 @@ const zhTW: Record<string, string> = {
   "You: {name}": "您：{name}",
   "Your reply: {name}": "您的回覆：{name}",
   "Tool": "工具",
+  "{percent} cached": "{percent} 來自快取",
+  "{n} re-read": "重讀 {n}",
+  "{n} of {m} input tokens came from the cache.": "{m} 個輸入 token 中有 {n} 個來自快取。",
+  "{n} were new.": "{n} 個是新的。",
+  "{n} had been sent before and were read again.": "{n} 個之前已傳送過，又被重新讀取。",
 };
 export default zhTW;

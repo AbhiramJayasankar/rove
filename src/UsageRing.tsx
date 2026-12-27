@@ -5,10 +5,9 @@ import { chatUsage } from "../shared/usage";
 import { tokenCount } from "./ModelPicker";
 import { usePopover } from "./Popover";
 import { speedText } from "./ui";
+import { percentText } from "./eventTitles";
 import { useT } from "./i18n";
 const format = (value: number) => value.toLocaleString();
-/** Rounded down, so that 100% means all of it. */
-const hitRate = (share: number) => `${(Math.floor(share * 1000) / 10).toLocaleString(undefined, { minimumFractionDigits: 1 })}%`;
 export default memo(function UsageRing({
   run,
   model,
@@ -112,7 +111,7 @@ export default memo(function UsageRing({
               {usage.cacheHitRate != null && (
                 <>
                   <dt>{t("Cache hit rate")}</dt>
-                  <dd>{hitRate(usage.cacheHitRate)}</dd>
+                  <dd>{percentText(usage.cacheHitRate)}</dd>
                 </>
               )}
               {usage.reasoning > 0 && (

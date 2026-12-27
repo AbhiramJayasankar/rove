@@ -704,5 +704,10 @@ const zhCN: Record<string, string> = {
   "You: {name}": "您：{name}",
   "Your reply: {name}": "您的回复：{name}",
   "Tool": "工具",
+  "{percent} cached": "{percent} 来自缓存",
+  "{n} re-read": "重读 {n}",
+  "{n} of {m} input tokens came from the cache.": "{m} 个输入 token 中有 {n} 个来自缓存。",
+  "{n} were new.": "{n} 个是新的。",
+  "{n} had been sent before and were read again.": "{n} 个之前已发送过，又被重新读取。",
 };
 export default zhCN;
