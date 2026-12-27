@@ -331,7 +331,7 @@ test("composer exposes model names, custom reasoning controls, approvals, trace,
     ui
       .locator(".trace-event[open]")
       .filter({
-        has: ui.locator("summary > span", { hasText: /^model request$/ }),
+        has: ui.locator("summary > span", { hasText: /^Request 1 to the model$/ }),
       })
       .first(),
   ).toContainText('"messages"');
@@ -339,7 +339,7 @@ test("composer exposes model names, custom reasoning controls, approvals, trace,
     ui
       .locator(".trace-event[open]")
       .filter({
-        has: ui.locator("summary > span", { hasText: /^model response$/ }),
+        has: ui.locator("summary > span", { hasText: /^Model (chose|answered)/ }),
       })
       .first(),
   ).toContainText("reasoning_content");

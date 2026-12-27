@@ -2,6 +2,20 @@ const e=`# Changelog
 
 Rove follows [semantic versioning](https://semver.org). The version lives in \`package.json\`; the build copies it into the extension manifest and the app.
 
+## 2.20.0 - 2026-12-27
+
+### Added
+- **Cache hit rate in the context menu.** The ring next to the message box now shows how much of a chat's input the service read from its cache.
+- **Clear titles for everything Rove did, and how long it took.** The trace and the list of actions name the button, field, page or search, for example *Click "Add to cart"* or *Read page: Amazon.in*, with the tool's own name beside it. Next to the title is the time the tool or the model needed, without the time spent waiting for your approval. This works for older chats too, and the trace filter finds these titles.
+
+### Changed
+- **More of each chat comes from the service's cache.** Services that run on many machines are told which requests belong to the same chat, so they reach the machine that has already read it. Rove does this only where the service documents it: OpenRouter, OpenAI, Azure OpenAI, xAI, Fireworks, Together, Cerebras, Mistral, Moonshot and DeepInfra. What is sent is the chat's own random ID.
+- **The check of a finished answer is asked at the end of the chat,** which the service has already read, instead of in a separate request that it reads from the start. In very long chats, where that would cost more, it stays separate.
+- Qwen models on OpenRouter get the cache marks they need to reuse a chat.
+
+### Fixed
+- Cached tokens are now counted for services that report them under other names.
+
 ## 2.19.6 - 2026-12-27
 
 ### Changed

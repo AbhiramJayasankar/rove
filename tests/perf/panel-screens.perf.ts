@@ -185,9 +185,9 @@ test("every screen", async () => {
     await button("Trace").click();
     await expect(ui.locator(".trace-event").first()).toBeVisible();
     await tall("rich-chat-trace", 5000);
-    await ui.locator(".trace-event", { hasText: "screenshot" }).first().locator("summary").click();
+    await ui.locator(".trace-event", { hasText: "Picture of" }).first().locator("summary").click();
     await expect(ui.locator(".trace-screenshot")).toBeVisible();
-    await ui.locator(".trace-event", { hasText: "tool call" }).first().locator("summary").click();
+    await ui.locator(".trace-event", { has: ui.locator(".tool-name") }).first().locator("summary").click();
     await tall("rich-chat-trace-open", 6500);
     await ui.getByRole("textbox", { name: "Search trace" }).fill("desk");
     await shot("rich-chat-trace-filter");

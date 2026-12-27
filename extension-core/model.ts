@@ -31,21 +31,57 @@ export function completionUrl(baseUrl: string): string {
   return url.href;
 }
 
+const at = (endpoint: string, ...hosts: string[]) => {
+  const host = new URL(endpoint).hostname;
+  return hosts.some((name) => host === name || host.endsWith(`.${name}`));
+};
 /** Most services reuse the unchanged start of a chat by themselves. Claude models do so only when asked;
  *  without it, every step pays for the whole chat again. OpenRouter passes this on to Anthropic. */
 export function cacheHint(endpoint: string, model: string): Record<string, unknown> {
-  const host = new URL(endpoint).hostname;
-  return (host === "openrouter.ai" || host.endsWith(".openrouter.ai")) && /^~?anthropic\//.test(model)
-    ? { cache_control: { type: "ephemeral" } }
-    : {};
+  return at(endpoint, "openrouter.ai") && /^~?anthropic\//.test(model) ? { cache_control: { type: "ephemeral" } } : {};
 }
-/** OpenCode Go and Zen reject requests without a per-conversation session ID, which they use to
- * route and cache prompts. Other providers never receive it. */
-export function sessionHeaders(endpoint: string, session?: string): Record<string, string> {
-  const host = new URL(endpoint).hostname;
-  return session && (host === "opencode.ai" || host.endsWith(".opencode.ai"))
-    ? { "x-opencode-session": session }
-    : {};
+/** Qwen models on OpenRouter reuse a chat only up to a mark in the messages: one goes on the system message and one on
+ *  the newest text. A mark is not part of what is compared, so it may move on with each request. */
+export function markForCache(endpoint: string, model: string, messages: any[]): any[] {
+  if (!at(endpoint, "openrouter.ai") || !/^~?(?:qwen|alibaba)\//.test(model)) return messages;
+  const marked = [...messages];
+  const mark = (index: number) => {
+    const { content } = marked[index];
+    const parts = typeof content === "string" ? [{ type: "text", text: content }] : [...content];
+    const last = parts.findLastIndex((part) => part?.type === "text" && part.text);
+    if (last < 0) return;
+    parts[last] = { ...parts[last], cache_control: { type: "ephemeral" } };
+    marked[index] = { ...marked[index], content: parts };
+  };
+  const holdsText = (message: any) =>
+    message.role !== "assistant" && (typeof message.content === "string" ? !!message.content : Array.isArray(message.content) && message.content.some((part: any) => part?.type === "text" && part.text));
+  const newest = messages.findLastIndex(holdsText);
+  if (messages[0]?.role === "system" && holdsText(messages[0])) mark(0);
+  if (newest > 0) mark(newest);
+  return marked;
+}
+/**
+ * A service that runs on many machines keeps what it has read of a chat on the one that read it. These services send a
+ * chat back there when its requests carry the same ID (a random one, the chat's own in Rove). Each one documents its
+ * own name for it, and a service that documents none gets none: some refuse fields they do not know.
+ * OpenCode also refuses requests without one.
+ */
+export function chatIdentity(endpoint: string, session?: string): { headers: Record<string, string>; body: Record<string, string> } {
+  const headers: Record<string, string> = {}, body: Record<string, string> = {};
+  if (!session) return { headers, body };
+  if (at(endpoint, "opencode.ai")) headers["x-opencode-session"] = session;
+  else if (at(endpoint, "openrouter.ai")) body.session_id = session;
+  else if (at(endpoint, "x.ai")) headers["x-grok-conv-id"] = session;
+  else if (at(endpoint, "fireworks.ai")) headers["x-session-affinity"] = session;
+  else if (at(endpoint, "api.openai.com", "openai.azure.com", "together.ai", "together.xyz", "cerebras.ai", "mistral.ai", "moonshot.ai", "moonshot.cn", "kimi.com", "deepinfra.com"))
+    body.prompt_cache_key = session.slice(0, 64);
+  return { headers, body };
+}
+/** Services report what they read from their cache under different names: kept under OpenAI's, which all of Rove reads. */
+export function withCachedTokens(usage: any): any {
+  if (!usage || typeof usage !== "object" || usage.prompt_tokens_details?.cached_tokens != null || usage.input_tokens_details?.cached_tokens != null) return usage;
+  const cached = usage.prompt_cache_hit_tokens ?? usage.cached_tokens ?? usage.cache_read_input_tokens;
+  return typeof cached === "number" ? { ...usage, prompt_tokens_details: { ...usage.prompt_tokens_details, cached_tokens: cached } } : usage;
 }
 function redact(value: string, key: string): string {
   return key ? value.split(key).join("[REDACTED]") : value;
@@ -416,6 +452,7 @@ export async function complete(
   // Vertex AI in express mode takes an API key but only Gemini's own request format.
   const vertex = isVertexExpress(settings.baseUrl);
   const endpoint = vertex ? vertexStreamUrl(settings.baseUrl, settings.model) : completionUrl(settings.baseUrl);
+  const identity = vertex ? chatIdentity(endpoint) : chatIdentity(endpoint, session);
   let response: Response;
   // The limit is how long the endpoint may stay silent, not the total time: a long
   // reasoning stream that keeps producing output must not be cut off mid-answer.
@@ -444,12 +481,12 @@ export async function complete(
       headers: {
         "Content-Type": "application/json",
         ...(apiKey ? (vertex ? { "x-goog-api-key": apiKey } : { Authorization: `Bearer ${apiKey}` }) : {}),
-        ...sessionHeaders(endpoint, session),
+        ...identity.headers,
       },
       body: vertex ? JSON.stringify({
         ...toGeminiRequest(sendable(messages), tools),
         generationConfig: geminiGenerationConfig(settings.model, generationOptions(settings, model)),
-      }) : requestBody(settings.model, sendable(messages), {
+      }) : requestBody(settings.model, markForCache(endpoint, settings.model, sendable(messages)), {
         stream: settings.stream,
         ...generationOptions(settings, model),
         ...(settings.stream &&
@@ -458,6 +495,7 @@ export async function complete(
           ? { stream_options: { include_usage: true } }
           : {}),
         ...cacheHint(endpoint, settings.model),
+        ...identity.body,
         ...(tools.length
           ? {
               tools: tools.map(({ name, description, parameters }) => ({
@@ -593,7 +631,7 @@ export async function complete(
         : {}),
       ...(message.refusal != null ? { refusal: message.refusal } : {}),
     },
-    ...(data.usage ? { usage: data.usage } : {}),
+    ...(data.usage ? { usage: withCachedTokens(data.usage) } : {}),
     requestId: response.headers.get("x-request-id") || data.id,
   };
   }

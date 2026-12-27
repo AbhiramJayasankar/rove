@@ -24,7 +24,7 @@ import { attachmentParts, conversationHistory, messageDelta } from "./conversati
 import { BUILTIN_TOOLS, executeTool, getTools, isToolRisky } from "./tools";
 import { getModelTools, resolveCall } from "./surface";
 import { injectionWarning, ProgressTracker } from "./guards";
-import { checkFeedback, checkRequest, evidenceOf, parseVerdict } from "./verify";
+import { checkFeedback, checkInChat, checkRequest, evidenceOf, parseVerdict } from "./verify";
 import { hostOf, ruleFor } from "../shared/siteRules";
 import { MAX_STEP_LIMIT } from "../shared/defaults";
 import type { RunActivity } from "./report";
@@ -251,6 +251,8 @@ const worthIt = (messages: any[], range: { start: number; end: number }, ratio: 
 const ratioOf = (policy: ContextPolicy) => Math.max(MIN_TOKEN_RATIO, policy.tokenRatio || 1);
 const budgetOf = (settings: Settings, policy: ContextPolicy) =>
   Math.min(inputCeiling(settings.contextWindow), policy.inputBudget || Infinity, policy.maxInputTokens || Infinity);
+/** About what a token read from a cache costs beside a fresh one. */
+const CACHED_SHARE = 0.1;
 const modelKey = (settings: Settings) => `${settings.baseUrl}\0${settings.model}`;
 /** Whether the model still has that screenshot's picture. */
 const stillShown = (messages: any[], id: number) =>
@@ -996,25 +998,33 @@ export class AgentEngine {
       return "Rove could not check whether the site marks this action consequential";
     }
   }
-  private async checkAnswer(active: Active, settings: Settings, modelInfo: ModelInfo | null, messages: any[], answer: string) {
+  private async checkAnswer(active: Active, settings: Settings, modelInfo: ModelInfo | null, messages: any[], answer: string, tools: ToolDefinition[], used: number) {
     const signal = active.controller.signal;
     const started = Date.now();
+    let usage: any;
     try {
-      const image = settings.vision ? active.newestImage?.data : undefined;
-      await this.checkpoint(active);
-      const response = await complete(
-        { ...settings, stream: false, maxOutputTokens: Math.min(settings.maxOutputTokens, 1500) },
-        active.apiKey,
-        checkRequest(active.message, answer, evidenceOf(wholeSnapshots(messages)), image),
-        [],
-        signal,
-        undefined,
-        modelInfo,
-        active.run.id,
-      );
-      signal.throwIfAborted();
-      const verdict = parseVerdict(response.message?.content);
-      this.event(active, "answer_check", { ...verdict, usage: response.usage, durationMs: Date.now() - started });
+      const image = settings.vision ? active.newestImage : undefined;
+      const evidence = evidenceOf(wholeSnapshots(messages));
+      const ask = async (request: any[], withTools: ToolDefinition[]) => {
+        await this.checkpoint(active);
+        const response = await complete(
+          { ...settings, stream: false, maxOutputTokens: Math.min(settings.maxOutputTokens, 1500) },
+          active.apiKey, request, withTools, signal, undefined, modelInfo, active.run.id,
+        );
+        signal.throwIfAborted();
+        usage = addUsage(usage, response.usage);
+        return parseVerdict(response.message?.content);
+      };
+      const apart = checkRequest(active.message, answer, evidence, image?.data);
+      // At the end of the chat, which the service has in its cache, unless the chat is so long that even reading it from
+      // there costs more than a request with only the evidence. A model on the user's own computer often holds one
+      // chat at a time: another request would make it read this one again for the user's next message.
+      const inChat = used > 0 && (isLocalEndpoint(settings.baseUrl) || used * CACHED_SHARE <= estimateTokens(apart)) &&
+        used + 2048 + 1500 <= settings.contextWindow;
+      let verdict = inChat ? await ask([...messages, checkInChat(image && !stillShown(messages, image.eventId) ? image.data : undefined)], tools) : undefined;
+      // No verdict there, for example because the model went on with the task: ask apart after all.
+      if (!verdict || (verdict.verdict === "unclear" && inChat)) verdict = await ask(apart, []);
+      this.event(active, "answer_check", { ...verdict, usage, ...(inChat ? { inChat } : {}), durationMs: Date.now() - started });
       return verdict;
     } catch (error) {
       if (signal.aborted || error instanceof CheckpointError) throw error;
@@ -1227,6 +1237,7 @@ export class AgentEngine {
       const captureArgs = {
         ...(active.selectedTab ? { tabId: active.selectedTab } : {}),
       };
+      const began = Date.now();
       try {
         const capture = await transport.execute(
           "browser_screenshot",
@@ -1253,6 +1264,7 @@ export class AgentEngine {
           callId: callId,
           result: held ? { withheld: true, site: held } : traceValue(withoutImage(capture)),
           ...(same !== undefined ? { sameAs: same } : {}),
+          durationMs: Date.now() - began,
         });
         if (same === undefined && capturedImage) {
           const screenshotEvent = this.event(active, "screenshot", {
@@ -1574,7 +1586,7 @@ export class AgentEngine {
           const unfinished = active.plan?.some((item) => item.status !== "done");
           if (acted && (doubt || unfinished || acted > MANY_ACTIONS) && settings.checkAnswers !== false && answerChecks < 1 && step + 1 < endStep) {
             answerChecks++;
-            const verdict = await this.checkAnswer(active, settings, modelInfo, messages, String(message.content));
+            const verdict = await this.checkAnswer(active, settings, modelInfo, messages, String(message.content), tools, Number(response.usage?.prompt_tokens) || 0);
             if (verdict?.verdict === "fail") {
               messages.push({ role: "user", content: checkFeedback(verdict.reason) });
               continue;

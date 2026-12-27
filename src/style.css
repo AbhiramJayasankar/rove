@@ -490,8 +490,37 @@ input:focus-visible + .switch {
   color: var(--muted);
   padding: 8px 0;
 }
-.tool-activity-summary > span {
-  flex: 1;
+.tool-title,
+.trace-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.took {
+  flex: none;
+  color: var(--muted);
+  font-size: 11px;
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+}
+.tool-name {
+  flex: none;
+  margin-left: auto;
+  padding: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 400;
+}
+.trace-event summary time {
+  flex: none;
+  margin-left: auto;
+}
+.trace-event summary .tool-name + time {
+  margin-left: 0;
 }
 .tool-activity pre {
   background: var(--subtle);
@@ -1146,4 +1175,14 @@ input:focus-visible + .switch {
 }
 .back-to-chat:hover {
   background: var(--accent-soft);
+}
+/* The title says what was done: in a narrow panel it needs the room more than the tool's own name. */
+@media (max-width: 440px) {
+  .tool-name {
+    display: none;
+  }
+  .tool-activity-summary > svg:last-child,
+  .trace-event summary .tool-name + time {
+    margin-left: auto;
+  }
 }

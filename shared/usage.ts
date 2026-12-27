@@ -57,6 +57,7 @@ export function chatUsage(events: RunEvent[], fallback?: ModelInfo | null, basel
     input = 0,
     output = 0,
     cached = 0,
+    cacheInput = 0,
     reasoning = 0,
     cost = 0,
     responses = 0,
@@ -82,11 +83,13 @@ export function chatUsage(events: RunEvent[], fallback?: ModelInfo | null, basel
       output += outTokens;
       outputReports++;
     }
-    cached +=
-      number(
-        usage?.prompt_tokens_details?.cached_tokens ??
-          usage?.input_tokens_details?.cached_tokens,
-      ) || 0;
+    const fromCache = number(
+      usage?.prompt_tokens_details?.cached_tokens ??
+        usage?.input_tokens_details?.cached_tokens,
+    );
+    cached += fromCache || 0;
+    // Only requests that say how much came from the cache count toward its hit rate.
+    if (fromCache != null) cacheInput += inTokens ?? 0;
     reasoning +=
       number(
         usage?.completion_tokens_details?.reasoning_tokens ??
@@ -127,6 +130,8 @@ export function chatUsage(events: RunEvent[], fallback?: ModelInfo | null, basel
     input,
     output,
     cached,
+    /** Share of the input that the service read from its cache, 0 to 1. Undefined when it does not say. */
+    cacheHitRate: cacheInput > 0 ? Math.min(1, cached / cacheInput) : undefined,
     reasoning,
     cost: costReports === requests ? cost : undefined,
     requests,

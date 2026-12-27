@@ -2,6 +2,7 @@ import { test, expect, type BrowserContext, type Page } from "@playwright/test";
 import { DEEP, LONG, LONG_END, ORIGIN, SHORT, chat, launch, rpc, savedChats, startServer } from "../perf/panel-fixture";
 import { joinEnd, shareTools } from "../../src/events";
 import { lazy } from "../../src/lazy";
+import { EventFacts, eventTitle } from "../../src/eventTitles";
 
 // Long chats and traces are put on the page a part at a time (src/Conversation.tsx, src/ExecutionLog.tsx).
 // These check that the parts add up: everything is there, in order, and the view stays where it was.
@@ -98,8 +99,9 @@ test("a trace has its full height at once and every record in the end", async ()
   const times = await ui.locator(".trace-event time").allTextContents();
   expect(times).toHaveLength(2000);
   const events = (await rpc(probe, `/api/runs/${DEEP}?compact=1`)).events;
-  const kinds = await ui.locator(".trace-event summary > span").allTextContents();
-  expect(kinds).toEqual(events.map((event: any) => event.type.replaceAll("_", " ")));
+  const kinds = await ui.locator(".trace-event .trace-title").allTextContents();
+  const about = new EventFacts().read(events);
+  expect(kinds).toEqual(events.map((event: any) => eventTitle(event, about.of(event))));
   await ui.getByRole("textbox", { name: "Search trace" }).fill("req_3\"");
   await expect(ui.locator(".trace-event")).toHaveCount(1);
   await ui.getByRole("textbox", { name: "Search trace" }).fill("");

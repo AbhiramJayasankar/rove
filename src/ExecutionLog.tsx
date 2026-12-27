@@ -17,6 +17,7 @@ import { tokenCount } from "./ModelPicker";
 import { useT } from "./i18n";
 import { RunImage } from "./RunImage";
 import { useFill } from "./fill";
+import { chosenActions, EventFacts, eventTitle, tookText, type Facts } from "./eventTitles";
 
 function reasoningText(message: any): string {
   const parts = [message?.reasoning_content, message?.reasoning];
@@ -35,6 +36,7 @@ type Call = {
   /** For ask_user: what Rove asked, and the reply. */
   question?: RunEvent;
   answer?: RunEvent;
+  facts?: Facts;
 };
 /** One request to the model, and everything that followed until the next one. */
 type Step = {
@@ -47,7 +49,7 @@ type Step = {
 };
 const keyOf = (event: RunEvent) => `${event.data.step}:${event.data.attempt || 1}`;
 const sameCall = (a: Call, b: Call) =>
-  a.event === b.event && a.result === b.result && a.question === b.question && a.answer === b.answer;
+  a.event === b.event && a.result === b.result && a.question === b.question && a.answer === b.answer && a.facts === b.facts;
 const sameStep = (a: Step, b: Step) =>
   a.request === b.request &&
   a.response === b.response &&
@@ -59,7 +61,8 @@ const sameStep = (a: Step, b: Step) =>
 
 /** One pass over the events. A step that did not change keeps the object it had in `before`, so it
  *  does not render again. */
-export function stepsOf(events: RunEvent[], before: Step[]): Step[] {
+export function stepsOf(events: RunEvent[], before: Step[], about?: EventFacts): Step[] {
+  about?.read(events);
   const responses = new Map<string, RunEvent>();
   const rejections = new Map<string, RunEvent>();
   const deltas = new Map<string, RunEvent[]>();
@@ -68,7 +71,7 @@ export function stepsOf(events: RunEvent[], before: Step[]): Step[] {
   for (const e of events) {
     switch (e.type) {
       case "model_request": steps.push({ request: e, streamed: [], calls: [] }); break;
-      case "tool_call": steps.at(-1)?.calls.push((call = { event: e })); break;
+      case "tool_call": steps.at(-1)?.calls.push((call = { event: e, facts: about?.of(e) })); break;
       case "tool_result": {
         const item = steps.at(-1)?.calls.findLast(c => c.event.data.callId === e.data.callId && !c.result);
         if (item) item.result = e;
@@ -187,7 +190,8 @@ function Steps({
   replyPending?: boolean;
 }) {
   const before = useRef<Step[]>([]);
-  const steps = useMemo(() => (before.current = stepsOf(events, before.current)), [events]);
+  const about = useRef(new EventFacts());
+  const steps = useMemo(() => (before.current = stepsOf(events, before.current, about.current)), [events]);
   // The list opens at its start. One that opens for a question goes straight to that, at the end.
   const missing = useFill(steps.length, FIRST_STEPS, questionId !== undefined);
   return (
@@ -239,7 +243,7 @@ const StepView = memo(function StepView({
         <strong>
           {response
             ? calls.length
-              ? t("Tools selected")
+              ? t("Model chose: {name}", { name: chosenActions(calls.map((call) => call.event.data), t) })
               : t("Response")
             : rejected
               ? t("Context adjusted")
@@ -247,11 +251,9 @@ const StepView = memo(function StepView({
                 ? t("Generating")
                 : t("Interrupted")}
         </strong>
-        <span>
-          {response?.data.durationMs
-            ? `${(response.data.durationMs / 1000).toFixed(1)}s`
-            : ""}
-        </span>
+        {response?.data.durationMs > 0 && (
+          <span title={t("Time the model took")}>{tookText(response!.data.durationMs)}</span>
+        )}
         {tokensPerSecond(response) != null && (
           <span title={t("Output speed")}>{t("{n} tok/s", { n: speedText(tokensPerSecond(response)!) })}</span>
         )}
@@ -306,6 +308,7 @@ const StepView = memo(function StepView({
                 key={call.event.id}
                 event={call.event}
                 result={call.result}
+                facts={call.facts}
                 working={running}
               />
             ),
@@ -339,13 +342,15 @@ export const TraceView = memo(function TraceView({
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState(false);
+  const facts = useRef(new EventFacts());
+  const about = useMemo(() => facts.current.read(events), [events]);
   const visible = useMemo(() => {
     if (!query) return events;
     const wanted = query.toLowerCase();
     return events.filter((e) =>
-      `${e.type} ${e.type === "screenshot" ? e.data.title || "" : json(e.data)}`.toLowerCase().includes(wanted),
+      `${e.type} ${eventTitle(e, about.of(e), t)} ${e.type === "screenshot" ? e.data.title || "" : json(e.data)}`.toLowerCase().includes(wanted),
     );
-  }, [events, query]);
+  }, [events, query, about, t]);
   return (
     <div className="trace-view">
       <div className="trace-controls">
@@ -405,7 +410,7 @@ export const TraceView = memo(function TraceView({
         </button>
       </div>
       {/* Another chat, and one whose events have just come, start anew: the records in view first. */}
-      <TraceList key={`${open}:${runId}:${events.length > 0}`} events={visible} expanded={open} runId={runId} scroller={scroller} follows={follows} />
+      <TraceList key={`${open}:${runId}:${events.length > 0}`} events={visible} about={about} expanded={open} runId={runId} scroller={scroller} follows={follows} />
     </div>
   );
 });
@@ -417,8 +422,9 @@ export function measuredTraceHeight(measured: number, height: number) { return m
 /** The records of a trace. Closed ones are all equally high, so those out of sight can start as empty
  *  space of the right size: the scrollbar and the view are right from the first frame, and the
  *  records follow, nearest first, while the page stays responsive. */
-function TraceList({ events, expanded, runId, scroller, follows }: {
+function TraceList({ events, about, expanded, runId, scroller, follows }: {
   events: RunEvent[];
+  about: EventFacts;
   expanded: boolean;
   runId?: string;
   scroller: RefObject<HTMLElement | null>;
@@ -481,7 +487,7 @@ function TraceList({ events, expanded, runId, scroller, follows }: {
   for (let from = 0; from < events.length; from += BLOCK) {
     const block = events.slice(from, from + BLOCK);
     if (missing.has(from / BLOCK)) rows.push(<div key={`space-${from}`} style={{ height: block.length * height }} />);
-    else for (const event of block) rows.push(<TraceRecord event={event} expanded={expanded} runId={runId} key={event.id} />);
+    else for (const event of block) rows.push(<TraceRecord event={event} facts={about.of(event)} expanded={expanded} runId={runId} key={event.id} />);
   }
   return <div ref={list}>{rows}</div>;
 }
@@ -518,23 +524,30 @@ function TraceBody({ event, runId }: { event: RunEvent; runId?: string }) {
 }
 const TraceRecord = memo(function TraceRecord({
   event,
+  facts,
   expanded,
   runId,
 }: {
   event: RunEvent;
+  facts: Facts;
   expanded: boolean;
   runId?: string;
 }) {
   // A closed record renders no body: a long trace would otherwise format every event's data.
   const [open, setOpen] = useState(expanded);
+  const t = useT();
+  const title = eventTitle(event, facts, t);
+  const tool = event.type.startsWith("tool_") && facts.call?.data.name;
   return (
     <details
-      className={`trace-event kind-${traceKind(event.type)}`}
+      className={`trace-event kind-${facts.failed ? "error" : traceKind(event.type)}`}
       open={open}
       onToggle={(e) => setOpen(e.currentTarget.open)}
     >
       <summary>
-        <span>{event.type.replaceAll("_", " ")}</span>
+        <span className="trace-title" title={title}>{title}</span>
+        {facts.ms != null && <i className="took">{tookText(facts.ms)}</i>}
+        {tool && <code className="tool-name">{tool}</code>}
         <time>{new Date(event.time).toLocaleTimeString()}</time>
       </summary>
       {open && <TraceBody event={event} runId={runId} />}

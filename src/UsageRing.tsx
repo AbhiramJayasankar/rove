@@ -7,6 +7,8 @@ import { usePopover } from "./Popover";
 import { speedText } from "./ui";
 import { useT } from "./i18n";
 const format = (value: number) => value.toLocaleString();
+/** Rounded down, so that 100% means all of it. */
+const hitRate = (share: number) => `${(Math.floor(share * 1000) / 10).toLocaleString(undefined, { minimumFractionDigits: 1 })}%`;
 export default memo(function UsageRing({
   run,
   model,
@@ -26,7 +28,7 @@ export default memo(function UsageRing({
 }) {
   const id = useId();
   const t = useT();
-  const popup = usePopover({ width: 270 });
+  const popup = usePopover({ width: 270, height: 520 });
   useEffect(() => {
     if (popup.open) popup.panel.current?.focus();
   }, [popup.open]);
@@ -105,6 +107,12 @@ export default memo(function UsageRing({
                 <>
                   <dt>{t("Cached input")}</dt>
                   <dd>{format(usage.cached)}</dd>
+                </>
+              )}
+              {usage.cacheHitRate != null && (
+                <>
+                  <dt>{t("Cache hit rate")}</dt>
+                  <dd>{hitRate(usage.cacheHitRate)}</dd>
                 </>
               )}
               {usage.reasoning > 0 && (
