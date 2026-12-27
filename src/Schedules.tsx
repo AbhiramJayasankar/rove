@@ -4,6 +4,7 @@ import type { Schedule, ScheduleRepeat } from "../extension-core/schedule";
 import type { AppState } from "../shared/types";
 import { api, json } from "./ui";
 import { useT } from "./i18n";
+import { radioKeyDown, radioTabIndex } from "./a11y";
 
 type Kind = ScheduleRepeat["kind"];
 type Draft = { id?: string; name: string; prompt: string; kind: Kind; at: string; time: string; days: number[]; hours: number; start: string; enabled: boolean };
@@ -163,9 +164,9 @@ export default function Schedules({ state, openRun }: { state: AppState; openRun
           </label>
           <div className="field">
             <span>{t("Repeat")}</span>
-            <div className="mode-switch repeat-switch" role="radiogroup" aria-label={t("Repeat")}>
-              {([["days", t("On days")], ["hours", t("Every few hours")], ["once", t("Once")]] as [Kind, string][]).map(([kind, label]) => (
-                <button type="button" role="radio" key={kind} aria-checked={draft.kind === kind} className={draft.kind === kind ? "selected" : ""} onClick={() => setDraft({ ...draft, kind })}>
+            <div className="mode-switch repeat-switch" role="radiogroup" aria-label={t("Repeat")} onKeyDown={radioKeyDown}>
+              {([["days", t("On days")], ["hours", t("Every few hours")], ["once", t("Once")]] as [Kind, string][]).map(([kind, label], index) => (
+                <button type="button" role="radio" key={kind} aria-checked={draft.kind === kind} tabIndex={radioTabIndex(draft.kind === kind, index, true)} className={draft.kind === kind ? "selected" : ""} onClick={() => setDraft({ ...draft, kind })}>
                   {label}
                 </button>
               ))}

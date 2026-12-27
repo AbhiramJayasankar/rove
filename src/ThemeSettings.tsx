@@ -3,6 +3,7 @@ import { Check } from "lucide-react";
 import { PALETTES, cssVariables } from "./palettes";
 import { themeTokens, type Appearance, type ModePreference } from "./theme";
 import { useT } from "./i18n";
+import { radioKeyDown, radioTabIndex } from "./a11y";
 
 const MODES: [ModePreference, string][] = [
   ["system", "Match Chrome"],
@@ -18,13 +19,14 @@ export default function ThemeSettings({ appearance }: { appearance: Appearance }
     <section className="theme-settings">
       <h2 className="settings-title">{t("Appearance")}</h2>
       <div className="panel theme-panel">
-        <div className="mode-switch" role="radiogroup" aria-label={t("Light or dark")}>
-          {MODES.map(([value, label]) => (
+        <div className="mode-switch" role="radiogroup" aria-label={t("Light or dark")} onKeyDown={radioKeyDown}>
+          {MODES.map(([value, label], index) => (
             <button
               type="button"
               role="radio"
               key={value}
               aria-checked={preference === value}
+              tabIndex={radioTabIndex(preference === value, index, MODES.some(([one]) => one === preference))}
               className={preference === value ? "selected" : ""}
               onClick={() => setPreference(value)}
             >
@@ -48,8 +50,8 @@ export default function ThemeSettings({ appearance }: { appearance: Appearance }
             <span className="switch" aria-hidden="true" />
           </label>
         </div>
-        <div className="theme-grid" role="radiogroup" aria-label={t("Theme")}>
-          {PALETTES.map((option) => {
+        <div className="theme-grid" role="radiogroup" aria-label={t("Theme")} onKeyDown={radioKeyDown}>
+          {PALETTES.map((option, index) => {
             const selected = option.id === palette;
             return (
               <button
@@ -57,6 +59,7 @@ export default function ThemeSettings({ appearance }: { appearance: Appearance }
                 role="radio"
                 key={option.id}
                 aria-checked={selected}
+                tabIndex={radioTabIndex(selected, index, PALETTES.some((one) => one.id === palette))}
                 aria-label={option.name}
                 className={`theme-swatch${selected ? " selected" : ""}`}
                 onClick={() => setPalette(option.id)}

@@ -181,6 +181,15 @@ const TurnView = memo(function TurnView({
   const status: RunRecord["status"] =
     runStatus ?? endedAs(events.findLast((event) => event.type === "status")?.data.status);
   const attachments = events.filter((event) => event.type === "attachment");
+  // Closing the editor (Escape, Cancel or Save) gives focus back to the button that opened it,
+  // instead of leaving the keyboard on the page itself.
+  const editButton = useRef<HTMLButtonElement>(null);
+  const wasEditing = useRef(editing);
+  useLayoutEffect(() => {
+    if (wasEditing.current && !editing && (!document.activeElement || document.activeElement === document.body))
+      editButton.current?.focus();
+    wasEditing.current = editing;
+  }, [editing]);
   // An answer that Rove's own check sent back, once a new one stands in its place: the user asked once.
   const replaced = useMemo(() => {
     const answers = events.filter((event) => event.type === "model_response" && !event.data.message?.tool_calls?.length && event.data.message?.content);
@@ -220,6 +229,7 @@ const TurnView = memo(function TurnView({
           <div className="message-meta">
             <CopyButton text={turn.prompt} />
             <button
+              ref={editButton}
               type="button"
               className="message-action"
               aria-label={t("Edit message")}
