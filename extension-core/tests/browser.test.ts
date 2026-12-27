@@ -93,7 +93,7 @@ describe("browser runtime primitives", () => {
       131072,
     );
     expect(catalogue.peek(settings, "credential-b")).toBeNull();
-    catalogue.learn(settings, "credential-a", 30000, 2);
+    catalogue.learn(settings, "credential-a", 30000);
     await catalogue.flush();
     expect(catalogue.peek(settings, "credential-a")?.workingInputBudget).toBe(
       30000,
@@ -104,7 +104,7 @@ describe("browser runtime primitives", () => {
     );
     const restored = new ModelCatalogue(storage);
     await restored.list(settings, "credential-a");
-    expect(restored.peek(settings, "credential-a")?.workingMaxImages).toBe(2);
+    expect(restored.peek(settings, "credential-a")?.workingInputBudget).toBe(30000);
     await restored.list(settings, "credential-b");
     expect(
       restored.peek(settings, "credential-b")?.workingInputBudget,

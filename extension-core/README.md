@@ -13,7 +13,7 @@ JSON Schema validation uses the interpreted `@cfworker/json-schema` validator so
 1. Call and await `catalogue.init()` during runtime initialization.
 2. `list(settings, key, refresh?, signal?)` and `resolve(settings, key, signal?)` fetch provider model metadata and establish the current credential identity.
 3. `peek(settings, key)` is synchronous. It returns cached model metadata only when that endpoint and credential match the current registered identity; otherwise it returns null until list/resolve completes.
-4. `learn(settings, key, inputBudget?, maxImages?)` and `reset(settings, key)` queue profile changes. Await `catalogue.flush()` before reporting a reset complete, at terminal run persistence, and when explicitly shutting down. Storage failures are observable through flush.
+4. `learn(settings, key, inputBudget?)` and `reset(settings, key)` queue profile changes. Await `catalogue.flush()` before reporting a reset complete, at terminal run persistence, and when explicitly shutting down. Storage failures are observable through flush.
 
 Only SHA-256 endpoint/credential identities are persisted with learned limits. Credentials and fetched model catalogues remain in worker memory. The runtime supplies authentication storage policy, IndexedDB journals, extension lifecycle management and the BrowserTransport implementation.
 

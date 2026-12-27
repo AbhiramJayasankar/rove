@@ -152,7 +152,7 @@ export default memo(function UsageRing({
               <div className="usage-compact">
                 <span>
                   {autoCompact
-                    ? t("Compacts automatically at {percent}% of the input budget.", { percent: 85 })
+                    ? t("Compacts automatically at {percent}% of the input budget.", { percent: 100 })
                     : t("Automatic compaction is off.")}
                 </span>
                 <button

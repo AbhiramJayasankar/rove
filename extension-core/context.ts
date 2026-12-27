@@ -1,10 +1,11 @@
 import type { Settings } from "../shared/types";
-import { SUMMARY_END } from "./compaction";
-import { finishedPictures, keepWhole, shortenNewSnapshots, wholeSnapshots } from "./observation";
+import { PLAN_NOTE, SUMMARY_END } from "./compaction";
+import { keepWhole, shortenNewSnapshots, wholeSnapshots } from "./observation";
+import { limitPictures, type PictureLimits } from "./pictures";
 
 // A provider-neutral estimate, not the model's tokenizer. Image cost is separate
 // from its base64 transport size. Actual prompt usage is logged by the provider.
-const IMAGE_TOKENS = 4096;
+const IMAGE_TOKENS = 1500;
 const replacer = (counter: { images: number }) => (_key: string, item: any) => {
   if (item?.type === "image_url") {
     counter.images++;
@@ -67,69 +68,37 @@ export function estimateConversation(messages: readonly unknown[], tools: unknow
 export const MIN_TOKEN_RATIO = 0.3;
 const ratioOf = (policy: { tokenRatio?: number }) => Math.max(MIN_TOKEN_RATIO, policy.tokenRatio || 1);
 
-const LEFT_OUT = "Left out: the page's text was read, and the page has changed since. Take a new screenshot if you need to see it.";
-const PICTURE = /^\[Rove screenshot \d+\]/;
-/** The newest picture of a conversation that was left out, by the message that says so. */
-const taken = new WeakMap<object, any[]>();
-/** Where the page looks again as in a picture that was left out, the agent only names that picture: send it after all. */
-function bringBack(messages: any[]) {
-  const newest = messages.findLastIndex((message) => message.role === "assistant");
-  for (let index = messages.length - 1; index > newest; index--) {
-    const { role, content } = messages[index];
-    const named = role === "user" && typeof content === "string" && /^(\[Rove screenshot \d+\]) (Automatic screenshot after \w+ \([^)]*\)): the page looks exactly as in that screenshot/.exec(content);
-    if (!named) continue;
-    const picture = taken.get(messages.findLast((message) => message.content === `${named[1]} ${LEFT_OUT}`) ?? messages);
-    if (picture) messages[index] = { role, content: [{ type: "text", text: `${named[1]} ${named[2]}${picture[0].text.slice(picture[0].text.indexOf("). ") + 1)}` }, ...picture.slice(1)] };
-  }
+/** The least of the window kept free for an answer, and for the summary that compaction writes. */
+export const RESERVE_TOKENS = 16000;
+const RESERVE_SHARE = 0.15;
+/** The fullest a chat gets before the model summarizes the earlier part: 15% of the window stays free, and at least
+ *  RESERVE_TOKENS unless the window is too small to give that up. */
+export const inputCeiling = (contextWindow: number) =>
+  contextWindow - Math.max(Math.floor(contextWindow * RESERVE_SHARE), contextWindow >= 2 * RESERVE_TOKENS ? RESERVE_TOKENS : 0);
+
+/** What a request may hold besides what the settings say: limits learned from the provider. */
+export type ContextPolicy = {
+  inputBudget?: number;
+  tokenRatio?: number;
+  maxInputTokens?: number;
+  pictures?: PictureLimits;
+};
+
+/** Gets new messages ready to be sent, in place, and returns how many pictures went. What was sent before stays as
+ *  it is, so that a provider can read it from its cache, unless the pictures pass a limit: then many go at once. */
+export function settle(messages: any[], pictures?: PictureLimits): number {
+  shortenNewSnapshots(messages);
+  return limitPictures(messages, pictures);
 }
-/** Makes the conversation ready to send, in place. What was sent before stays as it is, so that a
- *  provider can read it from its cache, except where a picture or a step has to go. */
+/** Makes the conversation ready to send, in place. Dropping the oldest steps is for when compaction is off or failed. */
 export function compactContext(
   messages: any[],
   settings: Settings,
   tools: unknown,
-  policy: {
-    inputBudget?: number;
-    tokenRatio?: number;
-    maxInputTokens?: number;
-  } = {},
+  policy: ContextPolicy = {},
 ) {
-  shortenNewSnapshots(messages);
-  let images = 0;
-  let removedImages = 0;
-  // A picture is finished with only a step or two after it was sent, so little that follows it has
-  // to be read again, and it no longer costs its 1,000 tokens and more in every later request.
-  const finished = finishedPictures(messages);
-  for (const index of finished) {
-    removedImages++;
-    const { content } = messages[index];
-    messages[index] = { ...messages[index], content: `${PICTURE.exec(content[0].text)![0]} ${LEFT_OUT}` };
-    if (index !== finished.at(-1)) continue;
-    for (const message of messages) taken.delete(message);
-    taken.set(messages[index], content);
-  }
-  bringBack(messages);
-  for (let index = messages.length - 1; index >= 1; index--) {
-    const message = messages[index];
-    if (!Array.isArray(message.content)) continue;
-    // Count newest parts first, including images attached to the original task.
-    // Replace only the pixels: prompts, file text and captions must survive.
-    // Messages are replaced, never edited, so recorded requests keep what they sent.
-    let content: any[] | undefined;
-    for (let part = message.content.length - 1; part >= 0; part--) {
-      if (message.content[part].type !== "image_url") continue;
-      if (++images <= settings.maxImages) continue;
-      removedImages++;
-      content ??= [...message.content];
-      content[part] = {
-        type: "text",
-        text: "[Older screenshot omitted; associated tool results remain above.]",
-      };
-    }
-    if (content) messages[index] = { ...message, content };
-  }
-  // Use the model's maximum output when it fits. For smaller context windows,
-  // reserve room for the task and newest complete tool group before admission.
+  const removedImages = settle(messages, policy.pictures);
+  // The task and the newest complete tool group must fit, even where they leave less room for the answer.
   const lastAssistant = messages.findLastIndex(
     (message) => message.role === "assistant",
   );
@@ -153,14 +122,10 @@ export function compactContext(
       estimateConversation(expandedEssential, tools),
     ) * ratioOf(policy),
   );
-  const reservedOutputTokens = Math.min(
-    settings.maxOutputTokens,
-    Math.max(256, settings.contextWindow - minimumInput - 2048),
-  );
   const budget = Math.max(
     1,
     Math.min(
-      settings.contextWindow - reservedOutputTokens - 2048,
+      Math.max(inputCeiling(settings.contextWindow), Math.min(minimumInput, settings.contextWindow - 256 - 2048)),
       policy.inputBudget || Infinity,
       policy.maxInputTokens || Infinity,
     ),
@@ -183,7 +148,7 @@ export function compactContext(
   // Preserve original instructions/task and the newest complete tool-call group. Dropping steps changes
   // the start of the chat, so the model's server reads all of it again; making some room at once keeps
   // that from happening on every step.
-  const goal = estimate() > budget ? budget * 0.85 : budget;
+  const goal = estimate() > budget ? budget * 0.7 : budget;
   while (estimate() > goal) {
     const start =
       messages[2]?.role === "user" && messages[2].content?.startsWith?.(marker)
@@ -223,6 +188,7 @@ export function compactContext(
         if (
           text &&
           !text.startsWith("[Rove screenshot ") &&
+          !text.startsWith(PLAN_NOTE) &&
           !text.startsWith("Screenshot") &&
           !text.startsWith("Automatic screenshot")
         )
@@ -264,7 +230,8 @@ export function compactContext(
   return {
     estimatedTokens,
     contextWindow: settings.contextWindow,
-    reservedOutputTokens,
+    // The answer gets what the request leaves free, so that both fit in the window.
+    reservedOutputTokens: Math.min(settings.maxOutputTokens, Math.max(256, settings.contextWindow - estimatedTokens - 2048)),
     droppedMessages,
     removedImages,
     inputBudget: budget,

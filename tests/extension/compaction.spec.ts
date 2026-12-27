@@ -9,7 +9,8 @@ let context: BrowserContext, ui: Page, server: http.Server, origin: string;
 const bodies: any[] = [];
 const answers = ["Laptop A costs $900.", "Laptop B costs $700.", "B has 16 GB of memory."];
 const queue = [...answers];
-const SUMMARY = "The user compares laptops: A costs $900, B costs $700.";
+const SUMMARY = "## Progress\nThe user compares laptops: A costs $900, B costs $700.";
+const asksForSummary = (body: any) => String(body.messages.at(-1).content).startsWith("[Rove note] Stop here and write a summary");
 async function rpc(route: string, method = "GET", body?: unknown): Promise<any> {
   const result = await ui.evaluate(({ route, method, body }) => chrome.runtime.sendMessage({ type: "rove-api", path: route, method, body }), { route, method, body });
   if (!result.ok) throw new Error(result.error);
@@ -27,7 +28,7 @@ test.beforeAll(async () => {
       for await (const chunk of request) text += chunk;
       const body = JSON.parse(text);
       bodies.push(body);
-      const summary = String(body.messages[0].content).startsWith("You compact the history");
+      const summary = asksForSummary(body);
       await new Promise((resolve) => setTimeout(resolve, summary ? 600 : 200));
       const content = summary ? SUMMARY : queue.shift() || "Done.";
       response.end(JSON.stringify({ choices: [{ message: { role: "assistant", content }, finish_reason: "stop" }], usage: { prompt_tokens: 120, completion_tokens: 30 } }));
@@ -76,18 +77,20 @@ test("compacts a chat from /compact, shows the summary, and continues from it", 
   await expect(divider).toContainText("Conversation compacted", { timeout: 15000 });
   await expect(divider).toContainText(/tokens/);
   await expect(ui.locator(".compaction-divider.pending")).toHaveCount(0);
-  const request = bodies.find((body) => String(body.messages[0].content).startsWith("You compact the history"));
-  expect(request.messages[1].content).toContain("keep the prices");
-  expect(request.tools).toBeUndefined();
+  const request = bodies.find(asksForSummary);
+  expect(request.messages.at(-1).content).toContain("keep the prices");
+  // The chat as it was sent before, with the same tools, so that the service reads it from its cache.
+  expect(request.tools).toEqual(bodies[0].tools);
+  expect(request.messages[0]).toEqual(bodies[0].messages[0]);
   await divider.locator("summary").click();
-  await expect(divider).toContainText(SUMMARY);
+  await expect(divider).toContainText(SUMMARY.split("\n")[1]);
   await expect(divider).toContainText("keep the prices");
   await ui.screenshot({ path: "test-results/compaction-divider.png", fullPage: true });
 
   // The context ring offers it too, and says when it happens by itself.
   await ui.getByRole("button", { name: "Chat usage" }).click();
   const popover = ui.getByRole("dialog", { name: "Chat usage" });
-  await expect(popover).toContainText("Compacts automatically at 85% of the input budget.");
+  await expect(popover).toContainText("Compacts automatically at 100% of the input budget.");
   await expect(popover.getByRole("button", { name: "Compact now" })).toBeEnabled();
   await ui.screenshot({ path: "test-results/compaction-ring.png" });
   await ui.keyboard.press("Escape");
@@ -96,7 +99,7 @@ test("compacts a chat from /compact, shows the summary, and continues from it", 
   const before = bodies.length;
   await send("Which has more memory?");
   await expect(ui.getByText(answers.at(-1)!)).toBeVisible({ timeout: 15000 });
-  const next = bodies.slice(before).find((body) => !String(body.messages[0].content).startsWith("You compact"));
+  const next = bodies.slice(before).find((body) => !asksForSummary(body));
   expect(next.messages[2].content).toContain(SUMMARY);
   expect(next.messages.map((message: any) => message.content).join("\n")).not.toContain("Laptop A costs $900.\n");
   expect(next.messages.at(-1).content).toContain("Which has more memory?");

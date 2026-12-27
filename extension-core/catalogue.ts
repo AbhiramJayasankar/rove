@@ -165,10 +165,6 @@ export function effectiveSettings(
     stream: true,
     contextWindow,
     maxOutputTokens,
-    maxImages: Math.min(
-      settings.maxImages,
-      model?.workingMaxImages ?? settings.maxImages,
-    ),
     vision: model?.supportsVision !== false,
   };
 }
@@ -179,7 +175,6 @@ export interface CatalogueStorage {
 }
 type Profile = {
   workingInputBudget?: number;
-  workingMaxImages?: number;
   updatedAt: string;
 };
 
@@ -267,10 +262,6 @@ export class ModelCatalogue {
           ...(Number.isFinite(profile.workingInputBudget) &&
           profile.workingInputBudget! > 0
             ? { workingInputBudget: Math.floor(profile.workingInputBudget!) }
-            : {}),
-          ...(Number.isFinite(profile.workingMaxImages) &&
-          profile.workingMaxImages! >= 0
-            ? { workingMaxImages: Math.floor(profile.workingMaxImages!) }
             : {}),
           updatedAt:
             typeof profile.updatedAt === "string"
@@ -430,7 +421,6 @@ export class ModelCatalogue {
     settings: Settings,
     key: string,
     workingInputBudget?: number,
-    workingMaxImages?: number,
   ): void {
     this.queueProfile(settings, key, (id) => {
       const old = this.profiles[id];
@@ -445,15 +435,6 @@ export class ModelCatalogue {
                   old?.workingInputBudget ?? Infinity,
                   workingInputBudget,
                 ),
-              ),
-            }
-          : {}),
-        ...(workingMaxImages != null &&
-        Number.isFinite(workingMaxImages) &&
-        workingMaxImages >= 0
-          ? {
-              workingMaxImages: Math.floor(
-                Math.min(old?.workingMaxImages ?? Infinity, workingMaxImages),
               ),
             }
           : {}),

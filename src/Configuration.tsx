@@ -101,7 +101,7 @@ const SECTIONS: Section[][] = [
 const ALL_SECTIONS = SECTIONS.flat();
 /** Saved settings each section edits, to mark sections with unsaved changes. */
 const SECTION_KEYS: Partial<Record<SettingsSection, (keyof Settings)[]>> = {
-  model: ["baseUrl", "model", "reasoningEffort", "contextWindow", "maxOutputTokens", "maxImages", "vision", "stream", "modelTimeoutSeconds"],
+  model: ["baseUrl", "model", "reasoningEffort", "contextWindow", "maxOutputTokens", "vision", "stream", "modelTimeoutSeconds"],
   instructions: ["systemPrompt", "memory"],
   browsing: ["maxSteps", "autoCompact", "checkAnswers", "backgroundTabs", "groupTabs", "keepGoingOnBarClose"],
   orchestration: ["orchestration", "maxAtOnce", "maxSessions", "maxSessionRestarts"],

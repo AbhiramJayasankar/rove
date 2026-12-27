@@ -134,13 +134,13 @@ describe("message attachments", () => {
       { role: "user", content: [{ type: "text", text: "[Rove screenshot 3] Page" }, { type: "image_url", image_url: { url: "screenshot" } }] },
       { role: "user", content: [...attachmentParts(event(4, image)), ...attachmentParts(event(5, image))] },
     ];
-    const usage = compactContext(messages, { ...DEFAULT_SETTINGS, maxImages }, []);
+    const usage = compactContext(messages, DEFAULT_SETTINGS, [], { pictures: { count: { trigger: maxImages, target: maxImages } } });
     expect(usage.removedImages).toBe(4 - maxImages);
     expect(messages.flatMap(m => Array.isArray(m.content) ? m.content : []).filter(p => p.type === "image_url")).toHaveLength(maxImages);
     expect(messages[1].content[0]).toEqual({ type: "text", text: "Task" });
     expect(messages[1].content[1].text).toContain(text.text);
     expect(messages[1].content[2].text).toContain("[Rove attachment 2]");
-    expect(messages[1].content[3].text).toContain("Older screenshot omitted");
+    expect(messages[1].content[3].text).toContain("ask the user to attach the picture again");
   });
 
   it("redacts attachment text through the event path without replacing base64", async () => {

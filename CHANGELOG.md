@@ -2,6 +2,18 @@
 
 Rove follows [semantic versioning](https://semver.org). The version lives in `package.json`; the build copies it into the extension manifest and the app.
 
+## 2.19.6 - 2026-12-27
+
+### Changed
+- **Long tasks reuse much more of what the model has already read.** Rove kept only the newest four pictures and took older ones out one by one. Each time, the service had to read everything after that picture again. Now nothing that was sent changes until the chat is compacted. Pictures stay until they pass 25 MB; then the oldest go at once, down to 15 MB.
+- **Compacting is faster.** The summary is asked for at the end of the chat, which the service still has in its cache, instead of sending the whole history again in another form. For online services it is prepared in the background, so the task rarely waits for it. The newest steps stay in full beside it, not only the last one.
+- The plan and the tools for other sessions no longer change the start of a chat halfway through.
+- An answer may use all the room a request leaves, so a chat holds more before it is compacted.
+
+### Fixed
+- When a service refuses a request for its size or its number of pictures, Rove sends fewer pictures, remembers the limit for that chat and carries on. It used to stop with an error.
+- A chat that is too long for a llama.cpp server is recognized as such and compacted, instead of failing.
+
 ## 2.19.5 - 2026-12-27
 
 ### Fixed

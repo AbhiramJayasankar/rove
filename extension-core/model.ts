@@ -1,7 +1,15 @@
 import type { ModelInfo, Settings, ToolDefinition } from "../shared/types";
+import { saysTooBig, saysTooManyPictures } from "./pictures";
 import { readBounded } from "./tools";
 import { resolvedReasoningEffort } from "../shared/capabilities";
 import { GeminiAnswer, geminiGenerationConfig, isVertexExpress, toGeminiRequest, vertexStreamUrl } from "./gemini";
+
+/** A model on this computer or the home network, which usually answers one request at a time. */
+export function isLocalEndpoint(baseUrl: string): boolean {
+  const host = URL.canParse(baseUrl) ? new URL(baseUrl).hostname.replace(/^\[|\]$/g, "") : "";
+  return /^(?:localhost|0\.0\.0\.0|::1|f[cd][0-9a-f]{2}:.*|fe80:.*|.+\.(?:local|localhost|lan|internal|ts\.net))$/i.test(host) ||
+    /^(?:(?:127|10)\.\d+|192\.168|169\.254|172\.(?:1[6-9]|2\d|3[01])|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))\.\d+\.\d+$/.test(host);
+}
 
 export function completionUrl(baseUrl: string): string {
   const url = new URL(baseUrl.trim());
@@ -65,6 +73,12 @@ export function describeHttpError(status: number, raw: string, details?: any, re
   return `Model endpoint returned HTTP ${status}${said}`;
 }
 
+const CONTEXT_EXCEEDED = new RegExp([
+  "context[_ -]length", "context[_ -]window", "context[_ -]size", "context limit", "too[_ -]many[_ -]tokens", "max(?:imum)?[_ -]context",
+  "(?:prompt|input)[_ -](?:is[_ -])?too[_ -]long", "prompt exceeds max length", "exceeds the maximum number of tokens", "token limit exceeded",
+  "exceeded model token limit", "input token count.*exceeds the maximum", "number of input tokens exceeds", "tokens in request more than max tokens",
+  "maximum prompt length is \\d+", "reduce the length of the messages", "exceeds? (?:the )?maximum (?:allowed )?input length", "range of input length should be",
+].join("|"), "i");
 export class ModelEndpointError extends Error {
   constructor(
     message: string,
@@ -76,12 +90,22 @@ export class ModelEndpointError extends Error {
     super(message);
     this.name = "ModelEndpointError";
   }
+  private get said() {
+    return `${this.code || ""} ${this.message}`;
+  }
+  private get refused() {
+    return this.status === 400 || this.status === 413 || this.status === 422;
+  }
+  /** The request held more pictures than the service takes. */
+  get tooManyPictures() {
+    return this.refused && saysTooManyPictures(this.said);
+  }
+  /** The request was too big in bytes, which says nothing about tokens. */
+  get tooBig() {
+    return !this.tooManyPictures && !this.contextExceeded && (this.status === 413 || (this.refused && saysTooBig(this.said)));
+  }
   get contextExceeded() {
-    return this.status === 400 || this.status === 413
-      ? /context[_ -]length|context[_ -]window|too[_ -]many[_ -]tokens|max(?:imum)?[_ -]context|prompt[_ -]too[_ -]long|exceeds the maximum number of tokens/i.test(
-          `${this.code || ""} ${this.message}`,
-        )
-      : false;
+    return this.refused && !this.tooManyPictures && !saysTooBig(this.said) && CONTEXT_EXCEEDED.test(this.said);
   }
   get contextLimit(): number | undefined {
     const fields = [
@@ -91,6 +115,8 @@ export class ModelEndpointError extends Error {
       this.details?.error?.max_context_length,
       this.details?.error?.context_window,
       this.details?.error?.context_length,
+      // llama.cpp
+      this.details?.error?.n_ctx,
     ];
     const explicit = fields
       .map(Number)

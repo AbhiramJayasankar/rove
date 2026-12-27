@@ -585,8 +585,8 @@ const engine: AgentEngine = new AgentEngine({
   },
   resolveModel: (settings, key, signal) =>
     catalogue.resolve(settings, key, signal),
-  learnContextBudget: (settings, key, budget, maxImages) => {
-    catalogue.learn(settings, key, budget, maxImages);
+  learnContextBudget: (settings, key, budget) => {
+    catalogue.learn(settings, key, budget);
     broadcast("model_info", catalogue.peek(store.settings, apiKey));
   },
   emit: (runId, event) => {
