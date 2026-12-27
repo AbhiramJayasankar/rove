@@ -91,8 +91,8 @@ export default memo(function ModelPicker({
     if (model && !label && !choices) void load();
   }, [model, label, connection?.baseUrl]);
   useEffect(() => {
-    if (popup.open) searchRef.current?.focus();
-  }, [popup.open]);
+    if (popup.shown) searchRef.current?.focus();
+  }, [popup.shown]);
   const showProviders = popup.open && new Set(models.map(model => model.providerId)).size > 1;
   const isCurrent = (info: ModelInfo) =>
     info.id === model && (!providerId || info.providerId === providerId);

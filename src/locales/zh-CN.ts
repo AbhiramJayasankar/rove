@@ -709,5 +709,12 @@ const zhCN: Record<string, string> = {
   "{n} of {m} input tokens came from the cache.": "{m} 个输入 token 中有 {n} 个来自缓存。",
   "{n} were new.": "{n} 个是新的。",
   "{n} had been sent before and were read again.": "{n} 个之前已发送过，又被重新读取。",
+  // Read out to screen readers about a task, without showing on screen.
+  "Rove is working on it.": "Rove 正在处理。",
+  "Rove finished the task.": "Rove 已完成任务。",
+  "The task did not finish.": "任务未能完成。",
+  "The task stopped.": "任务已停止。",
+  "Rove is waiting for your approval.": "Rove 正在等待您的批准。",
+  "Rove asked you a question.": "Rove 向您提了一个问题。",
 };
 export default zhCN;

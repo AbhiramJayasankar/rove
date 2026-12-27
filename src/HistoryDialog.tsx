@@ -82,6 +82,7 @@ function HistoryDialog({
             key={run.id}
             className="history-item"
             aria-label={run.prompt}
+            aria-describedby={`history-${run.id}-state history-${run.id}-time`}
             aria-current={selectedId === run.id ? "page" : undefined}
             onClick={() => {
               onSelect(run.id);
@@ -92,8 +93,10 @@ function HistoryDialog({
               className={`status-dot ${run.status}`}
               title={t(statusLabels[run.status])}
             />
+            {/* The dot's colour says where the task stands; this says it to a screen reader. */}
+            <span id={`history-${run.id}-state`} className="visually-hidden">{t(statusLabels[run.status] ?? run.status)}</span>
             <span className="history-item-title">{run.prompt}</span>
-            <time dateTime={run.updatedAt}>
+            <time id={`history-${run.id}-time`} dateTime={run.updatedAt}>
               {new Date(run.updatedAt).toLocaleDateString(undefined, {
                 month: "short",
                 day: "numeric",

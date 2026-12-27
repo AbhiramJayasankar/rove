@@ -32,7 +32,7 @@ History is an on-demand searchable dialog. Settings replace the conversation and
 
 The initial idea retained the existing narrow dark icon rail. Rejected: it consumed scarce panel width and was a reduced website sidebar. A wide split browser preview was also rejected because Chrome already supplies the page. The font pairing carries the personality; gradients, decorative cards, promotional captions and display-sized dashboard titles do not belong here.
 
-Keep important controls reachable at 320px. Preserve explicit approval, Stop, model selection in chat, complete trace access and keyboard focus. Use motion only for interactive disclosure, and respect reduced motion. Review real extension screenshots at 360/400px and in a full tab before delivery.
+Keep important controls reachable at 320px. Preserve explicit approval, Stop, model selection in chat, complete trace access and keyboard focus. The chat is not a live region: short news about a task (working, waiting for approval or an answer, finished, failed, stopped) and toasts go through the panel's one polite live region (`announce` in `src/a11y.ts`). A control that disappears with focus in it gives focus back to its opener, or to the message box. Menus take focus when they open and are one Tab stop; radio groups made of buttons move with the arrows. Use motion only for interactive disclosure, and respect reduced motion. Review real extension screenshots at 360/400px and in a full tab before delivery.
 
 Font sources: [Syne](https://github.com/google/fonts/tree/main/ofl/syne), [Commissioner](https://github.com/google/fonts/tree/main/ofl/commissioner).
 

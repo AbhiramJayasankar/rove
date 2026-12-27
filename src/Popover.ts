@@ -6,6 +6,7 @@ import {
   type CSSProperties,
 } from "react";
 
+const TABBABLE = "button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], [tabindex]";
 /** Shared non-modal popup geometry and dismissal for all compact controls. */
 export function usePopover({
   width = 240,
@@ -15,6 +16,8 @@ export function usePopover({
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
+  // Placed on screen. Until then the panel is hidden, and focus() on it or in it does nothing.
+  const [placed, setPlaced] = useState(false);
   const [style, setStyle] = useState<CSSProperties>({
     position: "fixed",
     visibility: "hidden",
@@ -24,7 +27,7 @@ export function usePopover({
     if (restoreFocus) trigger.current?.focus();
   }
   useLayoutEffect(() => {
-    if (!open) return;
+    if (!open) return setPlaced(false);
     const place = () => {
       const rect = trigger.current?.getBoundingClientRect();
       if (!rect) return;
@@ -51,6 +54,7 @@ export function usePopover({
       });
     };
     place();
+    setPlaced(true);
     window.addEventListener("resize", place);
     window.addEventListener("scroll", place, true);
     return () => {
@@ -72,6 +76,16 @@ export function usePopover({
         event.preventDefault();
         event.stopPropagation();
         close(true);
+      } else if (event.key === "Tab" && panel.current?.contains(event.target as Node)) {
+        // The panel sits at the end of the page, so Tab out of it would leave the page. Leaving it goes back
+        // to the button: Shift+Tab stops there, Tab goes on to whatever follows the button.
+        const stops = [...panel.current.querySelectorAll<HTMLElement>(TABBABLE)].filter((element) => element.tabIndex >= 0);
+        const leaving = event.shiftKey
+          ? event.target === panel.current || event.target === stops[0] || !stops.length
+          : event.target === stops.at(-1) || !stops.length;
+        if (!leaving) return;
+        if (event.shiftKey) event.preventDefault();
+        close(true);
       }
     };
     const focus = (event: FocusEvent) => {
@@ -90,5 +104,7 @@ export function usePopover({
       document.removeEventListener("focusin", focus);
     };
   }, [open]);
-  return { trigger, panel, open, setOpen, close, style };
+  /** True once the open panel is on screen: the moment to move focus into it. */
+  const shown = open && placed;
+  return { trigger, panel, open, setOpen, close, style, shown };
 }

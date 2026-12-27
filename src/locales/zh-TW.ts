@@ -709,5 +709,12 @@ const zhTW: Record<string, string> = {
   "{n} of {m} input tokens came from the cache.": "{m} 個輸入 token 中有 {n} 個來自快取。",
   "{n} were new.": "{n} 個是新的。",
   "{n} had been sent before and were read again.": "{n} 個之前已傳送過，又被重新讀取。",
+  // Read out to screen readers about a task, without showing on screen.
+  "Rove is working on it.": "Rove 正在處理。",
+  "Rove finished the task.": "Rove 已完成任務。",
+  "The task did not finish.": "任務未能完成。",
+  "The task stopped.": "任務已停止。",
+  "Rove is waiting for your approval.": "Rove 正在等待您的核准。",
+  "Rove asked you a question.": "Rove 向您提了一個問題。",
 };
 export default zhTW;

@@ -14,12 +14,15 @@ export function shortcutMatches(shortcuts: Shortcut[], query: string): Shortcut[
 }
 
 export default function ShortcutMenu({
+  id,
   shortcuts,
   query,
   index,
   onPick,
   onSettings,
 }: {
+  /** The list's id; option ids add "-" and their place, for the message box's aria-activedescendant. */
+  id: string;
   shortcuts: Shortcut[];
   query: string;
   index: number;
@@ -32,10 +35,11 @@ export default function ShortcutMenu({
   useEffect(() => setMounted(true), []);
   if (!mounted) return null;
   return (
-    <div className="shortcut-menu" role="listbox" aria-label={t("Saved prompts")}>
+    <div id={id} className="shortcut-menu" role="listbox" aria-label={t("Saved prompts")}>
       {matches.map((item, position) => (
         <button
           key={item.id}
+          id={`${id}-${position}`}
           type="button"
           role="option"
           aria-selected={position === index}

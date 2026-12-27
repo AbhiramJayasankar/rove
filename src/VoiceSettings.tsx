@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { DEFAULT_VOICE, readVoice, transcriptionUrl, type VoiceSettings as Options } from "./voice";
 import { Check, Cloud, Mic } from "lucide-react";
 import { useT } from "./i18n";
+import { radioKeyDown, radioTabIndex } from "./a11y";
 
 export function useVoiceSettings() {
   const [value, setStored] = useState<Options>(DEFAULT_VOICE);
@@ -29,8 +30,8 @@ export default function VoiceSettings({ voice }: { voice: ReturnType<typeof useV
   return <section className="voice-settings">
     <h2 className="settings-title">{t("Speech to text")}</h2>
     <div className="panel voice-panel">
-      <div className="backend-tiles" role="radiogroup" aria-label={t("Dictation backend")}>
-        {backends.map(({ value: id, label, note, Icon }) => <button key={id} type="button" role="radio" aria-checked={value.backend === id} className="backend-tile" onClick={() => setValue({ ...value, backend: id })}>
+      <div className="backend-tiles" role="radiogroup" aria-label={t("Dictation backend")} onKeyDown={radioKeyDown}>
+        {backends.map(({ value: id, label, note, Icon }, index) => <button key={id} type="button" role="radio" aria-checked={value.backend === id} tabIndex={radioTabIndex(value.backend === id, index, backends.some((one) => one.value === value.backend))} className="backend-tile" onClick={() => setValue({ ...value, backend: id })}>
           <Icon size={18} aria-hidden="true" /><strong>{t(label)}</strong><small>{t(note)}</small>
         </button>)}
       </div>
