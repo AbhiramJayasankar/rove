@@ -1,5 +1,5 @@
 import type { ToolDefinition } from "../shared/types";
-import { ORCH_TOOLS, peerText, stricterApproval, type PeerMessage } from "../shared/peers";
+import { FAMILY_TOOLS, ORCH_TOOLS, peerText, stricterApproval, type PeerMessage } from "../shared/peers";
 import { formatResult, needsPicture, screenshotNote, wholeSnapshots } from "./observation";
 import type {
   BrowserTransport,
@@ -9,10 +9,12 @@ import type {
   ModelInfo,
   MessageAttachment,
 } from "../shared/types";
-import { complete, generationOptions, ModelEndpointError } from "./model";
-import { compactContext, estimateConversation, estimateTokens, MIN_TOKEN_RATIO } from "./context";
+import { complete, generationOptions, isLocalEndpoint, ModelEndpointError } from "./model";
+import { compactContext, estimateConversation, estimateTokens, inputCeiling, MIN_TOKEN_RATIO, settle, type ContextPolicy } from "./context";
+import { LearnedPictureLimits, measurePictures } from "./pictures";
 import {
-  applyCompaction, AUTO_COMPACT_AT, AUTO_COMPACT_GAP, compactionRange, SUMMARY_OUTPUT_TOKENS, summaryMessage, summaryRequest,
+  addUsage, applyCompaction, compactionRange, isSummary, KEEP_SHARE, KEEP_TOKENS, PLAN_NOTE, PREPARE_LEAD, PREPARE_MAX_FAILURES,
+  PREPARED_TAIL_SHARE, SHRINK_STEPS, SUMMARY_NUDGE, SUMMARY_OUTPUT_TOKENS, summaryMessage, summaryPrompt, summaryRequest,
   summaryText, transcriptOf, userText, type CompactionTrigger,
 } from "./compaction";
 import { effectiveSettings } from "./catalogue";
@@ -22,7 +24,7 @@ import { attachmentParts, conversationHistory, messageDelta } from "./conversati
 import { BUILTIN_TOOLS, executeTool, getTools, isToolRisky } from "./tools";
 import { getModelTools, resolveCall } from "./surface";
 import { injectionWarning, ProgressTracker } from "./guards";
-import { checkFeedback, checkRequest, evidenceOf, parseVerdict } from "./verify";
+import { checkFeedback, checkInChat, checkRequest, evidenceOf, parseVerdict } from "./verify";
 import { hostOf, ruleFor } from "../shared/siteRules";
 import { MAX_STEP_LIMIT } from "../shared/defaults";
 import type { RunActivity } from "./report";
@@ -133,6 +135,12 @@ type Active = {
   plan?: { step: string; status: string }[];
   /** The model's own message that wrote it. */
   planMessage?: any;
+  /** Tools for other sessions that this chat has been given. */
+  familyTools: string[];
+  /** The summary of the chat so far that is being prepared, or waits to be used. */
+  prepared?: Prepared;
+  /** What the first request since the last compaction held, in tokens. */
+  cycleStart?: number;
 };
 // The page in the tab is meant: "this page", "the article", "summarize this", or an order to act on it.
 const REFERS_TO_PAGE = new RegExp([
@@ -165,12 +173,22 @@ function openingAction(active: Active, settings: Settings, actions: Set<string>,
   if (rule ? rule.action !== "allow" : active.approvalMode !== "never") return undefined;
   return { name: "browser_navigate", args: { url, newTab: true } };
 }
-const PLAN_MARK = "\n\nYour current plan (from update_plan; keep it current):";
-const planText = (plan?: { step: string; status: string }[]) =>
-  plan?.length
-    ? PLAN_MARK + plan.map((item) => `\n${item.status === "done" ? "[x]" : item.status === "in_progress" ? "[>]" : "[ ]"} ${item.step}`).join("")
-    : "";
-type ContextPolicy = { inputBudget?: number; tokenRatio?: number; maxInputTokens?: number };
+/** The plan as a message of its own, for when the update_plan call that holds it is no longer in the chat. */
+const planNote = (plan: { step: string; status: string }[]) => ({
+  role: "user",
+  content: `${PLAN_NOTE} (from update_plan; keep it current):${plan.map((item) => `\n${item.status === "done" ? "[x]" : item.status === "in_progress" ? "[>]" : "[ ]"} ${item.step}`).join("")}`,
+});
+/** A summary written while the task goes on, held until the chat is near its limit: putting it in place changes the
+ *  start of the chat, so the provider then has to read all of it again. */
+type Prepared = {
+  /** The summary covers everything before this message. */
+  keep: any;
+  done?: { summary?: Summary; error?: string };
+  finished: Promise<void>;
+  stop: AbortController;
+  failures: number;
+};
+type Summary = { text: string; usage?: any; durationMs: number };
 type Options = {
   transport: BrowserTransport;
   transportForRun?: (runId: string) => BrowserTransport;
@@ -199,20 +217,15 @@ type Options = {
     settings: Settings,
     key: string,
     budget?: number,
-    maxImages?: number,
   ) => void;
 };
 
 class CheckpointError extends Error {}
 
-/** The conversation as it would be sent if it all fit, with older images left out, and its estimated size.
- *  No message is added or dropped, so each one keeps its index. */
-function asSent(messages: any[], settings: Settings, tools: unknown, policy: ContextPolicy) {
-  const sent = [...messages];
-  const { estimatedTokens } = compactContext(sent, { ...settings, contextWindow: Number.MAX_SAFE_INTEGER }, tools, { tokenRatio: policy.tokenRatio });
-  return { sent, estimatedTokens };
+/** Estimated size of the conversation as it would be sent. */
+function contextSize(messages: any[], settings: Settings, tools: unknown, policy: ContextPolicy): number {
+  return compactContext([...messages], { ...settings, contextWindow: Number.MAX_SAFE_INTEGER }, tools, { tokenRatio: policy.tokenRatio, pictures: policy.pictures }).estimatedTokens;
 }
-const contextSize = (...args: Parameters<typeof asSent>): number => asSent(...args).estimatedTokens;
 /** The context as it would be sent, or undefined when even the newest step does not fit. */
 function probeContext(messages: any[], settings: Settings, tools: unknown, policy: ContextPolicy) {
   try {
@@ -221,9 +234,9 @@ function probeContext(messages: any[], settings: Settings, tools: unknown, polic
     return undefined;
   }
 }
-/** Whether the chat would lose its oldest steps, or is close to doing so. */
+/** Whether the chat has reached what it may hold. */
 function nearLimit(probe: ReturnType<typeof compactContext>): boolean {
-  return probe.droppedMessages > 0 || probe.estimatedTokens >= AUTO_COMPACT_AT * probe.inputBudget;
+  return probe.droppedMessages > 0 || probe.estimatedTokens >= probe.inputBudget;
 }
 /** Whether the chat is near the model's limit and a summary would free a real share of it. */
 function compactionDue(messages: any[], settings: Settings, tools: unknown, policy: ContextPolicy): boolean {
@@ -231,11 +244,20 @@ function compactionDue(messages: any[], settings: Settings, tools: unknown, poli
   if (!range) return false;
   const probe = probeContext(messages, settings, tools, policy);
   if (!probe || !nearLimit(probe)) return false;
-  // Pictures that are not sent any more take no room, so a summary would not free any there.
-  const { sent } = asSent(messages, settings, tools, policy);
-  const earlier = estimateConversation(sent.slice(range.start, range.end), []) * probe.tokenRatio;
-  return earlier >= probe.inputBudget * 0.25;
+  return worthIt(messages, range, probe.tokenRatio, probe.inputBudget);
 }
+const worthIt = (messages: any[], range: { start: number; end: number }, ratio: number, budget: number) =>
+  estimateConversation(messages.slice(range.start, range.end), []) * ratio >= budget * 0.25;
+const ratioOf = (policy: ContextPolicy) => Math.max(MIN_TOKEN_RATIO, policy.tokenRatio || 1);
+const budgetOf = (settings: Settings, policy: ContextPolicy) =>
+  Math.min(inputCeiling(settings.contextWindow), policy.inputBudget || Infinity, policy.maxInputTokens || Infinity);
+/** About what a token read from a cache costs beside a fresh one. */
+const CACHED_SHARE = 0.1;
+const modelKey = (settings: Settings) => `${settings.baseUrl}\0${settings.model}`;
+/** Whether the model still has that screenshot's picture. */
+const stillShown = (messages: any[], id: number) =>
+  messages.some((message) =>
+    Array.isArray(message.content) && message.content[0]?.text?.startsWith?.(`[Rove screenshot ${id}]`) && message.content.some((part: any) => part.type === "image_url"));
 function traceValue(value: any): any {
   if (typeof value === "string") {
     if (value.startsWith("data:image/"))
@@ -345,8 +367,15 @@ const MAX_WAITING = 20;
 const STOPPED_BY_USER = "Stopped by the user.";
 const STEP_EVENTS = new Set(["model_request", "model_response", "tool_call", "tool_result"]);
 
+/** The tools for other sessions that the chat's newest request offered. */
+function familyToolsIn(events: RunEvent[]): string[] {
+  const tools = events.findLast((event) => event.type === "model_request")?.data.tools;
+  return Array.isArray(tools) ? tools.map((tool: any) => String(tool?.name)).filter((name) => FAMILY_TOOLS.includes(name)) : [];
+}
+
 export class AgentEngine {
   private runs = new Map<string, Active>();
+  private readonly pictureLimits = new LearnedPictureLimits();
   private defaultApprovalMode?: Settings["approvalMode"];
   constructor(private readonly options: Options) {}
   private async checkpoint(active: Active): Promise<void> {
@@ -574,6 +603,7 @@ export class AgentEngine {
       controller: new AbortController(),
       selectedTab: tabId,
       ownedTabs: new Set(tabId === undefined ? [] : [tabId]),
+      familyTools: replaceFirst ? [] : familyToolsIn(previousEvents),
       settings,
       apiKey: this.options.getApiKey(),
       approvalMode: effectiveApproval,
@@ -742,13 +772,23 @@ export class AgentEngine {
     messages: any[],
     settings: Settings,
     modelInfo: ModelInfo | null,
-    tools: unknown,
+    tools: ToolDefinition[],
     policy: ContextPolicy,
     trigger: CompactionTrigger,
-    instructions?: string,
-    keepMessages = false,
+    { instructions, keepMessages = false, refused = false }: {
+      instructions?: string;
+      /** Record the conversation that is left, as no request follows that would. */
+      keepMessages?: boolean;
+      /** The provider just refused this conversation as too long, so it is not sent again as it is. */
+      refused?: boolean;
+    } = {},
   ): Promise<boolean> {
-    const range = compactionRange(messages);
+    settle(messages, policy.pictures);
+    const ratio = ratioOf(policy), budget = budgetOf(settings, policy);
+    let range = compactionRange(messages, {
+      tokens: Math.min(KEEP_TOKENS, budget * KEEP_SHARE),
+      size: (message) => estimateConversation([message], []) * ratio,
+    });
     if (!range) {
       if (trigger === "manual")
         this.event(active, "compaction_failed", { trigger, message: "There is nothing to compact yet: this chat has no earlier steps to summarize." });
@@ -759,43 +799,29 @@ export class AgentEngine {
     this.event(active, "compaction_started", { trigger, ...(instructions?.trim() ? { instructions: instructions.trim() } : {}) });
     const started = Date.now();
     try {
-      const outputTokens = Math.min(settings.maxOutputTokens, SUMMARY_OUTPUT_TOKENS);
-      const room = Math.min(
-        policy.inputBudget || Infinity,
-        policy.maxInputTokens || Infinity,
-        settings.contextWindow - outputTokens - 2048,
-      ) - 1500;
-      const ratio = Math.max(MIN_TOKEN_RATIO, policy.tokenRatio || 1);
-      const transcript = transcriptOf(messages.slice(range.start, range.end), Math.floor((Math.max(2048, room) / ratio) * 3 * 0.9));
       await this.checkpoint(active);
-      const response = await complete(
-        { ...settings, maxOutputTokens: outputTokens },
-        active.apiKey,
-        summaryRequest(transcript, instructions),
-        [],
-        signal,
-        undefined,
-        modelInfo,
-        active.run.id,
-      );
+      const ready = trigger === "auto" ? await this.takePrepared(active, messages, budget, ratio) : undefined;
+      if (!ready) this.dropPrepared(active);
+      const summary = ready?.summary ?? (await this.writeSummary(active, messages, range.end, settings, modelInfo, tools, policy, signal, instructions, refused));
       signal.throwIfAborted();
-      const summary = summaryText(response.message);
-      if (!summary) throw new Error("The model returned an empty summary.");
+      if (ready) range = { start: range.start, end: ready.end };
       const turn = active.turnMessage ? messages.indexOf(active.turnMessage) : -1;
       // Never stamp a peer message as "The user's current request, word for word".
       const current = !active.turnIsPeer && turn >= range.start && turn < range.end ? userText(active.turnMessage) : undefined;
-      const compacted = applyCompaction(messages, range, summaryMessage(summary, trigger, current));
+      const compacted = applyCompaction(messages, range, summaryMessage(summary.text, trigger, current));
       messages.splice(0, messages.length, ...compacted);
+      active.cycleStart = undefined;
       this.event(active, "context_compacted", {
         trigger,
         ...(instructions?.trim() ? { instructions: instructions.trim() } : {}),
-        summary,
+        summary: summary.text,
         summarizedMessages: range.end - range.start,
         tokensBefore,
         tokensAfter: contextSize(messages, settings, tools, policy),
         model: settings.model,
-        usage: response.usage,
-        durationMs: Date.now() - started,
+        usage: summary.usage,
+        durationMs: ready ? summary.durationMs : Date.now() - started,
+        ...(ready ? { prepared: true, waitedMs: Date.now() - started } : {}),
         // A compaction between turns has no request after it to record the new conversation.
         ...(keepMessages ? { messages: traceValue(messages) } : {}),
       });
@@ -805,6 +831,126 @@ export class AgentEngine {
       this.event(active, "compaction_failed", { trigger, message: error instanceof Error ? error.message : String(error) });
       return false;
     }
+  }
+  /**
+   * Has the model write the summary. It is sent the chat as it stands with a request for the summary at the end, so the
+   * provider reads nearly all of it from its cache. When that leaves no room for the answer, the chat goes without
+   * its newest steps, which stay beside the summary; and when that is too long as well, as shortened text.
+   */
+  private async writeSummary(
+    active: Active,
+    messages: any[],
+    end: number,
+    settings: Settings,
+    modelInfo: ModelInfo | null,
+    tools: ToolDefinition[],
+    policy: ContextPolicy,
+    signal: AbortSignal,
+    instructions?: string,
+    refused = false,
+  ): Promise<Summary> {
+    const started = Date.now();
+    const ratio = ratioOf(policy), budget = budgetOf(settings, policy);
+    const least = Math.min(settings.maxOutputTokens, SUMMARY_OUTPUT_TOKENS, Math.floor(settings.contextWindow * 0.15));
+    let usage: any;
+    const send = async (request: any[], withTools: ToolDefinition[]): Promise<string> => {
+      const room = settings.contextWindow - 2048 - Math.ceil(estimateConversation(request, withTools) * ratio);
+      const ask = async (list: any[]) => {
+        const response = await complete(
+          { ...settings, maxOutputTokens: Math.min(settings.maxOutputTokens, Math.max(least, room)) },
+          active.apiKey, list, withTools, signal, undefined, modelInfo, active.run.id,
+        );
+        signal.throwIfAborted();
+        usage = addUsage(usage, response.usage);
+        return { text: summaryText(response.message), acts: !!response.message?.tool_calls?.length };
+      };
+      const first = await ask(request);
+      if (isSummary(first.text)) return first.text;
+      const second = await ask([...request, SUMMARY_NUDGE]);
+      if (second.text && (isSummary(second.text) || !second.acts)) return second.text;
+      if (first.text && !first.acts) return first.text;
+      throw new Error("The model returned an empty summary.");
+    };
+    const result = (text: string): Summary => ({ text, usage, durationMs: Date.now() - started });
+    if (!refused) {
+      const whole = [messages, messages.slice(0, end)]
+        .map((list) => [...list, summaryPrompt(list, instructions)])
+        .find((list) => {
+          const size = Math.ceil(estimateConversation(list, tools) * ratio);
+          return size + least + 2048 <= settings.contextWindow && size <= Math.min(policy.inputBudget || Infinity, policy.maxInputTokens || Infinity) * 1.1;
+        });
+      if (whole)
+        try {
+          return result(await send(whole, tools));
+        } catch (error) {
+          if (!(error instanceof ModelEndpointError && (error.contextExceeded || error.tooBig || error.tooManyPictures))) throw error;
+        }
+    }
+    const text = messages.slice(2, end);
+    for (const [index, share] of SHRINK_STEPS.entries())
+      try {
+        const room = Math.max(2048, budget * share - 1500);
+        return result(await send(summaryRequest(transcriptOf(text, Math.floor((room / ratio) * 3 * 0.9)), instructions), []));
+      } catch (error) {
+        if (!(error instanceof ModelEndpointError && (error.contextExceeded || error.tooBig)) || index === SHRINK_STEPS.length - 1) throw error;
+      }
+    throw new Error("The model returned an empty summary.");
+  }
+  /**
+   * Starts on the summary a while before the chat is full, so that the task does not have to wait for it. It covers what
+   * the provider has just read and still has in its cache. Not for a model on the user's own machine: it would answer
+   * the summary instead of the task's next step, and gain nothing.
+   */
+  private prepareSummary(
+    active: Active,
+    sent: any[],
+    keep: any,
+    settings: Settings,
+    modelInfo: ModelInfo | null,
+    tools: ToolDefinition[],
+    policy: ContextPolicy,
+    used: number,
+  ): void {
+    if (isLocalEndpoint(settings.baseUrl)) return;
+    const budget = budgetOf(settings, policy), ratio = ratioOf(policy);
+    if (used < budget - Math.min(PREPARE_LEAD, (budget - (active.cycleStart ?? 0)) / 2)) return;
+    const held = active.prepared;
+    let failures = 0;
+    if (held) {
+      failures = held.failures + (held.done?.error ? 1 : 0);
+      const at = sent.indexOf(held.keep);
+      if (at >= 0 && failures >= PREPARE_MAX_FAILURES) return;
+      if (at >= 0 && !held.done?.error && estimateConversation(sent.slice(at), []) * ratio <= budget * PREPARED_TAIL_SHARE) return;
+      this.dropPrepared(active);
+    }
+    if (!worthIt(sent, { start: 2, end: sent.length }, ratio, budget)) return;
+    const stop = new AbortController();
+    const prepared: Prepared = { keep, stop, failures, finished: Promise.resolve() };
+    prepared.finished = this.writeSummary(active, sent, sent.length, settings, modelInfo, tools, policy, AbortSignal.any([active.controller.signal, stop.signal])).then(
+      (summary) => { prepared.done = { summary }; },
+      (error) => { prepared.done = { error: error instanceof Error ? error.message : String(error) }; },
+    );
+    active.prepared = prepared;
+  }
+  /** The prepared summary and where what it covers ends, when it still fits this conversation. Waits for one being written. */
+  private async takePrepared(active: Active, messages: any[], budget: number, ratio: number): Promise<{ summary: Summary; end: number } | undefined> {
+    const held = active.prepared;
+    if (!held) return undefined;
+    const end = messages.indexOf(held.keep);
+    if (end <= 2 || estimateConversation(messages.slice(end), []) * ratio > budget * PREPARED_TAIL_SHARE) return undefined;
+    await held.finished;
+    active.controller.signal.throwIfAborted();
+    if (!held.done?.summary) return undefined;
+    active.prepared = undefined;
+    return { summary: held.done.summary, end };
+  }
+  /** Gives up a prepared summary. What it cost is still counted. */
+  private dropPrepared(active: Active): void {
+    const held = active.prepared;
+    if (!held) return;
+    active.prepared = undefined;
+    held.stop.abort();
+    if (held.done?.summary) this.event(active, "summary_unused", { usage: held.done.summary.usage, durationMs: held.done.summary.durationMs });
   }
   private setStatus(
     active: Active,
@@ -821,6 +967,7 @@ export class AgentEngine {
     message?: string,
   ): void {
     if (this.runs.get(active.run.id) !== active) return;
+    this.dropPrepared(active);
     this.runs.delete(active.run.id);
     active.controller.abort();
     // Stopped by hand, the user knows. Everything else stays in sight until they have looked.
@@ -851,25 +998,33 @@ export class AgentEngine {
       return "Rove could not check whether the site marks this action consequential";
     }
   }
-  private async checkAnswer(active: Active, settings: Settings, modelInfo: ModelInfo | null, messages: any[], answer: string) {
+  private async checkAnswer(active: Active, settings: Settings, modelInfo: ModelInfo | null, messages: any[], answer: string, tools: ToolDefinition[], used: number) {
     const signal = active.controller.signal;
     const started = Date.now();
+    let usage: any;
     try {
-      const image = settings.vision ? active.newestImage?.data : undefined;
-      await this.checkpoint(active);
-      const response = await complete(
-        { ...settings, stream: false, maxOutputTokens: Math.min(settings.maxOutputTokens, 1500) },
-        active.apiKey,
-        checkRequest(active.message, answer, evidenceOf(wholeSnapshots(messages)), image),
-        [],
-        signal,
-        undefined,
-        modelInfo,
-        active.run.id,
-      );
-      signal.throwIfAborted();
-      const verdict = parseVerdict(response.message?.content);
-      this.event(active, "answer_check", { ...verdict, usage: response.usage, durationMs: Date.now() - started });
+      const image = settings.vision ? active.newestImage : undefined;
+      const evidence = evidenceOf(wholeSnapshots(messages));
+      const ask = async (request: any[], withTools: ToolDefinition[]) => {
+        await this.checkpoint(active);
+        const response = await complete(
+          { ...settings, stream: false, maxOutputTokens: Math.min(settings.maxOutputTokens, 1500) },
+          active.apiKey, request, withTools, signal, undefined, modelInfo, active.run.id,
+        );
+        signal.throwIfAborted();
+        usage = addUsage(usage, response.usage);
+        return parseVerdict(response.message?.content);
+      };
+      const apart = checkRequest(active.message, answer, evidence, image?.data);
+      // At the end of the chat, which the service has in its cache, unless the chat is so long that even reading it from
+      // there costs more than a request with only the evidence. A model on the user's own computer often holds one
+      // chat at a time: another request would make it read this one again for the user's next message.
+      const inChat = used > 0 && (isLocalEndpoint(settings.baseUrl) || used * CACHED_SHARE <= estimateTokens(apart)) &&
+        used + 2048 + 1500 <= settings.contextWindow;
+      let verdict = inChat ? await ask([...messages, checkInChat(image && !stillShown(messages, image.eventId) ? image.data : undefined)], tools) : undefined;
+      // No verdict there, for example because the model went on with the task: ask apart after all.
+      if (!verdict || (verdict.verdict === "unclear" && inChat)) verdict = await ask(apart, []);
+      this.event(active, "answer_check", { ...verdict, usage, ...(inChat ? { inChat } : {}), durationMs: Date.now() - started });
       return verdict;
     } catch (error) {
       if (signal.aborted || error instanceof CheckpointError) throw error;
@@ -1033,9 +1188,14 @@ export class AgentEngine {
       });
       let tools: ToolDefinition[] = [], actions = new Set<string>(), family = "";
       const { disabledTools } = settings;
-      /** The tools for other sessions come and go with those; everything else stays as the task began. */
+      /** The tools for other sessions come with those; everything else stays as the task began. */
       const fitTools = () => {
-        const { hidden, shown } = this.familyOf(active), key = `${hidden}|${shown}`;
+        const { hidden, shown: now } = this.familyOf(active);
+        // Tools stand at the start of what the model reads: one that has been there stays, so that the rest is
+        // still in the provider's cache.
+        const shown = [...active.familyTools, ...now.filter((name) => !active.familyTools.includes(name))];
+        active.familyTools = shown;
+        const key = `${hidden}|${shown}`;
         if (key === family) return;
         family = key;
         settings.disabledTools = [...disabledTools, ...hidden];
@@ -1049,7 +1209,8 @@ export class AgentEngine {
           inputBudget: modelInfo?.workingInputBudget,
           tokenRatio: active.carriedRatio ?? 1,
           maxInputTokens: modelInfo?.maxInputTokens,
-        }, "manual", active.compactOnly.instructions, true);
+          pictures: this.pictureLimits.for(active.run.id, modelKey(settings)),
+        }, "manual", { instructions: active.compactOnly.instructions, keepMessages: true });
         this.finish(active, "completed");
         return;
       }
@@ -1061,7 +1222,6 @@ export class AgentEngine {
       let workingInputBudget = modelInfo?.workingInputBudget || Infinity;
       let tokenRatio = active.carriedRatio ?? 1;
       let recovered = false;
-      let learnedImageLimit: number | undefined;
       let emptyAnswers = 0;
       // The picture for the activity log, taken while the model works on its next reply. It must be
       // done before anything else happens on the page, and before the answer is checked.
@@ -1077,6 +1237,7 @@ export class AgentEngine {
       const captureArgs = {
         ...(active.selectedTab ? { tabId: active.selectedTab } : {}),
       };
+      const began = Date.now();
       try {
         const capture = await transport.execute(
           "browser_screenshot",
@@ -1103,6 +1264,7 @@ export class AgentEngine {
           callId: callId,
           result: held ? { withheld: true, site: held } : traceValue(withoutImage(capture)),
           ...(same !== undefined ? { sameAs: same } : {}),
+          durationMs: Date.now() - began,
         });
         if (same === undefined && capturedImage) {
           const screenshotEvent = this.event(active, "screenshot", {
@@ -1116,7 +1278,7 @@ export class AgentEngine {
           active.newestImage = { data: capturedImage, tabId: tabOfShot, eventId: screenshotEvent.id };
         }
         const shot = capturedImage ? active.newestImage : undefined;
-        if (send && shot && active.lastImage?.eventId === shot.eventId) {
+        if (send && shot && active.lastImage?.eventId === shot.eventId && stillShown(messages, shot.eventId)) {
           observations.push({
             role: "user",
             content: `[Rove screenshot ${shot.eventId}] Automatic screenshot after ${name} (${callId}): the page looks exactly as in that screenshot, so it is not sent again.`,
@@ -1198,43 +1360,44 @@ export class AgentEngine {
       }
       // What the previous request of this turn sent, so the next one records only what changed.
       let recorded: { id: number; messages: any[] } | undefined;
-      // Automatic compaction runs at most once every AUTO_COMPACT_GAP steps; after one that left the
-      // chat as near the limit as before, not again this turn (dropping the oldest steps takes over).
-      // Each one is a model call: a token count that stays high (a provider counting more than it
-      // was sent) must not make Rove summarize every few steps.
-      let autoCompactAfter = 0;
+      // After a compaction that left the chat as near the limit as before, there is no other one this turn
+      // (dropping the oldest steps takes over). Each one is a model call: a token count that stays high (a
+      // provider counting more than it was sent) must not make Rove summarize every few steps.
+      let compactAgain = true;
       let endStep = firstStep + maxSteps;
       for (let step = firstStep; step < endStep; step++) {
         signal.throwIfAborted();
         this.deliver(active, active.waiting.filter((item) => item.when === "now"), messages, settings.vision);
         this.deliverPeers(active, messages);
         fitTools();
-        const policy: ContextPolicy = { inputBudget: workingInputBudget, tokenRatio, maxInputTokens: modelInfo?.maxInputTokens };
+        const policyNow = (): ContextPolicy => ({
+          inputBudget: workingInputBudget,
+          tokenRatio,
+          maxInputTokens: modelInfo?.maxInputTokens,
+          pictures: this.pictureLimits.for(active.run.id, modelKey(settings)),
+        });
+        const compactByItself = async (refused = false) => {
+          const done = await this.compactHistory(active, messages, settings, modelInfo, tools, policyNow(), "auto", { refused });
+          const after = done ? probeContext(messages, settings, tools, policyNow()) : undefined;
+          compactAgain = !(done && (!after || nearLimit(after)));
+          return done;
+        };
         const asked = active.compactRequest;
         active.compactRequest = undefined;
-        if (asked || (settings.autoCompact && step >= autoCompactAfter && compactionDue(messages, settings, tools, policy))) {
-          const done = await this.compactHistory(active, messages, settings, modelInfo, tools, policy, asked ? "manual" : "auto", asked?.instructions);
-          if (!asked) {
-            const after = done ? probeContext(messages, settings, tools, policy) : undefined;
-            autoCompactAfter = done && (!after || nearLimit(after)) ? Infinity : step + AUTO_COMPACT_GAP;
-          }
-        }
+        settle(messages, policyNow().pictures);
+        if (asked) await this.compactHistory(active, messages, settings, modelInfo, tools, policyNow(), "manual", { instructions: asked.instructions });
+        else if (settings.autoCompact && compactAgain && compactionDue(messages, settings, tools, policyNow())) await compactByItself();
         let response!: Awaited<ReturnType<typeof complete>>;
         let given = false; // The request was given up for a message of the user's.
-        for (let attempt = 1; attempt <= 4; attempt++) {
-          // The model sees its plan in the update_plan call it made. Once that call has been dropped or
-          // summarized, the plan rides in the system message instead. Keep it there once added so a later
-          // update_plan does not toggle the prefix off and bust the prompt cache.
-          // Requests encode each message object once, so the object is replaced, not edited.
-          if (messages[0]?.role === "system" && typeof messages[0].content === "string" && !messages.includes(active.planMessage)) {
-            const content = messages[0].content.split(PLAN_MARK)[0] + planText(active.plan);
-            if (content !== messages[0].content) messages[0] = { ...messages[0], content };
+        let attempts = 4, refusedOnce = false;
+        for (let attempt = 1; attempt <= attempts; attempt++) {
+          let context = compactContext(messages, settings, tools, policyNow());
+          // The model sees its plan in the update_plan call it made. Once that call has been dropped or summarized,
+          // the plan is added at the end, as a message of its own: nothing that was sent before changes.
+          if (active.plan?.length && !messages.includes(active.planMessage)) {
+            messages.push((active.planMessage = planNote(active.plan)));
+            context = compactContext(messages, settings, tools, policyNow());
           }
-          const context = compactContext(messages, settings, tools, {
-            inputBudget: workingInputBudget,
-            tokenRatio,
-            maxInputTokens: modelInfo?.maxInputTokens,
-          });
           const requestSettings = {
             ...settings,
             maxOutputTokens: context.reservedOutputTokens,
@@ -1314,6 +1477,7 @@ export class AgentEngine {
             signal.throwIfAborted();
             const actual = Number(response.usage?.prompt_tokens);
             // Calibrate against what the provider actually counted, up or down.
+            active.cycleStart ??= actual > 0 ? actual : undefined;
             if (actual > 0)
               tokenRatio = clampRatio((context.tokenRatio * actual) / context.estimatedTokens);
             this.event(active, "model_response", {
@@ -1331,7 +1495,6 @@ export class AgentEngine {
                 Number.isFinite(workingInputBudget)
                   ? workingInputBudget
                   : undefined,
-                learnedImageLimit,
               );
             break;
           } catch (error) {
@@ -1340,71 +1503,40 @@ export class AgentEngine {
               given = true;
               break;
             }
-            if (
-              !(error instanceof ModelEndpointError) ||
-              !error.contextExceeded ||
-              attempt === 4
-            )
+            const refusal = error instanceof ModelEndpointError ? error : undefined;
+            if (!refusal || !(refusal.contextExceeded || refusal.tooManyPictures || refusal.tooBig) || attempt >= attempts)
               throw error;
             this.event(active, "model_error", {
               step,
               attempt,
-              status: error.status,
-              code: error.code,
-              message: error.message,
-              requestId: error.requestId,
+              status: refusal.status,
+              code: refusal.code,
+              message: refusal.message,
+              requestId: refusal.requestId,
             });
             const previousBudget = context.inputBudget;
-            let recoveryOutputTokens = context.reservedOutputTokens;
-            const correctedLimit =
-              error.contextLimit != null &&
-              error.contextLimit < settings.contextWindow;
-            if (correctedLimit) {
-              settings.contextWindow = Math.min(
-                settings.contextWindow,
-                error.contextLimit,
-              );
-              recoveryOutputTokens = Math.min(
-                recoveryOutputTokens,
-                Math.max(
-                  256,
-                  settings.contextWindow - context.estimatedTokens - 2048,
-                ),
-              );
-              workingInputBudget = Math.min(
-                workingInputBudget,
-                Math.max(
-                  1,
-                  settings.contextWindow - recoveryOutputTokens - 2048,
-                ),
-              );
-            }
-            const imageCount = messages.reduce(
-              (sum, m) =>
-                sum +
-                (Array.isArray(m.content)
-                  ? m.content.filter((p: any) => p.type === "image_url").length
-                  : 0),
-              0,
-            );
+            const correctedLimit = refusal.contextLimit != null && refusal.contextLimit < settings.contextWindow;
             let strategy: string;
-            if (correctedLimit) {
-              strategy = "apply_reported_context_limit";
-            } else if (imageCount > 1) {
-              settings.maxImages = 1;
-              learnedImageLimit = 1;
-              strategy = "retain_latest_image";
+            const pictures = measurePictures(messages);
+            if (refusal.tooManyPictures || (refusal.tooBig && pictures.count)) {
+              // Fewer pictures, oldest first, and from now on no more than that in this chat.
+              const model = modelKey(settings);
+              const smaller = refusal.tooManyPictures
+                ? this.pictureLimits.tooMany(active.run.id, model, refusal.message, pictures.count)
+                : this.pictureLimits.tooBig(active.run.id, model, pictures.bytes);
+              if (!smaller) throw error;
+              attempts = Math.min(8, attempts + 1);
+              strategy = "remove_older_pictures";
             } else {
-              workingInputBudget = Math.floor(
-                Math.min(
-                  workingInputBudget,
-                  context.estimatedTokens * 0.72,
-                  settings.contextWindow - recoveryOutputTokens - 2048,
-                ),
-              );
-              strategy = "compact_older_tool_groups";
+              if (correctedLimit) settings.contextWindow = refusal.contextLimit!;
+              else workingInputBudget = Math.floor(Math.min(workingInputBudget, context.estimatedTokens * 0.72));
+              recovered = true;
+              strategy = correctedLimit ? "apply_reported_context_limit" : "compact_older_tool_groups";
+              if (settings.autoCompact && !refusedOnce && compactionDue(messages, settings, tools, policyNow())) {
+                refusedOnce = true;
+                if (await compactByItself(true)) strategy = "summarize_earlier_steps";
+              }
             }
-            recovered = true;
             this.event(active, "context_recovery", {
               step,
               attempt,
@@ -1412,11 +1544,10 @@ export class AgentEngine {
               workingInputBudget: Number.isFinite(workingInputBudget)
                 ? workingInputBudget
                 : undefined,
-              maxImages: settings.maxImages,
+              pictures: this.pictureLimits.for(active.run.id, modelKey(settings)),
               strategy,
-              reportedContextLimit: error.contextLimit,
-              reason:
-                "Retry only the rejected model request. Remove older images before reducing text history. No browser action is replayed.",
+              reportedContextLimit: refusal.contextLimit,
+              reason: "Retry only the rejected model request. No browser action is replayed.",
             });
           } finally {
             active.request = undefined;
@@ -1426,7 +1557,10 @@ export class AgentEngine {
         if (given) continue;
         await pictureTaken();
         const message = response.message;
+        const sent = recorded!.messages;
         messages.push(message);
+        if (settings.autoCompact && message.tool_calls?.length && Number(response.usage?.prompt_tokens) > 0)
+          this.prepareSummary(active, sent, message, settings, modelInfo, tools, policyNow(), Number(response.usage.prompt_tokens));
         if (typeof message.content === "string" && message.content.trim())
           this.event(active, "assistant", { content: scrub(message.content) });
         if (!message.tool_calls?.length) {
@@ -1452,7 +1586,7 @@ export class AgentEngine {
           const unfinished = active.plan?.some((item) => item.status !== "done");
           if (acted && (doubt || unfinished || acted > MANY_ACTIONS) && settings.checkAnswers !== false && answerChecks < 1 && step + 1 < endStep) {
             answerChecks++;
-            const verdict = await this.checkAnswer(active, settings, modelInfo, messages, String(message.content));
+            const verdict = await this.checkAnswer(active, settings, modelInfo, messages, String(message.content), tools, Number(response.usage?.prompt_tokens) || 0);
             if (verdict?.verdict === "fail") {
               messages.push({ role: "user", content: checkFeedback(verdict.reason) });
               continue;

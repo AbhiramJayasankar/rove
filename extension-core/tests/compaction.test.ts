@@ -1,4 +1,4 @@
-import { bodyJson } from "./body";
+import { bodyJson, isSummaryRequest } from "./body";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   applyCompaction,
@@ -129,7 +129,6 @@ describe("compaction in saved chats", () => {
 // Engine tests: a fetch that answers summary requests apart from task steps.
 const reply = (message: any, usage?: any) =>
   new Response(JSON.stringify({ choices: [{ message: { role: "assistant", ...message } }], ...(usage ? { usage } : {}) }));
-const isSummaryRequest = (body: any) => String(body.messages[0].content).startsWith("You compact the history");
 function engineWith(settings: Partial<Settings>, contextWindow = 1048576) {
   const journal: RunEvent[] = [];
   const values: Settings = { ...structuredClone(DEFAULT_SETTINGS), model: "test", approvalMode: "never", contextWindow, ...settings };
@@ -171,7 +170,7 @@ describe("compaction in the agent", () => {
       vi.fn(async (_url: string, init: any) => {
         const body = (await bodyJson(init.body));
         bodies.push(body);
-        if (isSummaryRequest(body)) return reply({ content: "The user compares laptops. A costs $900." }, { prompt_tokens: 50, completion_tokens: 12 });
+        if (isSummaryRequest(body)) return reply({ content: "## Progress\nThe user compares laptops. A costs $900." }, { prompt_tokens: 50, completion_tokens: 12 });
         return reply(steps.shift());
       }),
     );
@@ -181,12 +180,13 @@ describe("compaction in the agent", () => {
     ctx.engine.compact(ctx.recordOf(run), "Keep the prices.");
     await until(() => !ctx.engine.activeRunId);
     const done = ctx.journal.find((item) => item.type === "context_compacted")!;
-    expect(done.data).toMatchObject({ trigger: "manual", instructions: "Keep the prices.", summary: "The user compares laptops. A costs $900." });
+    expect(done.data).toMatchObject({ trigger: "manual", instructions: "Keep the prices.", summary: "## Progress\nThe user compares laptops. A costs $900." });
     expect(done.data.summarizedMessages).toBe(4);
     expect(done.data.tokensAfter).toBeLessThan(done.data.tokensBefore);
     expect(done.data.messages.map((message: any) => message.role)).toEqual(["system", "user", "user", "assistant"]);
-    expect(bodies.find(isSummaryRequest).messages[1].content).toContain("Keep the prices.");
-    expect(bodies.find(isSummaryRequest).tools).toBeUndefined();
+    expect(bodies.find(isSummaryRequest).messages.at(-1).content).toContain("Keep the prices.");
+    // The chat as it was sent, with the same tools: the provider has it in its cache.
+    expect(bodies.find(isSummaryRequest).tools).toEqual(bodies[0].tools);
     // No user message is added for a compaction, and the chat ends as it was.
     expect(ctx.journal.filter((item) => item.type === "user_message")).toHaveLength(0);
     expect(run.status).toBe("completed");
@@ -217,12 +217,12 @@ describe("compaction in the agent", () => {
         vi.fn(async (_url: string, init: any) => {
           const body = (await bodyJson(init.body));
           bodies.push(body);
-          if (isSummaryRequest(body)) return reply({ content: "EARLIER: read pages one to three." });
+          if (isSummaryRequest(body)) return reply({ content: "## Progress\nEARLIER: read pages one to three." });
           step++;
           return reply(step <= 6 ? stepCall(`s${step}`) : { content: "All done." });
         }),
       );
-      const ctx = engineWith({ autoCompact, maxOutputTokens: 2000 }, 40000);
+      const ctx = engineWith({ autoCompact, maxOutputTokens: 2000 }, 36000);
       // Six different pages: a page that is read again only names what the first read shows.
       let page = 0;
       ctx.execute.mockImplementation(async () => ({ text: `Page ${++page} data. `.repeat(700), elements: [{ ref: "r1", name: "Button" }], url: `https://example.test/${page}`, title: "Example" }));
@@ -243,36 +243,13 @@ describe("compaction in the agent", () => {
       }
     }
   });
-  it("does not count pictures that are left out anyway as room a summary would free", async () => {
-    for (const maxImages of [1, 2]) {
-      let step = 0;
-      vi.stubGlobal(
-        "fetch",
-        vi.fn(async (_url: string, init: any) => {
-          const body = await bodyJson(init.body);
-          if (isSummaryRequest(body)) return reply({ content: "Looked at two pages." });
-          step++;
-          return reply(step <= 2 ? { content: null, tool_calls: act(`p${step}`, "browser_screenshot").tool_calls } : { content: "All done." });
-        }),
-      );
-      // Room for about 8,500 tokens of input: the start and one picture are near that, and one picture is more than a quarter of it.
-      const ctx = engineWith({ maxImages }, 26900);
-      let shot = 0;
-      ctx.execute.mockImplementation(async () => ({ dataUrl: `data:image/png;base64,${"A".repeat(400 + ++shot)}`, url: "https://example.test/", title: "Example" }));
-      const run = ctx.engine.start("Look at both pictures.", 7);
-      await until(() => !ctx.engine.activeRunId);
-      expect(run.status).toBe("completed");
-      // With one picture allowed, the first is not sent any more: summarizing its step would free next to nothing.
-      expect(ctx.journal.filter((item) => item.type === "context_compacted")).toHaveLength(maxImages === 1 ? 0 : 1);
-    }
-  });
   it("does not summarize every few steps when the provider's counts stay high", async () => {
     let step = 0;
     vi.stubGlobal(
       "fetch",
       vi.fn(async (_url: string, init: any) => {
         const body = await bodyJson(init.body);
-        if (isSummaryRequest(body)) return reply({ content: "Short summary." });
+        if (isSummaryRequest(body)) return reply({ content: "## Progress\nShort summary." });
         step++;
         // Ten times what was sent, every time: the learned ratio keeps the chat "near the limit".
         const sent = Math.round(JSON.stringify(body).length / 3) * 10;
@@ -298,7 +275,7 @@ describe("compaction in the agent", () => {
       vi.fn(async (_url: string, init: any) => {
         const body = (await bodyJson(init.body));
         bodies.push(body);
-        if (isSummaryRequest(body)) return reply({ content: "Summary while running." });
+        if (isSummaryRequest(body)) return reply({ content: "## Progress\nSummary while running." });
         step++;
         if (step === 3) await gate;
         return reply(step <= 3 ? stepCall(`s${step}`) : { content: "Finished." });
@@ -314,7 +291,7 @@ describe("compaction in the agent", () => {
     const done = ctx.journal.find((item) => item.type === "context_compacted")!;
     expect(done.data).toMatchObject({ trigger: "manual", instructions: "Focus on prices." });
     expect(done.data.messages).toBeUndefined();
-    expect(bodies.find(isSummaryRequest).messages[1].content).toContain("Focus on prices.");
+    expect(bodies.find(isSummaryRequest).messages.at(-1).content).toContain("Focus on prices.");
     expect(bodies.at(-1).messages[2].content).toContain("Summary while running.");
   });
 });

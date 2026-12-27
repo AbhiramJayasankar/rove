@@ -26,7 +26,6 @@ export const DEFAULT_SETTINGS: Settings = {
   contextWindow: 32768,
   contextMode: "auto",
   maxOutputTokens: 16384,
-  maxImages: 4,
   reasoningEffort: "default",
   reasoningFormat: "auto",
   stream: true,

@@ -1,6 +1,6 @@
 <h1 align="center">Rove</h1>
 
-<p align="center"><a href="https://github.com/AbhiramJayasankar/rove/actions/workflows/check.yml"><img src="https://github.com/AbhiramJayasankar/rove/actions/workflows/check.yml/badge.svg" alt="Build and tests"></a> <a href="https://github.com/AbhiramJayasankar/rove/releases/latest"><img src="https://img.shields.io/github/v/release/AbhiramJayasankar/rove" alt="Latest release"></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/AbhiramJayasankar/rove" alt="MIT license"></a></p>
+<p align="center"><a href="https://chromewebstore.google.com/detail/rove/knjpfjicodongpnblahiajkfkdlmlhpj"><img src="https://img.shields.io/chrome-web-store/v/knjpfjicodongpnblahiajkfkdlmlhpj?label=chrome%20web%20store" alt="Rove in the Chrome Web Store"></a> <a href="https://github.com/AbhiramJayasankar/rove/actions/workflows/check.yml"><img src="https://github.com/AbhiramJayasankar/rove/actions/workflows/check.yml/badge.svg" alt="Build and tests"></a> <a href="https://github.com/AbhiramJayasankar/rove/releases/latest"><img src="https://img.shields.io/github/v/release/AbhiramJayasankar/rove" alt="Latest release"></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/AbhiramJayasankar/rove" alt="MIT license"></a></p>
 
 <p align="center"><strong>A browser agent that lives in Chrome and answers to you.</strong><br>
 Bring any OpenAI-compatible model, from OpenAI or OpenRouter to a llama.cpp server on your laptop, and let it work in your own tabs while you do something else.</p>
@@ -18,7 +18,11 @@ Rove is a Chrome extension. You type a task in the side panel (*"draft a follow-
 
 ## Install
 
-Rove is on its way to the Chrome Web Store; until it is listed, you load it as an unpacked extension. It takes about a minute and needs Chrome 125 or newer. Pick whichever route suits you.
+**[Get Rove from the Chrome Web Store](https://chromewebstore.google.com/detail/rove/knjpfjicodongpnblahiajkfkdlmlhpj)** and click **Add to Chrome**. Chrome then keeps it up to date by itself. It needs Chrome 125 or newer. Pin Rove from the puzzle-piece icon in Chrome's toolbar, then click its icon, or press `Alt+Shift+O`, to open the side panel on the current tab.
+
+You can also load Rove from this repository, in one of the three ways below. That version can be newer than the store's, because Google reviews each update first. It also has two extra tools, off until you turn them on: **Run page script** and **Run browser command**.
+
+The store version and a version you load yourself count as two separate extensions, each with its own settings and chats. To switch, save a file with **Settings > Backup** in the one you have and restore it in the other. Chats are not in that file, and removing an extension deletes its chats, so export the ones you want to keep before you remove the old one in `chrome://extensions`.
 
 ### Option 1: download the zip (no tools needed)
 
@@ -28,7 +32,7 @@ Rove is on its way to the Chrome Web Store; until it is listed, you load it as a
 4. Click **Load unpacked** and choose the `rove-<version>` folder (the one that contains `manifest.json`).
 5. Click the puzzle-piece icon in Chrome's toolbar and **pin Rove**. Click its icon, or press `Alt+Shift+O`, to open the side panel on the current tab. The panel stays with the tabs you open it on.
 
-**To update**, unzip the new release anywhere, then either load the new folder with **Load unpacked** or copy its files over the old folder. From 2.17.0 on, Rove then restarts with the new version by itself once it is idle; before that, click the reload icon on Rove's card. Rove has a fixed extension ID, so both routes update the Rove you have and keep your settings and chats. (Updating from 2.6.x or older is the exception; see below.) **Settings > Backup** saves everything to a file if you want a copy first.
+**To update**, unzip the new release anywhere, then either load the new folder with **Load unpacked** or copy its files over the old folder. From 2.17.0 on, Rove then restarts with the new version by itself once it is idle; before that, click the reload icon on Rove's card. Rove has a fixed extension ID, so both routes update the Rove you have and keep your settings and chats. (Updating from 2.6.x or older is the exception; see below.) **Settings > Backup** saves your settings to a file if you want a copy first (chats are not included).
 
 ### Updating from 2.6.x or older
 
@@ -165,6 +169,8 @@ Rove ships a small MCP server, `mcp/rove-mcp.mjs`, inside the extension folder. 
 ```sh
 claude mcp add rove --scope user -e ROVE_TOKEN=<token from Rove> -- node "C:\path\to\Rove\mcp\rove-mcp.mjs"
 ```
+
+If you installed Rove from the Chrome Web Store, use **Save the script**; the command Rove shows then also contains `ROVE_EXTENSION_ID`, which the script needs to recognise the store version.
 
 For other apps, copy the JSON config shown under it instead. Rove connects within 30 seconds of the app starting, and the panel shows which app is connected and what it did lately.
 

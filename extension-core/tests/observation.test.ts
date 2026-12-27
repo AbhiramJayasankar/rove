@@ -180,16 +180,18 @@ describe("snapshot deduplication", () => {
       shortenNewSnapshots(messages);
       return /^snapshot: \d+/m.exec(messages.at(-1).content)?.[0];
     };
-    const tight = { ...DEFAULT_SETTINGS, contextWindow: 2900, maxOutputTokens: 256, maxImages: 0 };
+    // Room for the task and the newest step only, so the oldest steps are dropped.
+    const tight = { ...DEFAULT_SETTINGS, contextWindow: 2900, maxOutputTokens: 256 };
+    const room = { inputBudget: 600 };
 
     it("go on after the oldest steps were dropped", () => {
       const messages = chat(3);
       expect(messages[7].content).toContain("snapshot: 3");
-      compactContext(messages, tight, []);
+      compactContext(messages, tight, [], room);
       expect(messages.map((message) => message.content).join("\n")).not.toMatch(/^snapshot: /m);
       expect(next(messages)).toBe("snapshot: 4");
       messages.push(...read("small2", "Clicked."));
-      compactContext(messages, tight, []);
+      compactContext(messages, tight, [], room);
       expect(messages.map((message) => message.content).join("\n")).not.toMatch(/^snapshot: /m);
       expect(next(messages, "last")).toBe("snapshot: 5");
     });

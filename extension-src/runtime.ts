@@ -4,7 +4,7 @@ import { Validator } from "@cfworker/json-schema";
 import { AgentEngine, MAX_CONCURRENT_RUNS, askLanding, blockedLanding, contextBaseline, withheld, type Origin } from "../extension-core/agent";
 import { conversationHistory, expandedRequests, historyBeforeEdit } from "../extension-core/conversation";
 import { publicEvent } from "../shared/runEvents";
-import { ModelCatalogue, effectiveSettings } from "../extension-core/catalogue";
+import { ModelCatalogue, effectiveSettings, onlyLocalModel } from "../extension-core/catalogue";
 import { BUILTIN_TOOLS, getTools } from "../extension-core/tools";
 import { getModelTools, resolveCall } from "../extension-core/surface";
 import { APPROVED_FOR, IN_REPLY, LINK, OPENED_BY_PAGE } from "../shared/actionNotes";
@@ -585,8 +585,8 @@ const engine: AgentEngine = new AgentEngine({
   },
   resolveModel: (settings, key, signal) =>
     catalogue.resolve(settings, key, signal),
-  learnContextBudget: (settings, key, budget, maxImages) => {
-    catalogue.learn(settings, key, budget, maxImages);
+  learnContextBudget: (settings, key, budget) => {
+    catalogue.learn(settings, key, budget);
     broadcast("model_info", catalogue.peek(store.settings, apiKey));
   },
   emit: (runId, event) => {
@@ -1356,6 +1356,14 @@ async function route(path: string, method: string, body: any, settingsLocked = f
   }
   if (method === "GET" && path === "/api/models") {
     const { models, warnings } = await listProviderModels(url.searchParams.has("refresh"));
+    const mine = models.filter((model) => model.providerId === providers.activeId && model.source.startsWith(store.settings.baseUrl.replace(/\/+$/, "")));
+    const renamed = store.settings.model && !mine.some((model) => model.id === store.settings.model) ? onlyLocalModel(mine) : null;
+    if (renamed) {
+      const settings = { ...store.settings, model: renamed.id };
+      await providers.saveCurrent(settings, apiKey);
+      store.settings = settings;
+      broadcast("settings", settingsResult());
+    }
     const modelInfo = catalogue.peek(store.settings, apiKey);
     broadcast("model_info", modelInfo);
     return { models, modelInfo, warnings };

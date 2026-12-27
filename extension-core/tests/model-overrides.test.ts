@@ -37,6 +37,26 @@ describe("llama.cpp detection", () => {
     expect(reasoningOptions(settings, model).map((option) => option.value)).toEqual(["none", "high"]);
     expect(generationOptions({ ...settings, reasoningEffort: "none" }, model)).toMatchObject({ reasoning_effort: "none" });
   });
+  it("offers the levels the chat template accepts, and never sends another", async () => {
+    llamaServer({ build_info: "b1", modalities: { vision: true }, chat_template: "{%- set resolved_reasoning_effort = reasoning_effort|default('xhigh') %}{%- if resolved_reasoning_effort not in ('xhigh', 'medium', 'low') %}{{- raise_exception('Unexpected') }}{%- endif %}<think>" });
+    const [model] = await new ModelCatalogue(storage()).list(settings, "");
+    const levels = ["none", "low", "medium", "xhigh"];
+    expect(reasoningOptions(settings, model).map((option) => option.value)).toEqual(levels);
+    for (const effort of levels) expect(generationOptions({ ...settings, reasoningEffort: effort }, model)).toMatchObject({ reasoning_effort: effort });
+    // "High" picked before the levels were known, and the default.
+    for (const effort of ["high", "default"]) expect(effectiveSettings({ ...settings, reasoningEffort: effort }, model).reasoningEffort).toBe("xhigh");
+  });
+  it("names a model file without its folders, and keeps using the only model after a rename", async () => {
+    const serve = (...ids: string[]) => vi.stubGlobal("fetch", vi.fn(async (url: string) => String(url).endsWith("/props")
+      ? new Response("{}", { status: 404 }) : new Response(JSON.stringify({ data: ids.map((id) => ({ id, owned_by: "llamacpp" })) }))));
+    const file = "C:\\models\\..\\tiny\\Tiny-27B-Q4.gguf";
+    serve(file);
+    expect(await new ModelCatalogue(storage()).resolve({ ...settings, model: file }, "")).toMatchObject({ id: file, name: "Tiny-27B-Q4" });
+    serve("Tiny");
+    expect(await new ModelCatalogue(storage()).resolve({ ...settings, model: file }, "")).toMatchObject({ id: "Tiny" });
+    serve("Tiny", "Other");
+    expect(await new ModelCatalogue(storage()).resolve({ ...settings, model: file }, "")).toBeNull();
+  });
   it("stays quiet when the server has no /props", async () => {
     llamaServer(null);
     const [model] = await new ModelCatalogue(storage()).list(settings, "");

@@ -12,9 +12,9 @@ Everything needed to list Rove in the Chrome Web Store: the package, the images,
 6. **Privacy practices tab.** Paste the single purpose and each permission justification, answer "No" to remote code, tick the data types listed below, tick the three certifications, and paste the privacy policy URL.
 7. **Distribution tab.** Free, Public, all regions.
 8. **Submit for review.** Broad host permissions and the debugger permission mean an in-depth review: a few days, sometimes a few weeks. Once approved you have 30 days to publish (or tick "publish automatically" when submitting).
-9. **After it is live**, tell me the store ID or link, and I will add the store link to the README and the MCP setup notes.
+9. **Live since December 2026:** https://chromewebstore.google.com/detail/rove/knjpfjicodongpnblahiajkfkdlmlhpj (ID `knjpfjicodongpnblahiajkfkdlmlhpj`).
 
-Updates: bump the version, run `npm run package:store`, and upload the new zip to the same item.
+Updates: bump the version, run `npm run package:store`, upload the new zip under **Package > Upload new package** of the same item, and submit it for review.
 
 ## Package
 

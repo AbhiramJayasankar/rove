@@ -10,6 +10,7 @@ import {
 import type { RunEvent } from "../shared/types";
 import { useT } from "./i18n";
 import Markdown from "./markdown";
+import { tookText, toolTitle, type Facts } from "./eventTitles";
 export const statusLabels: Record<string, string> = {
   running: "Working",
   awaiting_approval: "Waiting for you",
@@ -120,59 +121,7 @@ export type Shot = {
   tabId?: number;
 };
 export type Action = (name: string, task: () => Promise<void>) => Promise<void>;
-type Translate = (text: string, vars?: Record<string, string | number>) => string;
-export function toolTitle(
-  name: string,
-  args: Record<string, any> = {},
-  t: Translate = (text, vars) => (vars ? text.replace(/\{(\w+)\}/g, (m, key) => String(vars[key] ?? m)) : text),
-): string {
-  if (name === "browser_type")
-    return args.text ? t("Type “{text}”", { text: String(args.text).slice(0, 80) }) : t("Type text");
-  if (name === "browser_navigate") {
-    try {
-      return t("Open {host}", { host: new URL(args.url).hostname });
-    } catch {
-      return t("Open page");
-    }
-  }
-  if (name === "web_search")
-    return args.query ? t("Search “{query}”", { query: String(args.query).slice(0, 80) }) : t("Search the web");
-  if (name === "browser_press_key")
-    return args.key ? t("Press {key}", { key: args.key }) : t("Press key");
-  const titles: Record<string, string> = {
-    browser_snapshot: "Read page",
-    browser_screenshot: "Capture screenshot",
-    browser_click: "Click element",
-    browser_scroll: "Scroll page",
-    browser_tabs: "Read tabs",
-    browser_select: "Select option",
-    browser_history: "Navigate history",
-    browser_close_tab: "Close tab",
-    browser_wait: "Wait",
-    browser_wait_for: "Wait for page",
-    update_plan: "Update plan",
-    browser_fill_form: "Fill form",
-    browser_webmcp_tools: "List site tools",
-    browser_webmcp_call: "Use site tool",
-    browser_hover: "Hover element",
-    browser_drag: "Drag element",
-    browser_downloads: "Check downloads",
-    browser_save_file: args.filename ? t("Save {name}", { name: String(args.filename).slice(0, 60) }) : "Save file",
-    browser_dialog: "Handle dialog",
-    browser_upload: "Upload file",
-    browser_logs: "Read console and network",
-    browser_evaluate: "Run page script",
-    browser_cdp: "Run browser command",
-    ask_user: "Ask a question",
-    start_session: args.prompt ? t("Start a session: {name}", { name: String(args.prompt).slice(0, 80) }) : "Start another session",
-    find_sessions: args.query ? t("Find sessions about {name}", { name: String(args.query).slice(0, 60) }) : "Find sessions",
-    read_session: "Read a session",
-    message_session: args.session === "main" ? "Write to the main session" : args.session ? t("Write to session {name}", { name: String(args.session).slice(0, 12) }) : "Write to a session",
-    wait_for_sessions: "Wait for sessions",
-    stop_session: args.session ? t("Stop session {name}", { name: String(args.session).slice(0, 12) }) : "Stop a session",
-  };
-  return titles[name] ? t(titles[name]) : name;
-}
+export { toolTitle };
 /** The time a message was sent, with its date once that day is over. */
 export function MessageTime({ time }: { time: string }) {
   useToday();
@@ -208,14 +157,18 @@ export const AssistantMessage = memo(function AssistantMessage({ content, growin
 export const ToolActivity = memo(function ToolActivity({
   event,
   result,
+  facts,
   working,
 }: {
   event: RunEvent;
   result?: RunEvent;
+  /** What the chat says about this call: the control it used, how long it took. */
+  facts?: Facts;
   working: boolean;
 }) {
   const t = useT();
   const [expanded, setExpanded] = useState(false);
+  const title = toolTitle(event.data.name, event.data.args, t, facts);
   return (
     <div className={`tool-activity ${result?.data.error ? "has-error" : ""}`}>
       <button
@@ -232,7 +185,9 @@ export const ToolActivity = memo(function ToolActivity({
         ) : (
           <ChevronRight size={14} />
         )}
-        <span>{toolTitle(event.data.name, event.data.args, t)}</span>
+        <span className="tool-title" title={title}>{title}</span>
+        {facts?.ms != null && <span className="took">{tookText(facts.ms)}</span>}
+        <code className="tool-name">{event.data.name}</code>
         <ChevronRight size={13} className={expanded ? "rotated" : ""} />
       </button>
       {expanded && (

@@ -1,4 +1,4 @@
-import { bodyJson } from "./body";
+import { bodyJson, isSummaryRequest } from "./body";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentEngine } from "../agent";
 import { executeTool, getTools } from "../tools";
@@ -295,6 +295,7 @@ describe("agent execution loop", () => {
           { status: 400 },
         ),
       )
+      .mockResolvedValueOnce(response("## Progress\nRead the page and clicked r1."))
       .mockResolvedValueOnce(response("Recovered and verified."));
     vi.stubGlobal("fetch", fetchMock);
     const learn = vi.fn();
@@ -308,7 +309,7 @@ describe("agent execution loop", () => {
     const run = ctx.engine.start("Inspect, click, then verify.", 7);
     await until(() => !ctx.engine.activeRunId);
     expect(run.status).toBe("completed");
-    expect(fetchMock).toHaveBeenCalledTimes(5);
+    expect(fetchMock).toHaveBeenCalledTimes(6);
     expect(
       ctx.execute.mock.calls
         .filter((c) => c[0] !== "browser_screenshot")
@@ -317,13 +318,11 @@ describe("agent execution loop", () => {
     expect(
       ctx.events.filter((e) => e.type === "context_recovery"),
     ).toHaveLength(1);
-    expect(
-      ctx.events.some(
-        (e) => e.type === "context_usage" && e.data.droppedMessages > 0,
-      ),
-    ).toBe(true);
+    expect(ctx.events.find((e) => e.type === "context_recovery")?.data.strategy).toBe("summarize_earlier_steps");
     expect(learn).toHaveBeenCalled();
-    const retry = (await bodyJson(fetchMock.mock.calls[4][1].body));
+    // The conversation was just refused as too long, so the summary is made from its text.
+    expect((await bodyJson(fetchMock.mock.calls[4][1].body)).messages[0].content).toContain("You compact the history");
+    const retry = (await bodyJson(fetchMock.mock.calls[5][1].body));
     expect(retry.messages[1].content).toContain("Inspect, click, then verify.");
     expect(
       retry.messages.some((m: any) =>
@@ -331,7 +330,7 @@ describe("agent execution loop", () => {
       ),
     ).toBe(true);
   });
-  it("reduces old screenshots first without discarding text or lowering advertised context", async () => {
+  it("sends fewer pictures after a request too big in bytes, and changes nothing else", async () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(
@@ -344,11 +343,11 @@ describe("agent execution loop", () => {
         new Response(
           JSON.stringify({
             error: {
-              code: "context_length_exceeded",
-              message: "Context length exceeded",
+              code: "request_too_large",
+              message: "The request is larger than 4 MB.",
             },
           }),
-          { status: 400 },
+          { status: 413 },
         ),
       )
       .mockResolvedValueOnce(response("Recovered."));
@@ -376,12 +375,13 @@ describe("agent execution loop", () => {
     ).toHaveLength(1);
     expect(
       ctx.events.find((e) => e.type === "context_recovery")?.data.strategy,
-    ).toBe("retain_latest_image");
+    ).toBe("remove_older_pictures");
     expect(
       ctx.events.filter((e) => e.type === "context_usage").at(-1)?.data
         .contextWindow,
     ).toBe(1048576);
-    expect(learn).toHaveBeenCalledWith(expect.anything(), "", undefined, 1);
+    expect(learn).not.toHaveBeenCalled();
+    expect(retry.messages[0]).toEqual((await bodyJson(fetchMock.mock.calls[2][1].body)).messages[0]);
   });
   it("preserves long provider reasoning in the trace and subsequent requests", async () => {
     const reasoning = "Reasoning detail. ".repeat(3000);
@@ -1155,7 +1155,7 @@ describe("review fix regressions", () => {
     expect(events.slice(statusIdx + 1).some((e) => e.type === "model_delta")).toBe(false);
   });
 
-  it("r09-5: applies a reported context limit before reducing maxImages to 1", async () => {
+  it("r09-5: applies a reported context limit and keeps the pictures", async () => {
     let calls = 0;
     vi.stubGlobal("fetch", vi.fn(async () => {
       calls++;
@@ -1166,7 +1166,7 @@ describe("review fix regressions", () => {
       }
       return response("Recovered.");
     }));
-    const ctx = setup({ maxImages: 4, contextWindow: 65536 });
+    const ctx = setup({ contextWindow: 65536 });
     const run: RunRecord = {
       id: "img-limit",
       prompt: "Look.",
@@ -1189,7 +1189,7 @@ describe("review fix regressions", () => {
     await until(() => !ctx.engine.activeRunId);
     const recovery = eventsOf(next).find((e) => e.type === "context_recovery");
     expect(recovery?.data.strategy).toBe("apply_reported_context_limit");
-    expect(recovery?.data.maxImages).toBe(4);
+    expect(recovery?.data.pictures).toEqual({});
   });
 
   it("r09-4: stops when checkpoint fails before checkAnswer", async () => {
@@ -1225,8 +1225,7 @@ describe("review fix regressions", () => {
     vi.stubGlobal("fetch", vi.fn(async (_url: string, init: any) => {
       const body = await bodyJson(init.body);
       bodies.push(body);
-      if (String(body.messages[0].content).startsWith("You compact the history"))
-        return response("Summary of earlier steps.");
+      if (isSummaryRequest(body)) return response("## Progress\nSummary of earlier steps.");
       step++;
       if (step === 1) return response(null, [call("p1", "update_plan", { steps: [{ step: "Read page", status: "in_progress" }] })]);
       if (step === 2) {
@@ -1249,8 +1248,10 @@ describe("review fix regressions", () => {
     await until(() => !ctx.engine.activeRunId);
     const { requestMessages } = await import("../conversation");
     const recorded = requestMessages(eventsOf(run))!;
-    const lastBody = bodies.findLast((b) => !String(b.messages[0].content).startsWith("You compact the history"));
-    expect(lastBody.messages[0].content).toContain("Read page");
-    expect(recorded[0].content).toContain("Read page");
+    const lastBody = bodies.findLast((b) => !isSummaryRequest(b));
+    // At the end, as a message of its own: the system message stays as it was.
+    expect(lastBody.messages.at(-1).content).toContain("[>] Read page");
+    expect(lastBody.messages[0]).toEqual(bodies[0].messages[0]);
+    expect(recorded.at(-1).content).toContain("[>] Read page");
   });
 });
