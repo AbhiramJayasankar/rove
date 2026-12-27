@@ -6,7 +6,6 @@ const automaticSettings = {
   reasoningFormat: "auto",
   stream: true,
   vision: true,
-  maxImages: DEFAULT_SETTINGS.maxImages,
 } as const;
 const intBetween = (min: number, max: number) => z.int().check(z.gte(min), z.lte(max));
 const REASONING_ID = /^[a-z][a-z0-9_-]{0,39}$/;
@@ -60,7 +59,6 @@ export const settingsSchema = z.pipe(
     contextMode: z._default(z.literal("auto"), "auto"),
     contextWindow: z._default(intBetween(4096, 4000000), DEFAULT_SETTINGS.contextWindow),
     maxOutputTokens: z._default(intBetween(256, 256000), DEFAULT_SETTINGS.maxOutputTokens),
-    maxImages: z._default(intBetween(0, 20), DEFAULT_SETTINGS.maxImages),
     reasoningEffort: z._default(z.string().check(z.regex(REASONING_ID)), "default"),
     reasoningFormat: z._default(z.literal("auto"), "auto"),
     stream: z._default(z.literal(true), true),

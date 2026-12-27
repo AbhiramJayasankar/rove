@@ -69,8 +69,9 @@ describe("large model context", () => {
     ];
     const usage = compactContext(
       messages,
-      { ...DEFAULT_SETTINGS, maxImages: 1 },
+      DEFAULT_SETTINGS,
       [],
+      { pictures: { count: { trigger: 2, target: 1 } } },
     );
     expect(usage.removedImages).toBe(2);
     expect(messages.filter((m) => m.role === "tool")).toHaveLength(3);
@@ -90,9 +91,9 @@ describe("large model context", () => {
         ...DEFAULT_SETTINGS,
         contextWindow: 7000,
         maxOutputTokens: 512,
-        maxImages: 0,
       },
       [],
+      { pictures: { count: { trigger: 0, target: 0 } } },
     );
     expect(usage.droppedMessages).toBeGreaterThan(0);
     expect(messages[1].content).toBe("Task");
@@ -142,7 +143,7 @@ describe("small model context", () => {
     ];
     expect(() => compactContext(messages, small, [])).toThrow(/This chat's newest step needs about [\d,]+ tokens, more than the [\d,]+ this model has room for/);
   });
-  it("sizes reservedOutputTokens from the expanded newest snapshot", () => {
+  it("makes room for the newest snapshot written out, and gives the answer the rest", () => {
     const snap = (url: string, prefix: string) => formatSnapshot({
       tabId: 1, url, title: "Docs",
       viewport: { width: 1280, height: 800 },
@@ -172,12 +173,12 @@ describe("small model context", () => {
       { role: "assistant", content: null, tool_calls: [{ id: "2", type: "function", function: { name: "browser_snapshot", arguments: "{}" } }] },
       { role: "tool", tool_call_id: "2", content: fullSnap },
     ];
-    const windowCfg = { ...DEFAULT_SETTINGS, contextWindow: 12000, maxOutputTokens: 12000, maxImages: 0 };
+    const windowCfg = { ...DEFAULT_SETTINGS, contextWindow: 12000, maxOutputTokens: 12000 };
+    // The room is measured with the snapshot written out: naming lines of one that may be dropped is no saving.
     const fromFull = compactContext(expandedOnly, windowCfg, []);
-    // Verify the expanded snapshot actually forces reservedOutputTokens below maxOutputTokens.
     expect(fromFull.reservedOutputTokens).toBeLessThan(windowCfg.maxOutputTokens);
-    const fromShort = compactContext(shortened, { ...windowCfg, maxOutputTokens: fromFull.reservedOutputTokens + 500 }, []);
-    // If shortened fails to expand during sizing, reservedOutputTokens would jump by hundreds of tokens.
-    expect(Math.abs(fromShort.reservedOutputTokens - fromFull.reservedOutputTokens)).toBeLessThanOrEqual(8);
+    const fromShort = compactContext(shortened, windowCfg, []);
+    expect(fromShort.inputBudget).toBe(fromFull.inputBudget);
+    expect(fromShort.estimatedTokens + fromShort.reservedOutputTokens + 2048).toBeLessThanOrEqual(windowCfg.contextWindow);
   });
 });

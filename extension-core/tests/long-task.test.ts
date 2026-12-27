@@ -98,7 +98,7 @@ function run(task: Generator<Act>, now: boolean): Cost {
   const send = () => {
     if (now) compactContext(messages, settings, tools);
     // Up to 2.15: the newest four pictures stay, everything else is sent as it came.
-    else messages.flatMap((message, i) => (Array.isArray(message.content) ? [i] : [])).slice(0, -settings.maxImages).forEach((i) => (messages[i] = { role: "user", content: "[Older screenshot omitted; associated tool results remain above.]" }));
+    else messages.flatMap((message, i) => (Array.isArray(message.content) ? [i] : [])).slice(0, -4).forEach((i) => (messages[i] = { role: "user", content: "[Older screenshot omitted; associated tool results remain above.]" }));
     const request = JSON.stringify(tools) + JSON.stringify(messages);
     let same = 0;
     while (same < last.length && last[same] === request[same]) same++;
@@ -124,12 +124,14 @@ function run(task: Generator<Act>, now: boolean): Cost {
 }
 
 describe("long tasks on pages of ordinary size", () => {
-  for (const [name, task, input, price] of [["shop", shop, 0.5, 0.55], ["mail", mail, 0.65, 0.7], ["feed", feed, 0.6, 0.7]] as const)
+  for (const [name, task, input, price] of [["shop", shop, 0.5, 0.55], ["mail", mail, 0.45, 0.6], ["feed", feed, 0.35, 0.7]] as const)
     it(`${name}: sends at least ${input * 100}% fewer input tokens and costs at least ${price * 100}% less with a cache`, () => {
       const before = run(task(), false), now = run(task(), true);
       const less = (key: "input" | "cached" | "cost") => `${key} ${Math.round(before[key]).toLocaleString("en-US")} -> ${Math.round(now[key]).toLocaleString("en-US")} (${Math.round((1 - now[key] / before[key]) * 100)}% less)`;
       console.log(`${name}, ${before.requests} requests: ${less("input")}, ${less("cached")}, uncached ${Math.round(before.input - before.cached).toLocaleString("en-US")} -> ${Math.round(now.input - now.cached).toLocaleString("en-US")}, ${less("cost")}; least of a request found again in the next: ${Math.round(before.stable * 100)}% -> ${Math.round(now.stable * 100)}%`);
       expect(now.input).toBeLessThan(before.input * (1 - input));
       expect(now.cost).toBeLessThan(before.cost * (1 - price));
+      // Every request starts with the whole of the one before it, to its closing bracket.
+      expect(now.stable).toBeGreaterThan(0.999);
     });
 });

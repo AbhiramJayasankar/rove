@@ -2,6 +2,48 @@
 
 Rove follows [semantic versioning](https://semver.org). The version lives in `package.json`; the build copies it into the extension manifest and the app.
 
+## 2.21.1 - 2026-12-27
+
+### Changed
+- **Rove is in the Chrome Web Store.** The README links to it and explains how to install it from there, how it differs from the GitHub version, and how to move your settings between the two.
+
+## 2.21.0 - 2026-12-27
+
+### Added
+- **Cache hits and misses for every step.** Each reply in the list of actions and in the trace shows how much of its input came from the service's cache. When the service read something again that this chat had already sent, that amount stands beside it in color, so you see exactly where a miss happened. New text is not counted as a miss, nor is the rounding of services that keep a chat in blocks; hover to see both numbers.
+
+## 2.20.0 - 2026-12-27
+
+### Added
+- **Cache hit rate in the context menu.** The ring next to the message box now shows how much of a chat's input the service read from its cache.
+- **Clear titles for everything Rove did, and how long it took.** The trace and the list of actions name the button, field, page or search, for example *Click "Add to cart"* or *Read page: Amazon.in*, with the tool's own name beside it. Next to the title is the time the tool or the model needed, without the time spent waiting for your approval. This works for older chats too, and the trace filter finds these titles.
+
+### Changed
+- **More of each chat comes from the service's cache.** Services that run on many machines are told which requests belong to the same chat, so they reach the machine that has already read it. Rove does this only where the service documents it: OpenRouter, OpenAI, Azure OpenAI, xAI, Fireworks, Together, Cerebras, Mistral, Moonshot and DeepInfra. What is sent is the chat's own random ID.
+- **The check of a finished answer is asked at the end of the chat,** which the service has already read, instead of in a separate request that it reads from the start. In very long chats, where that would cost more, it stays separate.
+- Qwen models on OpenRouter get the cache marks they need to reuse a chat.
+
+### Fixed
+- Cached tokens are now counted for services that report them under other names.
+
+## 2.19.6 - 2026-12-27
+
+### Changed
+- **Long tasks reuse much more of what the model has already read.** Rove kept only the newest four pictures and took older ones out one by one. Each time, the service had to read everything after that picture again. Now nothing that was sent changes until the chat is compacted. Pictures stay until they pass 25 MB; then the oldest go at once, down to 15 MB.
+- **Compacting is faster.** The summary is asked for at the end of the chat, which the service still has in its cache, instead of sending the whole history again in another form. For online services it is prepared in the background, so the task rarely waits for it. The newest steps stay in full beside it, not only the last one.
+- The plan and the tools for other sessions no longer change the start of a chat halfway through.
+- An answer may use all the room a request leaves, so a chat holds more before it is compacted.
+
+### Fixed
+- When a service refuses a request for its size or its number of pictures, Rove sends fewer pictures, remembers the limit for that chat and carries on. It used to stop with an error.
+- A chat that is too long for a llama.cpp server is recognized as such and compacted, instead of failing.
+
+## 2.19.5 - 2026-12-27
+
+### Fixed
+- **Local models get the reasoning levels they accept.** Rove offered Off and High for every thinking model on a llama.cpp server, and one that knows only other levels answered "High" with an error. The menu now shows the levels the model's own chat template lists.
+- A model on a llama.cpp server is shown by its name instead of the whole path of its file, and stays chosen when the server gives its only model another name.
+
 ## 2.19.4 - 2026-12-24
 
 ### Added

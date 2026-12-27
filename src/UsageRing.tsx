@@ -5,6 +5,7 @@ import { chatUsage } from "../shared/usage";
 import { tokenCount } from "./ModelPicker";
 import { usePopover } from "./Popover";
 import { speedText } from "./ui";
+import { percentText } from "./eventTitles";
 import { useT } from "./i18n";
 const format = (value: number) => value.toLocaleString();
 export default memo(function UsageRing({
@@ -26,7 +27,7 @@ export default memo(function UsageRing({
 }) {
   const id = useId();
   const t = useT();
-  const popup = usePopover({ width: 270 });
+  const popup = usePopover({ width: 270, height: 520 });
   useEffect(() => {
     if (popup.shown) popup.panel.current?.focus();
   }, [popup.shown]);
@@ -107,6 +108,12 @@ export default memo(function UsageRing({
                   <dd>{format(usage.cached)}</dd>
                 </>
               )}
+              {usage.cacheHitRate != null && (
+                <>
+                  <dt>{t("Cache hit rate")}</dt>
+                  <dd>{percentText(usage.cacheHitRate)}</dd>
+                </>
+              )}
               {usage.reasoning > 0 && (
                 <>
                   <dt>{t("Reasoning tokens")}</dt>
@@ -152,7 +159,7 @@ export default memo(function UsageRing({
               <div className="usage-compact">
                 <span>
                   {autoCompact
-                    ? t("Compacts automatically at {percent}% of the input budget.", { percent: 85 })
+                    ? t("Compacts automatically at {percent}% of the input budget.", { percent: 100 })
                     : t("Automatic compaction is off.")}
                 </span>
                 <button

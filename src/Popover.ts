@@ -10,8 +10,9 @@ const TABBABLE = "button:not(:disabled), input:not(:disabled), textarea:not(:dis
 /** Shared non-modal popup geometry and dismissal for all compact controls. */
 export function usePopover({
   width = 240,
+  height = 370,
   placement = "top",
-}: { width?: number; placement?: "top" | "bottom" } = {}) {
+}: { width?: number; /** At most; less where there is no room. */ height?: number; placement?: "top" | "bottom" } = {}) {
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
@@ -44,11 +45,11 @@ export function usePopover({
         ...(top
           ? {
               bottom: innerHeight - rect.top + 7,
-              maxHeight: Math.max(80, Math.min(370, above - 7)),
+              maxHeight: Math.max(80, Math.min(height, above - 7)),
             }
           : {
               top: rect.bottom + 7,
-              maxHeight: Math.max(80, Math.min(370, below - 7)),
+              maxHeight: Math.max(80, Math.min(height, below - 7)),
             }),
       });
     };

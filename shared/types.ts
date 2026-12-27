@@ -47,7 +47,6 @@ export interface ModelInfo {
   source: string;
   fetchedAt: string;
   workingInputBudget?: number;
-  workingMaxImages?: number;
 }
 export interface Settings {
   baseUrl: string;
@@ -70,7 +69,6 @@ export interface Settings {
   contextWindow: number;
   contextMode: "auto";
   maxOutputTokens: number;
-  maxImages: number;
   reasoningEffort: string;
   reasoningFormat: "auto";
   stream: boolean;

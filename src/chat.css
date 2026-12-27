@@ -586,30 +586,27 @@
   list-style: none;
   font-size: 12.5px;
   font-weight: 500;
-  text-transform: capitalize;
 }
 .app-shell .trace-event summary::-webkit-details-marker {
   display: none;
 }
-.app-shell .trace-event summary > span {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.app-shell .trace-event summary > span:before {
+.app-shell .trace-event summary > .trace-title:before {
   content: "";
+  display: inline-block;
+  margin-right: 10px;
+  vertical-align: 1px;
   width: 7px;
   height: 7px;
   border-radius: 50%;
   background: var(--accent);
 }
-.app-shell .trace-event.kind-model summary > span:before {
+.app-shell .trace-event.kind-model summary > .trace-title:before {
   background: var(--muted);
 }
-.app-shell .trace-event.kind-tool summary > span:before {
+.app-shell .trace-event.kind-tool summary > .trace-title:before {
   background: var(--warning);
 }
-.app-shell .trace-event.kind-error summary > span:before {
+.app-shell .trace-event.kind-error summary > .trace-title:before {
   background: var(--danger);
 }
 .app-shell .trace-event summary time {

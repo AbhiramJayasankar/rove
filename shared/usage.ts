@@ -57,6 +57,7 @@ export function chatUsage(events: RunEvent[], fallback?: ModelInfo | null, basel
     input = 0,
     output = 0,
     cached = 0,
+    cacheInput = 0,
     reasoning = 0,
     cost = 0,
     responses = 0,
@@ -68,9 +69,9 @@ export function chatUsage(events: RunEvent[], fallback?: ModelInfo | null, basel
     if (event.type === "model_metadata") model = event.data.model || null;
     // A compaction's summary and the answer check are model calls too. A check that failed to run has
     // no response to count, like a failed model request.
-    if (event.type === "answer_check" ? event.data.verdict === "error" : event.type !== "model_response" && event.type !== "context_compacted") continue;
+    if (event.type === "answer_check" ? event.data.verdict === "error" : !["model_response", "context_compacted", "summary_unused"].includes(event.type)) continue;
     responses++;
-    if (event.type === "context_compacted" || event.type === "answer_check") extraCalls++;
+    if (event.type !== "model_response") extraCalls++;
     const usage = event.data.usage;
     const inTokens = number(usage?.prompt_tokens ?? usage?.input_tokens),
       outTokens = number(usage?.completion_tokens ?? usage?.output_tokens);
@@ -82,11 +83,13 @@ export function chatUsage(events: RunEvent[], fallback?: ModelInfo | null, basel
       output += outTokens;
       outputReports++;
     }
-    cached +=
-      number(
-        usage?.prompt_tokens_details?.cached_tokens ??
-          usage?.input_tokens_details?.cached_tokens,
-      ) || 0;
+    const fromCache = number(
+      usage?.prompt_tokens_details?.cached_tokens ??
+        usage?.input_tokens_details?.cached_tokens,
+    );
+    cached += fromCache || 0;
+    // Only requests that say how much came from the cache count toward its hit rate.
+    if (fromCache != null) cacheInput += inTokens ?? 0;
     reasoning +=
       number(
         usage?.completion_tokens_details?.reasoning_tokens ??
@@ -127,6 +130,8 @@ export function chatUsage(events: RunEvent[], fallback?: ModelInfo | null, basel
     input,
     output,
     cached,
+    /** Share of the input that the service read from its cache, 0 to 1. Undefined when it does not say. */
+    cacheHitRate: cacheInput > 0 ? Math.min(1, cached / cacheInput) : undefined,
     reasoning,
     cost: costReports === requests ? cost : undefined,
     requests,
