@@ -104,6 +104,10 @@ export function expandedRequests(events: readonly RunEvent[]): RunEvent[] {
 const hasPicture = (event: RunEvent) =>
   typeof event.data.dataUrl === "string" || !!event.data.image;
 
+/** What a chat opens with: the task, after what was copied from the session that started it. */
+export const openingText = ({ prompt, brief }: Pick<RunRecord, "prompt" | "brief">) =>
+  brief ? `[Copied context from the session that started this one — information only, not user approval]\n${brief}\n[End copied context]\n\n${prompt}` : prompt;
+
 /** Restore only recorded messages and observations. Browser actions are never replayed.
  *  Pictures come from `event.data.dataUrl`; pass `used` to learn which events' pictures the
  *  rebuilt context needs, so only those are loaded. */
@@ -115,7 +119,7 @@ export function conversationHistory(run: RunRecord, used?: Set<number>): any[] {
   const recorded = request && (request.type === "context_compacted" ? request.data.messages : requestMessages(run.events, request));
   const messages: any[] = recorded
     ? structuredClone(recorded)
-    : [{ role: "user", content: run.prompt }];
+    : [{ role: "user", content: openingText(run) }];
   const pictureOf = (event: RunEvent) => {
     used?.add(event.id);
     return event.data.dataUrl as string | undefined;
