@@ -2,6 +2,11 @@ const e=`# Changelog
 
 Rove follows [semantic versioning](https://semver.org). The version lives in \`package.json\`; the build copies it into the extension manifest and the app.
 
+## 2.21.1 - 2026-12-27
+
+### Changed
+- **Rove is in the Chrome Web Store.** The README links to it and explains how to install it from there, how it differs from the GitHub version, and how to move your settings between the two.
+
 ## 2.21.0 - 2026-12-27
 
 ### Added
