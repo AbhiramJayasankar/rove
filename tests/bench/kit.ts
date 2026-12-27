@@ -19,7 +19,8 @@ export type At = {
   frame?: boolean | string;
 };
 export type Step =
-  | { tool: "navigate"; path: string; direction?: never }
+  /** `cross` opens the path on the task's other site (see `pages`). */
+  | { tool: "navigate"; path: string; cross?: boolean; direction?: never }
   | { tool: "navigate"; direction: "back" | "forward" | "reload"; path?: never }
   | { tool: "snapshot"; frame?: boolean | string; textOffset?: number; textLimit?: number }
   | { tool: "screenshot" }
@@ -40,6 +41,10 @@ export type Step =
   | { tool: "downloads" }
   | { tool: "save_file"; filename: string; content: string }
   | { tool: "webmcp"; name: string; input: Record<string, unknown> }
+  /** Starts a sub-session with this prompt. Its route is in the task's `subs`. */
+  | { tool: "start_session"; prompt: (origin: string) => string }
+  /** Waits until the sub-sessions have ended. */
+  | { tool: "wait_sessions" }
   /** The final answer. `seen` must be in something a tool returned, so the route proves the page can be read. */
   | { tool: "answer"; text: string; seen?: string };
 
@@ -72,6 +77,11 @@ export type BenchTask = {
   check: (recorded: Recorded, answer: string) => boolean;
   wrong?: Wrong[];
   oracle: Step[];
+  /**
+   * Routes of the sub-sessions the oracle route starts, each under a phrase that is in that session's
+   * prompt and not in the task's own. The oracle follows the route whose phrase it finds.
+   */
+  subs?: Record<string, Step[]>;
   /**
    * A fair route that Rove itself gets wrong today, while `oracle` takes care to avoid the problem. It is
    * run after the oracle route and reported, never required, so a fix shows up as "works now".

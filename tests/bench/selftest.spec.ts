@@ -4,6 +4,7 @@ import type { Recorded } from "./kit";
 import { final } from "./kit";
 import { costOf, costTable, type Outcome } from "./measure";
 import { TASKS } from "./tasks";
+import { LONG_TASKS } from "./tasks-long";
 import { mkdirSync, writeFileSync } from "node:fs";
 
 // The benchmark's own parts, without a browser: checks that must say no, the numbers read from a run,
@@ -28,6 +29,25 @@ test("near misses do not pass", () => {
     for (const wrong of task.wrong ?? []) expect(task.check(recorded(wrong), wrong.answer ?? "Done."), `${task.id}: ${wrong.what}`).toBeFalsy();
   // The first twelve tasks are kept as they were; every later one says what must not pass.
   expect(TASKS.slice(12).filter((task) => !task.wrong?.length).map((task) => task.id)).toEqual([]);
+});
+
+test("long tasks take 12 steps or more, and each sub-session route is started by the main route", () => {
+  for (const task of LONG_TASKS) {
+    const subs = Object.entries(task.subs ?? {});
+    expect(task.oracle.length + subs.reduce((sum, [, route]) => sum + route.length, 0), task.id).toBeGreaterThanOrEqual(12);
+    const started = task.oracle.flatMap((step) => (step.tool === "start_session" ? [step.prompt("http://x")] : []));
+    expect(started.length, task.id).toBe(subs.length);
+    for (const [phrase, route] of subs) {
+      expect(task.prompt("http://x"), `${task.id}: ${phrase}`).not.toContain(phrase);
+      expect(started.filter((prompt) => prompt.includes(phrase)), `${task.id}: ${phrase}`).toHaveLength(1);
+      expect(started.find((prompt) => prompt.includes(phrase)), `${task.id}: ${phrase}`).toContain(`http://x/t/${task.id}/`);
+      expect(route[0].tool, `${task.id}: ${phrase}`).toBe("navigate");
+      expect(route.at(-1)!.tool, `${task.id}: ${phrase}`).toBe("answer");
+    }
+  }
+  // The job meant for sub-sessions is longer than one session's default step limit.
+  const split = LONG_TASKS.find((task) => task.subs)!;
+  expect(Object.values(split.subs!).reduce((sum, route) => sum + route.length, 0)).toBeGreaterThan(40);
 });
 
 test("the last line decides when a task asks for one", () => {
