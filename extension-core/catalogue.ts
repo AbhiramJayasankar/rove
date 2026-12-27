@@ -77,7 +77,8 @@ export function normalizeModel(
   return {
     ...documented,
     id: raw.id,
-    name: raw.label || raw.name || raw.id,
+    // llama.cpp without an alias names a model by its file: the whole path is no name for a menu.
+    name: raw.label || raw.name || (/\.gguf$/i.test(raw.id) ? raw.id.replace(/^.*[\\/]/, "").replace(/\.gguf$/i, "") : "") || raw.id,
     owner: raw.owned_by || raw.provider,
     contextWindow:
       positive(
@@ -182,6 +183,18 @@ type Profile = {
   updatedAt: string;
 };
 
+/** A llama.cpp server started with one model answers with it whatever name a request gives, so it is still the chosen
+ *  one after a restart under another name. A server that lists several is not guessed at. */
+export const onlyLocalModel = (models: ModelInfo[]) =>
+  models.length === 1 && models[0].owner === "llamacpp" ? models[0] : null;
+
+/** The levels a chat template checks reasoning_effort against, as in `effort not in ('xhigh', 'medium', 'low')`.
+ *  Such a template refuses the whole request for any other level. Empty when it has no such list. */
+export function templateEfforts(template: string): string[] {
+  const list = /\w*reasoning_effort\w*\s+(?:not\s+)?in\s*[([]([^)\]]{1,400})[)\]]/i.exec(template)?.[1] ?? "";
+  return [...new Set([...list.matchAll(/(["'])([a-z][a-z0-9_-]{0,39})\1/g)].map((match) => match[2]))].filter((level) => level !== "none");
+}
+
 /** llama.cpp tells /v1/models nothing about images or thinking, but /props does. */
 export async function probeLlamaServer(
   modelsUrl: string,
@@ -199,11 +212,12 @@ export async function probeLlamaServer(
     if (!props || typeof props !== "object" || !props.build_info) return null;
     const template = String(props.chat_template || "");
     const thinks = /enable_thinking|reasoning_effort|<think>|thinking/i.test(template);
+    const efforts = templateEfforts(template);
     return {
       supportsVision: props.modalities?.vision === true,
       // llama.cpp reads reasoning_effort for every template; "none" turns thinking off.
       ...(thinks
-        ? { reasoningFormat: "reasoning_effort" as const, reasoningEfforts: ["none", "high"], capabilitySources: [modelsUrl.replace(/\/(?:v1\/)?models$/, "/props")] }
+        ? { reasoningFormat: "reasoning_effort" as const, reasoningEfforts: efforts.length ? ["none", ...efforts] : ["none", "high"], capabilitySources: [modelsUrl.replace(/\/(?:v1\/)?models$/, "/props")] }
         : {}),
     };
   } catch {
@@ -388,11 +402,8 @@ export class ModelCatalogue {
     key: string,
     signal?: AbortSignal,
   ): Promise<ModelInfo | null> {
-    return (
-      (await this.list(settings, key, false, signal)).find(
-        (model) => model.id === settings.model,
-      ) || null
-    );
+    const models = await this.list(settings, key, false, signal);
+    return models.find((model) => model.id === settings.model) || onlyLocalModel(models);
   }
   private queueProfile(
     settings: Settings,

@@ -2,6 +2,12 @@ const e=`# Changelog
 
 Rove follows [semantic versioning](https://semver.org). The version lives in \`package.json\`; the build copies it into the extension manifest and the app.
 
+## 2.19.5 - 2026-12-27
+
+### Fixed
+- **Local models get the reasoning levels they accept.** Rove offered Off and High for every thinking model on a llama.cpp server, and one that knows only other levels answered "High" with an error. The menu now shows the levels the model's own chat template lists.
+- A model on a llama.cpp server is shown by its name instead of the whole path of its file, and stays chosen when the server gives its only model another name.
+
 ## 2.19.4 - 2026-12-24
 
 ### Added

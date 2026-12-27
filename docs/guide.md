@@ -38,7 +38,7 @@ Below the details, **Model abilities** lets you override two things for one mode
 
 ### Local models (llama.cpp)
 
-A llama.cpp server reports `owned_by: "llamacpp"`. Rove then also reads the server's `/props` to learn whether it accepts images and whether its chat template has a thinking switch, and takes the loaded context size from `meta.n_ctx`. A text-only model is detected automatically, and a thinking model gets Off and High reasoning levels. Anything else a server expects can be set with custom levels above.
+A llama.cpp server reports `owned_by: "llamacpp"`. Rove then also reads the server's `/props` to learn whether it accepts images and whether its chat template has a thinking switch, and takes the loaded context size from `meta.n_ctx`. A text-only model is detected automatically, and a thinking model gets the reasoning levels its chat template accepts, or Off and High when the template lists none. A model without an alias is shown by its file name. Anything else a server expects can be set with custom levels above.
 
 ## Multiple providers
 
