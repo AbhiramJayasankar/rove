@@ -13,6 +13,8 @@ export const IN_REPLY = Symbol.for("rove.inReply");
 export const LINK = Symbol.for("rove.link");
 /** A tab the page itself opened, known for certain: one Rove may read without being asked to. */
 export const OPENED_BY_PAGE = Symbol.for("rove.openedByPage");
+/** Results of other sessions this one carries. They leave the session's mail with the record of this result. */
+export const HANDED_OVER = Symbol.for("rove.handedOver");
 
 /** A control given the way a snapshot lists it, button "Send order" or "Send order", instead of by ref. */
 export const NAMED_REF = /^\s*(?:([a-z]{1,30})\s+)?"([\s\S]{1,240})"\s*$/i;
